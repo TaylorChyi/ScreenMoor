@@ -4,8 +4,10 @@ import AppKit
 // 1254-point space of the illustration. No bitmap deformation or captured input.
 enum USBCat {
     static let period: CGFloat = 3
-    static func render(in box: CGRect, seconds: CGFloat) {
-        let g = NSGraphicsContext.current!.cgContext
+    static func render(in box: CGRect, seconds: CGFloat,
+                       context g: CGContext = NSGraphicsContext.current!.cgContext,
+                       ink: CGColor = NSColor(white: 0.012, alpha: 1).cgColor,
+                       paper: CGColor = NSColor.white.cgColor) {
         g.saveGState()
         defer { g.restoreGState() }
         g.translateBy(x:box.minX, y:box.minY)
@@ -14,8 +16,6 @@ enum USBCat {
         g.setLineJoin(.round)
         let t = seconds.truncatingRemainder(dividingBy: period)
         let phase = 2 * CGFloat.pi * t / period
-        let ink = NSColor(white:0.012,alpha:1).cgColor
-        let paper = NSColor.white.cgColor
 
         func ramp(_ a: CGFloat,_ b: CGFloat) -> CGFloat {
             let x = min(1,max(0,(t-a)/(b-a)))
@@ -144,6 +144,7 @@ enum USBCat {
     }
 }
 
+#if !DESKTOP
 extension USBCat {
     static func bitmap(size: Int, t: CGFloat, alpha: Bool) -> NSBitmapImageRep {
         let rep = NSBitmapImageRep(bitmapDataPlanes:nil,pixelsWide:size,pixelsHigh:size,bitsPerSample:8,
@@ -180,3 +181,4 @@ extension USBCat {
         }
     }
 }
+#endif

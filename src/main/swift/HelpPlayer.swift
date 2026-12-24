@@ -1,12 +1,15 @@
 import SwiftUI
 
 enum HelpDemo: CaseIterable {
-    case authorise, usb, status, browse, save, add, upload, download, edit, start, control, capture
+    case authorise, usb, status, replug, offline, refresh, sidebar
+    case browse, save, add, latest, sync, library, copies
+    case upload, download, edit, stream, search, organise, delete
+    case start, control, capture, waiting, privacy, toolbar, stop
 
     var keyFrame: Int {
         switch self {
-        case .status: 4
-        case .browse, .control, .capture, .upload, .download: 2
+        case .status, .library, .stop: 4
+        case .browse, .control, .capture, .upload, .download, .refresh, .latest: 2
         default: 3
         }
     }
@@ -44,16 +47,14 @@ struct HelpPlayer: View {
     @Environment(\.appearsActive) private var active
     @State private var visible = false
     @State private var carousel = HelpCarousel()
-    private var step: HelpArticle.Step { article.steps[carousel.selection] }
+    private var topic: HelpArticle.Topic { article.topics[carousel.selection] }
     private var running: Bool { visible && active && !carousel.stopped }
 
     var body: some View {
-        HStack(spacing: 18) {
+        HStack(alignment: .top, spacing: 16) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(article.title).font(.system(size: 18, weight: .semibold))
-                    .accessibilityAddTraits(.isHeader).padding(.leading, 8).padding(.bottom, 8)
-                ForEach(article.steps.indices, id: \.self) { index in
-                    let item = article.steps[index]
+                ForEach(article.topics.indices, id: \.self) { index in
+                    let item = article.topics[index]
                     let selected = carousel.selection == index
                     Button {
                         carousel.hold(index, at: selected ? carousel.frame : item.demo.keyFrame)
@@ -64,32 +65,31 @@ struct HelpPlayer: View {
                                 .fixedSize(horizontal: false, vertical: true)
                             Spacer(minLength: 0)
                         }
-                        .font(.system(size: 14)).padding(9).foregroundStyle(selected ? ink.text : ink.muted)
+                        .font(.system(size: 14)).padding(.horizontal, 10).padding(.vertical, 8)
+                        .frame(minHeight: 46).foregroundStyle(selected ? ink.text : ink.muted)
                         .fontWeight(selected ? .medium : .regular).contentShape(Rectangle())
                     }
                     .buttonStyle(HoverRow(selected: selected))
                     .accessibilityAddTraits(selected ? .isSelected : [])
-                    .accessibilityHint(item.detail)
+                    .accessibilityHint(item.detail).help(item.detail)
                 }
             }
-            .containerRelativeFrame(.horizontal) { width, _ in min(255, width * 0.33) }
-            VStack(spacing: 6) {
-                HelpScene(demo: step.demo, frame: carousel.frame, ink: ink)
-                    .id(step.demo)
-                    .frame(maxWidth: .infinity, minHeight: 166)
-                    .allowsHitTesting(false).accessibilityHidden(true)
-                    .overlay {
-                        Color.clear.contentShape(Rectangle()).onTapGesture {
-                            carousel.hold(carousel.selection, at: carousel.frame)
-                        }
-                    }
+            .containerRelativeFrame(.horizontal) { width, _ in min(310, width * 0.365) }
+            VStack(spacing: 0) {
+                HelpScene(demo: topic.demo, frame: carousel.frame, ink: ink)
+                    .id(topic.demo)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
+                    .onTapGesture { carousel.hold(carousel.selection, at: carousel.frame) }
                 controls
-            }.frame(minWidth: 304)
+            }
+            .frame(minWidth: 308, minHeight: 322)
+            .padding(.vertical, 12)
+            .background(ink.side, in: RoundedRectangle(cornerRadius: 16))
+            .onScrollVisibilityChange(threshold: 0.5) { visible = $0 }
         }
-        .padding(16).background(ink.side, in: RoundedRectangle(cornerRadius: 16))
-        .onScrollVisibilityChange(threshold: 0.6) { visible = $0 }
         .onChange(of: reduced, initial: true) { _, value in
-            if value { carousel.hold(carousel.selection, at: step.demo.keyFrame) }
+            if value { carousel.hold(carousel.selection, at: topic.demo.keyFrame) }
         }
         .task(id: running ? carousel : nil) {
             guard running else { return }
@@ -97,7 +97,7 @@ struct HelpPlayer: View {
             do { try await Task.sleep(for: .milliseconds(1750)) } catch { return }
             guard !Task.isCancelled && position == carousel && running else { return }
             withAnimation(reduced ? nil : .smooth(duration: 0.46)) {
-                carousel.advance(count: article.steps.count)
+                carousel.advance(count: article.topics.count)
             }
         }
     }
@@ -135,309 +135,353 @@ private struct HelpScene: View {
     let frame: Int
     let ink: Ink
 
+    // Only information that the demonstration cannot show on its own.
+    private var note: String? {
+        switch demo {
+        case .usb: ui("下拉手机通知栏，打开 USB 连接方式。", "Swipe down on your phone and open the USB notification.")
+        case .replug: ui("拔线重连，再选「传输文件」。", "Reconnect the cable and choose File transfer.")
+        case .offline: ui("只接一台手机。解锁后允许 USB 调试。", "Connect one phone, unlock it and allow USB debugging.")
+        case .latest: ui("刷新不会导入照片。仅存云端或隐藏的项目可能不显示。", "Refreshing does not import photos. Hidden or cloud-only items may be missing.")
+        case .sync: ui("在「导入」中同步全部相册，新增原件存入「华为手机」。", "Use Import to sync all albums. New originals go to the Huawei Phone album.")
+        case .library: ui("接入系统图库所在的硬盘，允许完整访问「照片」。将图库完整路径写入", "Connect the drive and allow full Photos access. Save the library path in")
+        case .copies: ui("已导入的原件会跳过。删除只影响当前设备。", "Previously imported originals are skipped. Deletions stay on one device.")
+        case .stream: ui("支持的视频可直接播放。其他需完整下载的文件超过 64 MB 时，先存到 Mac。", "Supported videos stream directly. Save other files over 64 MB to your Mac if a full copy is needed.")
+        case .search: ui("仅显示公共文件。⌘F 只搜索当前文件夹。", "Only public files appear. ⌘F searches the current folder.")
+        case .organise: ui("遇到重名会停止传输。按 Return 改名后重试。", "A name conflict stops the transfer. Press Return to rename and try again.")
+        case .delete: ui("不能撤销。文件会永久删除，请先保存副本。这里不能删除文件夹。", "Deletion is permanent. Save a copy first. Folders cannot be deleted here.")
+        case .waiting: ui("解锁手机并回到桌面。仍无画面时，在工作台重启投屏。", "Unlock your phone and return home. Restart mirroring if the screen stays blank.")
+        case .privacy: ui("在手机上离开受保护页面，投屏会自动恢复。", "Leave the protected screen on your phone. Mirroring resumes automatically.")
+        case .toolbar: ui("点「查看投屏」，将指针移到工具栏停靠的边缘。", "Click View mirror and move the pointer to the edge where the toolbar is docked.")
+        case .stop: ui("可以。结束投屏后保持数据线连接。", "Yes. Keep the cable connected after you stop mirroring.")
+        default: nil
+        }
+    }
+
     var body: some View {
-        Group {
-            switch demo {
-            case .browse, .save, .add: gallery
-            case .upload, .download: transfer
-            case .edit: document
-            case .authorise, .usb, .status: connection
-            case .start, .control, .capture: mirror
+        VStack(spacing: 0) {
+            if let note {
+                VStack(spacing: 3) {
+                    Text(note).fixedSize(horizontal: false, vertical: true)
+                    if demo == .library {
+                        Text("~/.puralink/photos-library.path").font(.system(size: 12, design: .monospaced))
+                            .textSelection(.enabled)
+                    }
+                }
+                .font(.system(size: 13)).lineSpacing(2).multilineTextAlignment(.center)
+                .padding(.horizontal, 14).padding(.top, 6)
             }
-        }.font(.system(size: 12, weight: .medium)).foregroundStyle(ink.text)
+            GeometryReader { bounds in
+                let scale = min(1.32, bounds.size.width / 366, bounds.size.height / 236)
+                illustration.scaleEffect(scale)
+                    .position(x: bounds.size.width / 2, y: bounds.size.height / 2)
+            }.frame(minHeight: 208).accessibilityHidden(true)
+        }.foregroundStyle(ink.text)
     }
 
-    private func chip(_ text: String, pressed: Bool = false) -> some View {
-        Text(text).padding(.horizontal, 9).frame(height: 24)
-            .foregroundStyle(pressed ? ink.paper : ink.text)
-            .background(pressed ? ink.text : ink.text.opacity(0.065), in: RoundedRectangle(cornerRadius: 6))
-            .overlay(alignment: .bottomTrailing) {
-                if pressed { Image(systemName: "cursorarrow").foregroundStyle(ink.text)
-                    .shadow(color: ink.paper, radius: 1).offset(x: 4, y: 9) }
-            }
+    private var phoneSettings: Bool {
+        switch demo {
+        case .authorise, .offline, .usb, .replug: true
+        default: false
+        }
     }
 
-    // Keep the same landscape recognisable in the grid, preview and destination.
-    private func photo(_ index: Int, selected: Bool = false) -> some View {
-        Canvas { context, size in
-            let w = size.width, h = size.height
-            let colour = ink.text
-            func ridge(_ points: [(CGFloat, CGFloat)], _ opacity: Double) {
-                var p = Path()
-                p.move(to: .init(x: 0, y: h))
-                for (x, y) in points { p.addLine(to: .init(x: x * w, y: y * h)) }
-                p.addLine(to: .init(x: w, y: h))
-                p.closeSubpath()
-                context.fill(p, with: .color(colour.opacity(opacity)))
+    private var unplugged: Bool {
+        (demo == .replug && frame == 1) || (demo == .authorise && frame < 2)
+    }
+
+    // The laptop, phone, pointer and cable share a single coordinate system.
+    private var illustration: some View {
+        ZStack {
+            desk
+            VStack(spacing: 0) {
+                HStack(spacing: 4) {
+                    ForEach(0..<3) { _ in Circle().fill(ink.muted).frame(width: 5, height: 5) }
+                    Spacer()
+                    Text("ScreenMoor").font(.system(size: 10, weight: .semibold))
+                    Spacer()
+                    Color.clear.frame(width: 23, height: 1)
+                }.padding(.horizontal, 10).frame(height: 21).background(ink.side)
+                screen.frame(width: 236, height: 132)
             }
-            let sun = min(w, h) * 0.21
-            let x: CGFloat = [0.72, 0.32, 0.64, 0.42][index] * w
-            context.fill(Path(ellipseIn: CGRect(x: x - sun/2, y: h * 0.18, width: sun, height: sun)),
-                         with: .color(colour.opacity(0.72)))
-            if index == 2 {
-                context.fill(Path(ellipseIn: CGRect(x: x - sun/5, y: h * 0.14, width: sun, height: sun)), with: .color(ink.paper))
+            .frame(width: 236, height: 153).background(ink.paper)
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .overlay { RoundedRectangle(cornerRadius: 10).stroke(ink.text, lineWidth: 4) }
+            .rotationEffect(.degrees(-2.5)).position(x: 142, y: 105)
+            handset
+                .rotationEffect(.degrees(phoneSettings ? 3 : 5))
+                .position(x: phoneSettings ? 260 : 307, y: phoneSettings ? 105 : 120)
+            if !unplugged {
+                Capsule().fill(ink.text).frame(width: 6, height: 12)
+                    .position(x: phoneSettings ? 255 : 300, y: phoneSettings ? 207 : 197)
             }
-            ridge([(0,0.55),(0.22,0.43),(0.5,0.62),(0.8,0.46),(1,0.54)], 0.14)
-            switch index {
-            case 0:
-                ridge([(0,0.72),(0.36,0.28),(0.67,0.71),(0.8,0.57),(1,0.8)], 0.55)
-                ridge([(0,0.84),(0.35,0.74),(0.58,0.82),(1,0.64)], 0.8)
-            case 1:
-                ridge([(0,0.66),(1,0.66)], 0.36)
-                ridge([(0,0.86),(0.32,0.91),(0.74,0.81),(1,0.84)], 0.65)
-                var sail = Path()
-                sail.move(to: .init(x: w*0.48, y: h*0.64))
-                sail.addLine(to: .init(x: w*0.65, y: h*0.33))
-                sail.addLine(to: .init(x: w*0.65, y: h*0.64))
-                sail.closeSubpath()
-                context.fill(sail, with: .color(colour))
-            case 2:
-                ridge([(0,0.77),(0.18,0.4),(0.3,0.72),(0.43,0.51),(0.56,0.8),(0.81,0.37),(1,0.75)], 0.76)
-            default:
-                ridge([(0,0.7),(0.32,0.58),(0.68,0.76),(1,0.44)], 0.56)
-                ridge([(0,0.64),(0.52,0.8),(1,0.68)], 0.78)
+            if let direction { travellingItem(direction: direction) }
+        }.font(.system(size: 12, weight: .medium)).frame(width: 366, height: 236)
+    }
+
+    private var desk: some View {
+        Canvas { g, _ in
+            let pen = GraphicsContext.Shading.color(ink.text)
+            func line(_ points: [CGPoint], width: CGFloat = 2, fill: Color? = nil) {
+                var path = Path()
+                path.addLines(points)
+                if let fill { path.closeSubpath(); g.fill(path, with: .color(fill)) }
+                g.stroke(path, with: pen, style: StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round))
+            }
+            g.fill(Path(ellipseIn: CGRect(x: 10, y: 193, width: 334, height: 14)), with: .color(ink.text.opacity(0.075)))
+            let plugX: CGFloat = phoneSettings ? 255 : 300
+            var cable = Path()
+            cable.move(to: CGPoint(x: 163, y: 191))
+            cable.addCurve(to: CGPoint(x: 213, y: 222), control1: CGPoint(x: 191, y: 221), control2: CGPoint(x: 128, y: 226))
+            cable.addQuadCurve(to: CGPoint(x: plugX, y: 210), control: CGPoint(x: plugX, y: 222))
+            g.stroke(cable, with: pen, lineWidth: 2.6)
+            line([.init(x: plugX, y: 211), .init(x: plugX, y: phoneSettings ? 201 : 192)], width: 6)
+            line([.init(x: 26, y: 185), .init(x: 260, y: 175), .init(x: 284, y: 189),
+                  .init(x: 279, y: 194), .init(x: 18, y: 203), .init(x: 7, y: 198)], width: 2.6, fill: ink.paper)
+            line([.init(x: 8, y: 198), .init(x: 283, y: 189)], width: 2)
+            line([.init(x: 45, y: 189), .init(x: 239, y: 182)], width: 2.6)
+            line([.init(x: 122, y: 191), .init(x: 163, y: 189.5)], width: 1.6)
+            if frame == 4 && !phoneSettings && demo != .delete {
+                line([.init(x: 331, y: 39), .init(x: 337, y: 27)], width: 3)
+                line([.init(x: 343, y: 47), .init(x: 355, y: 42)], width: 3)
             }
         }
-        .background(ink.paper)
-        .clipShape(galleryMediaShape)
-        .overlay { if selected { GallerySelectionBorder(ink: ink) } }
+    }
+
+    private var handset: some View {
+        VStack(spacing: 5) {
+            HStack(spacing: 2) {
+                Circle().frame(width: 3, height: 3)
+                Capsule().frame(width: 12, height: 3)
+            }.foregroundStyle(ink.text)
+            if phoneSettings {
+                settings.frame(width: 138, height: 152)
+            } else {
+                VStack(spacing: 6) { phoneScreen }.frame(width: 64, height: 108).clipped()
+            }
+            Capsule().fill(ink.text).frame(width: 24, height: 2)
+        }
+        .frame(width: phoneSettings ? 146 : 78, height: phoneSettings ? 198 : 144).background(ink.paper)
+        .clipShape(RoundedRectangle(cornerRadius: 15))
+        .overlay { RoundedRectangle(cornerRadius: 15).stroke(ink.text, lineWidth: 4) }
+        .overlay(alignment: .trailing) {
+            VStack(spacing: 7) {
+                Capsule().frame(width: 3, height: 20)
+                Capsule().frame(width: 3, height: 10)
+            }.foregroundStyle(ink.text).offset(x: 4, y: -14)
+        }
+        .background(RoundedRectangle(cornerRadius: 18).fill(ink.side).padding(-5))
+        .offset(y: unplugged ? -6 : 0)
+    }
+
+    @ViewBuilder private var screen: some View {
+        switch demo {
+        case .authorise, .usb, .replug, .offline:
+            VStack(spacing: 10) {
+                if demo == .offline && frame == 4 {
+                    command(ui("重新连接", "Reconnect"), icon: "arrow.clockwise", pointing: true)
+                } else if unplugged {
+                    Image(systemName: "cable.connector").font(.largeTitle)
+                } else {
+                    smile
+                    if frame == 4 { connected }
+                }
+            }.offset(x: -35)
+        case .status, .refresh, .sidebar: connection
+        case .browse, .save, .add, .latest, .sync, .library, .copies: gallery
+        case .upload, .download, .edit, .stream, .search, .organise, .delete: files
+        case .start, .control, .capture, .waiting, .privacy, .toolbar, .stop: mirror
+        }
+    }
+
+    // All four prints use the same ink, including the original USB Cat drawing.
+    private func printPhoto(_ index: Int, selected: Bool = false) -> some View {
+        Canvas { g, size in
+            let scale = min(size.width, size.height) / 100
+            g.translateBy(x: (size.width - 100 * scale) / 2, y: (size.height - 100 * scale) / 2)
+            g.scaleBy(x: scale, y: scale)
+            if index == 1 {
+                g.withCGContext { context in
+                    USBCat.render(in: CGRect(x: -2, y: -4, width: 104, height: 104),
+                                  seconds: 0.05, context: context,
+                                  ink: CGColor(gray: ink.dark ? 0.93 : 0.12, alpha: 1),
+                                  paper: CGColor(gray: ink.dark ? 0.145 : 0.97, alpha: 1))
+                }
+                return
+            }
+            let pen = GraphicsContext.Shading.color(ink.text)
+            let paper = GraphicsContext.Shading.color(ink.side)
+            var path = Path()
+            func move(_ x: CGFloat, _ y: CGFloat) { path.move(to: .init(x: x, y: y)) }
+            func line(_ x: CGFloat, _ y: CGFloat) { path.addLine(to: .init(x: x, y: y)) }
+            func bend(_ ax: CGFloat, _ ay: CGFloat, _ bx: CGFloat, _ by: CGFloat, _ x: CGFloat, _ y: CGFloat) {
+                path.addCurve(to: .init(x: x, y: y), control1: .init(x: ax, y: ay), control2: .init(x: bx, y: by))
+            }
+            func stroke(_ width: CGFloat = 3.5) {
+                g.stroke(path, with: pen, style: .init(lineWidth: width, lineCap: .round, lineJoin: .round))
+                path = Path()
+            }
+            func fill(_ light: Bool = false) {
+                path.closeSubpath()
+                g.fill(path, with: light ? paper : pen)
+                path = Path()
+            }
+            switch index {
+            case 0:
+                // Snow caps, a low sun and two strokes of reflected light.
+                g.fill(Path(ellipseIn: CGRect(x: 61, y: 15, width: 18, height: 18)), with: pen)
+                move(7,74); bend(12,64,28,32,35,21); bend(38,16,41,16,44,22)
+                line(58,47); line(68,36); bend(71,32,74,34,77,40)
+                bend(82,49,90,64,94,71); bend(97,78,90,78,84,78)
+                line(12,80); bend(6,81,4,79,7,74); fill()
+                move(25,48); line(39,24); line(54,52); line(42,42); line(36,51); line(33,43); fill(true)
+                move(58,57); line(72,40); line(84,61); line(72,51); line(68,57); line(66,52); fill(true)
+                move(13,73); bend(21,69,25,59,31,58); line(24,73); fill(true)
+                move(23,87); bend(38,86,64,85,78,85); stroke(3)
+                move(9,32); bend(13,30,16,31,19,34); bend(21,30,23,28,27,28); stroke(3)
+            case 2:
+                // Bowed sails with a narrow strip of sky between the mast and jib.
+                move(47,14); bend(47,10,50,9,53,13); bend(66,24,78,42,82,56)
+                bend(72,53,61,55,49,59); bend(50,42,49,29,47,14); fill()
+                move(54,22); bend(62,32,68,41,71,48); bend(65,45,63,47,61,46); fill(true)
+                move(42,23); bend(33,32,23,48,17,61); bend(26,57,33,57,44,60)
+                bend(43,46,43,34,42,23); stroke(4)
+                move(9,65); bend(29,67,61,65,90,59); bend(84,68,79,77,68,79)
+                line(25,80); bend(18,78,12,70,9,65); fill()
+                move(7,86); bend(20,82,27,92,43,86); bend(59,80,70,90,89,82); stroke(4)
+                move(12,25); bend(18,24,21,25,24,29); bend(26,24,30,21,35,20); stroke(3)
+            default:
+                // A gust curls around a single leaf.
+                move(10,44); bend(27,45,55,43,65,37)
+                bend(81,28,70,7,57,15); bend(50,19,49,26,54,29); stroke(5)
+                move(20,55); bend(34,54,63,54,80,48)
+                bend(90,44,91,35,86,30); stroke(4)
+                move(8,66); bend(30,64,44,62,50,71)
+                bend(57,82,43,92,34,84); stroke(4)
+                move(59,86); bend(60,66,72,59,92,58)
+                bend(88,79,80,90,59,86); fill()
+                move(59,86); bend(66,78,75,71,84,66)
+                bend(79,72,71,81,65,87); fill(true)
+                move(14,26); bend(24,22,36,22,41,34); bend(29,38,21,34,14,26); fill()
+            }
+        }
+        .background(ink.side, in: RoundedRectangle(cornerRadius: 7))
+        .overlay { if selected { RoundedRectangle(cornerRadius: 7).strokeBorder(ink.text, lineWidth: 2) } }
+    }
+
+    private var touch: some View {
+        Circle().fill(ink.text.opacity(0.18)).stroke(ink.muted, lineWidth: 1.2)
+            .frame(width: 20, height: 20)
     }
 
     private var pointer: some View {
-        Image(systemName: "cursorarrow").font(.system(size: 15, weight: .medium))
-            .foregroundStyle(ink.text).shadow(color: ink.paper, radius: 1)
-            .shadow(color: ink.paper, radius: 1)
-    }
-    private func action(_ title: String, icon: String, primary: Bool, pointing: Bool) -> some View {
-        Button {} label: {
-            HStack(spacing: 9) {
-                Label(title, systemImage: icon)
-                if demo == .save { Rectangle().opacity(0.3).frame(width: 1, height: 16) }
-                if demo == .save || demo == .add {
-                    Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold))
-                }
-            }
-        }
-        .buttonStyle(WorkspaceAction(primary: primary))
-        .focusable(false)
-        .overlay(alignment: .bottomTrailing) {
-            if pointing {
-                Image(systemName: "cursorarrow").shadow(color: ink.paper, radius: 1)
-                    .offset(x: demo == .save ? -32 : 2, y: 6)
-            }
-        }
+        Image(systemName: "cursorarrow").font(.system(size: 14, weight: .medium))
+            .foregroundStyle(ink.text).shadow(color: ink.paper, radius: 1).shadow(color: ink.paper, radius: 1)
     }
 
-    private var gallery: some View {
-        let browsing = demo == .browse
-        return VStack(spacing: 10) {
-            HStack(spacing: 14) {
-                HStack(spacing: 5) {
-                    Text(frame == 0 && demo != .save ? ui("全部相册", "All albums") : ui("旅行", "Travel"))
-                        .font(.system(size: 16, weight: .semibold))
-                    Image(systemName: "chevron.down").font(.caption).foregroundStyle(ink.muted)
-                }.overlay(alignment: .bottomTrailing) {
-                    if demo != .save && frame == 0 { pointer.offset(x: 4, y: 10) }
-                }
-                if demo == .save {
-                    action(ui("保存原件", "Save originals"), icon: "square.and.arrow.down", primary: true, pointing: frame == 3)
-                } else if demo == .add {
-                    action(ui("导入", "Import"), icon: "square.and.arrow.up", primary: false, pointing: frame == 1)
-                } else {
-                    chip(["⌘2", ui("空格", "Space"), "←  →", "→", "Esc"][frame])
-                }
-            }.frame(height: 34)
-            if demo == .add {
-                importScene
-            } else {
-                ZStack {
-                    let preview = browsing && (2...3).contains(frame)
-                    HStack(spacing: 10) {
-                        ForEach(0..<4) { index in
-                            let chosen = browsing ? index == (frame == 4 ? 2 : 1) && frame != 0
-                                : index == 2 || (frame >= 1 && index == 0) || frame >= 2
-                            photo(index, selected: chosen).frame(width: 58, height: 58)
-                        }
-                    }
-                    .scaleEffect(preview ? 0.82 : 1).opacity(preview ? 0 : 1)
-                    if preview {
-                        HStack(spacing: 20) {
-                            Image(systemName: "chevron.left")
-                            photo(frame - 1).frame(width: 134, height: 86).id(frame)
-                                .transition(.asymmetric(insertion: .offset(x: 46), removal: .offset(x: -46)).combined(with: .opacity))
-                            Image(systemName: "chevron.right")
-                        }.transition(.scale(scale: 0.55).combined(with: .opacity))
-                    }
-                    if browsing && frame == 1 { pointer.offset(x: -19, y: 20) }
-                    if !browsing && frame <= 2 {
-                        pointer.offset(x: [50, -86, 117][frame], y: 18)
-                    }
-                }.frame(width: 286, height: 88)
-                HStack(spacing: 8) {
-                    if browsing {
-                        ForEach(0..<4) { index in
-                            photo(index, selected: index == (frame >= 3 ? 2 : 1)).frame(width: 36, height: 30)
-                        }
-                    } else if frame < 3 {
-                        if frame > 0 { chip(frame == 1 ? "⌘" : "⇧") }
-                        let count = frame == 0 ? 1 : frame == 1 ? 2 : 4
-                        Text(ui("已选 \(count) 项", "\(count) selected")).foregroundStyle(ink.muted)
-                    } else {
-                        Image(systemName: "arrow.down")
-                        Label(ui("下载/ScreenMoor", "Downloads/ScreenMoor"), systemImage: "folder")
-                        if frame == 4 { Image(systemName: "checkmark.circle.fill").foregroundStyle(ink.green) }
-                    }
-                }.frame(height: 30).opacity(browsing && !(2...3).contains(frame) ? 0 : 1)
-            }
-        }
+    private func key(_ name: String, pressed: Bool = false) -> some View {
+        Text(name).font(.system(size: 12, weight: .medium))
+            .padding(.horizontal, 8).frame(height: 23)
+            .foregroundStyle(pressed ? ink.paper : ink.text)
+            .background(pressed ? ink.text : ink.side, in: RoundedRectangle(cornerRadius: 6))
     }
 
-    private var importScene: some View {
-        VStack(spacing: 12) {
-            HStack(spacing: 8) {
-                Label("Finder", systemImage: "laptopcomputer").frame(width: 102)
-                Image(systemName: "arrow.right")
-                Label(ui("旅行", "Travel"), systemImage: "iphone").frame(width: 102)
-            }
-            ZStack {
-                HStack(spacing: 8) {
-                    photo(3, selected: frame == 2).opacity(frame >= 3 ? 0.25 : 1)
-                    Spacer().frame(width: 48)
-                    photo(0)
-                    galleryMediaShape.strokeBorder(ink.muted, style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
-                        .opacity(frame < 3 ? 1 : 0)
-                }.frame(width: 252, height: 60)
-                if frame >= 2 {
-                    photo(3, selected: frame == 2).frame(width: 60, height: 60)
-                        .offset(x: frame == 2 ? -96 : 96)
-                        .overlay { if frame == 2 { pointer.offset(x: -80, y: 18) } }
-                }
-                if frame == 4 { Image(systemName: "checkmark.circle.fill").foregroundStyle(ink.green).offset(x: 122, y: 24) }
-            }
-            chip(ui("从 Finder 选取…", "Choose from Finder…"))
-                .opacity(frame == 1 || frame == 2 ? 1 : 0)
-        }.frame(height: 128)
-    }
-
-    private var transfer: some View {
-        let upload = demo == .upload
-        let direction: CGFloat = upload ? 1 : -1
-        return VStack(spacing: 12) {
-            HStack {
-                if upload && frame == 0 { chip("⌘3") }
-                action(upload ? ui("发到手机", "Send to phone") : ui("存到 Mac", "Save to Mac"),
-                       icon: upload ? "square.and.arrow.up" : "square.and.arrow.down", primary: true, pointing: frame == 1)
-            }.frame(height: 34)
-            ZStack {
-                HStack(spacing: 64) {
-                    ForEach([true, false], id: \.self) { mac in
-                        VStack(spacing: 10) {
-                            Label(mac ? "Finder" : "Download", systemImage: mac ? "laptopcomputer" : "iphone")
-                            Image(systemName: "folder").font(.system(size: 32, weight: .light))
-                                .foregroundStyle(ink.muted).opacity(mac == upload || frame >= 3 ? 0 : 1)
-                                .frame(height: 40)
-                            Text("Trip.pdf").opacity(mac == upload || frame >= 3 ? 1 : 0)
-                        }.frame(width: 116).padding(.vertical, 10)
-                            .background(ink.paper, in: RoundedRectangle(cornerRadius: 12))
-                    }
-                }
-                Image(systemName: upload ? "arrow.right" : "arrow.left").font(.title3).offset(y: -24)
-                Image(systemName: "doc.text").font(.system(size: 31, weight: .light)).offset(x: -90 * direction)
-                if frame >= 1 {
-                    Image(systemName: "doc.text.fill").font(.system(size: 31))
-                        .overlay(alignment: .bottomTrailing) {
-                            if frame == 2 { pointer.offset(x: 7, y: 6) }
-                            if frame == 4 { Image(systemName: "checkmark.circle.fill").foregroundStyle(ink.green).offset(x: 8, y: 4) }
-                        }
-                        .offset(x: direction * (frame == 1 ? -90 : frame == 2 ? 0 : 90), y: frame == 2 ? 12 : 0)
-                }
-            }
-        }
-    }
-
-    private var document: some View {
-        VStack(spacing: 10) {
-            HStack(spacing: 10) {
-                Image(systemName: frame == 4 ? "laptopcomputer" : "iphone")
-                Text("Trip.txt")
-            }
-            VStack(alignment: .leading, spacing: 5) {
-                ForEach(0..<4) { line in
-                    Capsule().fill(ink.muted).frame(width: line == 3 ? 24 : 48, height: 3)
-                }
-                Capsule().fill(ink.text).frame(width: frame == 4 ? 38 : 0, height: 3)
-            }
-            .padding(10).background(ink.paper, in: RoundedRectangle(cornerRadius: 6))
+    private func command(_ title: String, icon: String, pointing: Bool = false) -> some View {
+        Label(title, systemImage: icon)
+            .padding(.horizontal, 9).frame(height: 26)
+            .foregroundStyle(ink.paper).background(ink.text, in: RoundedRectangle(cornerRadius: 7))
             .overlay(alignment: .bottomTrailing) {
-                if frame == 2 { pointer.offset(x: -6, y: -6) }
-                if frame == 4 { Image(systemName: "pencil").font(.title2).offset(x: -4, y: -9) }
+                if pointing { pointer.offset(x: -3, y: 8) }
             }
-            .scaleEffect(frame == 1 ? 1.25 : 1).frame(height: 84)
-            switch frame {
-            case 0: chip(ui("空格", "Space"))
-            case 1: Label(ui("快速查看", "Quick Look"), systemImage: "eye")
-            case 2: Label(ui("右键", "Right-click"), systemImage: "computermouse")
-            case 3: chip(ui("存到下载并打开", "Save to Downloads and Open"), pressed: true)
-            default: Label(ui("下载/ScreenMoor", "Downloads/ScreenMoor"), systemImage: "folder.fill")
+    }
+
+    private var smile: some View {
+        Canvas { g, _ in
+            for x in [7, 29] {
+                g.fill(Path(ellipseIn: CGRect(x: x, y: 3, width: 5, height: 9)), with: .color(ink.text))
+            }
+            var mouth = Path()
+            mouth.move(to: .init(x: 12, y: 19))
+            mouth.addQuadCurve(to: .init(x: 29, y: 19), control: .init(x: 20, y: 29))
+            g.stroke(mouth, with: .color(ink.text), style: StrokeStyle(lineWidth: 3, lineCap: .round))
+        }.frame(width: 41, height: 30)
+    }
+
+    private var miniGrid: some View {
+        VStack(spacing: 4) {
+            ForEach(0..<2) { row in
+                HStack(spacing: 4) {
+                    ForEach(0..<2) { col in
+                        printPhoto(2 * row + col).frame(width: 26, height: 26)
+                    }
+                }
             }
         }
     }
 
-    private var connection: some View {
-        HStack(spacing: 20) {
-            Image(systemName: demo == .status ? "laptopcomputer" : "iphone")
-                .font(.system(size: 56, weight: .light))
-                .overlay {
-                    if demo == .usb {
-                        Image(systemName: "arrow.down").offset(y: frame == 0 ? -16 : 8)
-                    } else if demo == .authorise && frame >= 2 {
-                        Image(systemName: frame == 2 ? "lock.open.fill" : frame == 3 ? "questionmark" : "checkmark")
-                            .foregroundStyle(frame == 4 ? ink.green : ink.text)
-                    }
-                }
-            VStack(alignment: .leading, spacing: 10) {
-                switch demo {
-                case .authorise:
-                    if frame < 2 {
-                        Text(ui("开发者选项", "Developer options"))
-                        HStack {
-                            Text(ui("USB 调试", "USB debugging"))
-                            Capsule().fill(frame == 0 ? ink.line : ink.green).frame(width: 32, height: 18)
-                                .overlay { Circle().fill(.white).padding(2).offset(x: frame == 0 ? -7 : 7) }
-                        }
-                    } else if frame == 2 {
-                        HStack(spacing: 8) {
-                            Image(systemName: "cable.connector.horizontal")
-                            Image(systemName: "laptopcomputer")
-                        }.font(.title)
-                    } else {
-                        Text(ui("允许 USB 调试？", "Allow USB debugging?"))
-                        chip(ui("允许", "Allow"), pressed: frame == 3)
-                        if frame == 4 { connected }
-                    }
-                case .usb:
-                    chip(ui("USB 连接方式", "USB connection"), pressed: frame == 1)
-                    if frame >= 2 {
-                        ForEach([false, true], id: \.self) { transfer in
-                            let checked = transfer == (frame >= 3)
-                            HStack {
-                                Image(systemName: checked ? "checkmark.circle.fill" : "circle")
-                                    .foregroundStyle(checked ? ink.green : ink.muted)
-                                Text(transfer ? ui("传输文件", "File transfer") : ui("仅充电", "Charge only"))
-                            }
-                            .overlay(alignment: .leading) {
-                                if transfer && frame == 3 { pointer.offset(x: 7, y: 10) }
-                            }
-                        }
-                    }
-                default:
-                    HStack { chip("⌘1"); Text(Page.overview.title) }
-                    if frame >= 1 { connected }
-                    if frame >= 2 { Label("82%", systemImage: "battery.75percent") }
-                    if frame >= 3 { Label("128 GB / 512 GB", systemImage: "internaldrive") }
-                    if frame == 4 { Text("HarmonyOS") }
-                }
-            }.frame(width: 184, alignment: .leading)
+    @ViewBuilder private var phoneScreen: some View {
+        switch demo {
+        case .browse, .save, .sync: miniGrid
+        case .add:
+            if frame >= 3 { printPhoto(3).frame(width: 54, height: 54) } else { miniGrid }
+        case .latest: printPhoto(1).frame(width: 54, height: 54)
+        case .copies:
+            if frame < 3 { printPhoto(1).frame(width: 54, height: 54) } else { Image(systemName: "trash") }
+        case .download, .upload, .stop, .delete, .organise, .edit, .search:
+            Image(systemName: "folder")
+            if (demo != .upload || frame >= 3) && (demo != .delete || frame < 4) {
+                Image(systemName: "doc.text").font(.title2)
+                Text(sampleName + (demo == .edit ? ".txt" : ".pdf")).font(.caption)
+            }
+        case .stream: printPhoto(frame % 4).frame(width: 56, height: 56)
+        case .privacy, .waiting, .start:
+            if frame < 2 { Image(systemName: "lock").font(.title2) } else { smile }
+        case .control:
+            if frame == 2 { Text(ui("你好", "Hello")) } else { smile }
+        case .capture, .toolbar: printPhoto(1).frame(width: 54, height: 54)
+        default: smile
+        }
+    }
+
+    private var direction: CGFloat? {
+        switch demo {
+        case .upload, .add: -1
+        case .download, .sync: 1
+        default: nil
+        }
+    }
+
+    private func travellingItem(direction: CGFloat) -> some View {
+        let file = demo == .download || demo == .upload
+        return ZStack {
+            Image(systemName: direction > 0 ? "arrow.left" : "arrow.right")
+                .font(.system(size: 21, weight: .semibold))
+                .padding(4).background(ink.paper, in: Circle())
+                .position(x: 265, y: 65)
+            Group {
+                if file { Image(systemName: "doc.text.fill").font(.title) }
+                else { printPhoto(demo == .add ? 3 : 1).frame(width: 45, height: 45) }
+            }
+            .padding(4).background(ink.paper, in: RoundedRectangle(cornerRadius: 8))
+            .shadow(color: .black.opacity(0.14), radius: 4, y: 2)
+            .rotationEffect(.degrees(frame == 2 ? -9 : 0))
+            .position(x: 224 + direction * (frame < 2 ? 83 : frame == 2 ? 37 : -82),
+                      y: frame == 2 ? 103 : 122)
+            .opacity(frame == 2 ? 1 : 0)
+        }.opacity(frame >= 1 && frame <= 3 ? 1 : 0)
+    }
+
+    private func refreshRow(_ page: Page) -> some View {
+        HStack(spacing: 8) {
+            Label(page.title, systemImage: page.symbol)
+            Spacer()
+            Image(systemName: "arrow.clockwise")
+                .rotationEffect(.degrees(frame >= 3 ? 360 : 0))
+                .opacity(frame == 0 ? 0 : 1)
+        }
+        .padding(.horizontal, 10).frame(width: 192, height: 30)
+        .background(ink.side, in: RoundedRectangle(cornerRadius: 7))
+        .overlay(alignment: .trailing) {
+            if frame < 4 { pointer.offset(x: frame == 0 ? -78 : -6, y: frame == 2 ? 5 : 12) }
         }
     }
 
@@ -445,75 +489,270 @@ private struct HelpScene: View {
         Label(ui("USB 已连接", "USB connected"), systemImage: "checkmark.circle.fill").foregroundStyle(ink.green)
     }
 
-    private var mirror: some View {
-        let landscape = demo == .capture && frame == 4
-        let home = demo != .control || frame == 4
-        return HStack(spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 12).fill(ink.paper).strokeBorder(ink.text, lineWidth: 2)
-                if demo == .start && frame == 0 {
-                    Image(systemName: "lock.open").font(.title2)
-                } else if home {
-                    VStack(spacing: 6) {
-                        ForEach(0..<2) { row in
-                            HStack(spacing: 6) {
-                                ForEach(0..<2) { col in
-                                    Image(systemName: ["photo", "camera", "folder", "gearshape"][row * 2 + col])
-                                        .frame(width: 20, height: 20)
-                                }
-                            }
-                        }
+    private var settings: some View {
+        VStack(spacing: 10) {
+            switch demo {
+            case .authorise, .offline:
+                if frame < 2 {
+                    Text(ui("开发者选项", "Developer options")).bold()
+                    HStack {
+                        Text(ui("USB 调试", "USB debugging"))
+                        Capsule().fill(frame == 0 ? ink.line : ink.green).frame(width: 31, height: 17)
+                            .overlay { Circle().fill(.white).padding(2).offset(x: frame == 0 ? -7 : 7) }
                     }
-                } else {
-                    VStack(spacing: 8) {
-                        Text(frame == 2 ? "Hello" : "│").frame(width: 56, height: 20)
-                            .background(ink.side, in: RoundedRectangle(cornerRadius: 5))
-                        ForEach(0..<6) { i in
-                            Capsule().fill(ink.line).frame(width: i % 2 == 0 ? 54 : 34, height: 6)
+                } else if frame < 4 {
+                    Text(ui("允许 USB 调试？", "Allow USB debugging?"))
+                    key(ui("允许", "Allow"), pressed: frame == 3)
+                        .overlay(alignment: .bottomTrailing) { if frame == 3 { touch.offset(x: 3, y: 7) } }
+                } else { Image(systemName: "checkmark.circle.fill").font(.title).foregroundStyle(ink.green) }
+            default:
+                Text(ui("USB 连接方式", "USB connection")).bold()
+                if frame < 2 {
+                    Image(systemName: "arrow.down").font(.title2).offset(y: frame == 0 ? 0 : 16)
+                }
+                ForEach([false, true], id: \.self) { transfer in
+                    let checked = transfer == (frame >= 3)
+                    HStack {
+                        Image(systemName: checked ? "checkmark.circle.fill" : "circle")
+                            .foregroundStyle(checked ? ink.green : ink.muted)
+                        Text(transfer ? ui("传输文件", "File transfer") : ui("仅充电", "Charge only"))
+                    }.frame(width: 132, alignment: .leading)
+                        .overlay(alignment: .leading) {
+                            if transfer && frame == 3 { touch.offset(x: 6, y: 9) }
                         }
-                    }.offset(y: frame == 0 ? 20 : 0).frame(height: 102).clipped()
+                }.opacity(frame < 2 ? 0 : 1)
+            }
+        }
+    }
+
+    private var connection: some View {
+        VStack(spacing: 10) {
+            switch demo {
+            case .sidebar:
+                HStack { Image(systemName: "sidebar.left"); key("⌃⌘S", pressed: frame == 1) }
+                HStack { Text(ui("帮助", "Help")); key("⇧⌘/", pressed: frame >= 2) }
+                if frame >= 3 { Label(ui("ScreenMoor 帮助", "ScreenMoor Help"), systemImage: "questionmark.circle") }
+            default:
+                if demo == .refresh { refreshRow(.overview) }
+                else { HStack { Text(Page.overview.title).bold(); key("⌘1") } }
+                if frame >= 1 { connected }
+                if frame >= 2 {
+                    HStack(spacing: 14) {
+                        Label("82%", systemImage: "battery.75percent")
+                        Label("128 GB", systemImage: "internaldrive")
+                    }
+                }
+                if frame == 4 { Text("HarmonyOS").foregroundStyle(ink.muted) }
+            }
+        }
+    }
+
+    @ViewBuilder private var gallery: some View {
+        switch demo {
+        case .browse, .save: albums
+        case .latest:
+            VStack(spacing: 12) {
+                refreshRow(.gallery)
+                HStack {
+                    ForEach(0..<3) { i in
+                        printPhoto(i).frame(width: 48, height: 48).opacity(i == 1 && frame < 3 ? 0 : 1)
+                    }
                 }
             }
-            .frame(width: landscape ? 128 : 74, height: landscape ? 74 : 128)
+        case .library:
+            VStack(spacing: 12) {
+                Image(systemName: frame < 2 ? "externaldrive.badge.exclamationmark" : "externaldrive").font(.title)
+                Text(ui("系统照片图库", "System Photo Library")).bold()
+                Label(ui("完全访问", "Full access"), systemImage: frame >= 3 ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(frame >= 3 ? ink.green : ink.muted)
+            }
+        case .copies:
+            VStack {
+                printPhoto(1).frame(width: 62, height: 62)
+                Label(ui("已导入 1 项", "1 imported"), systemImage: "checkmark.circle.fill").foregroundStyle(ink.green)
+            }
+        default:
+            VStack(spacing: 8) {
+                HStack {
+                    Text(demo == .sync ? ui("全部相册", "All albums") : ui("旅行", "Travel")).bold()
+                    if demo == .sync { key("⌘R") }
+                    else { command(ui("导入", "Import"), icon: "square.and.arrow.up", pointing: frame == 0) }
+                }
+                if frame < 2 {
+                    key(demo == .sync ? ui("同步全部新增项目到 Apple 照片", "Sync all new items to Apple Photos") : ui("从 Finder 选取…", "Choose from Finder…"), pressed: frame == 1)
+                        .minimumScaleFactor(0.82).lineLimit(1)
+                } else {
+                    HStack {
+                        printPhoto(demo == .add ? 3 : 1).frame(width: 56, height: 56)
+                        Text(demo == .add ? ui("访达", "Finder") : ui("华为手机", "Huawei Phone"))
+                        if frame >= 3 { Image(systemName: "checkmark.circle.fill").foregroundStyle(ink.green) }
+                    }
+                }
+            }
+        }
+    }
+
+    private var albums: some View {
+        let browsing = demo == .browse
+        let preview = browsing && (2...3).contains(frame)
+        return VStack(spacing: 7) {
+            HStack(spacing: 10) {
+                Text(frame == 0 && browsing ? ui("全部相册", "All albums") : ui("旅行", "Travel")).bold()
+                Image(systemName: "chevron.down").font(.caption)
+                if browsing { key(["⌘2", ui("空格", "Space"), "←  →", "→", "Esc"][frame]) }
+                else { command(ui("保存原件", "Save originals"), icon: "square.and.arrow.down", pointing: frame == 3) }
+            }.frame(height: 26)
+            ZStack {
+                HStack(spacing: 6) {
+                    ForEach(0..<4) { i in
+                        let chosen = browsing ? i == (frame == 4 ? 2 : 1) && frame > 0
+                            : i == 2 || (i == 0 && frame >= 1) || frame >= 2
+                        printPhoto(i, selected: chosen).frame(width: 46, height: 46)
+                    }
+                }.opacity(preview ? 0 : 1)
+                if preview {
+                    HStack(spacing: 20) {
+                        Image(systemName: "chevron.left")
+                        printPhoto(frame-1).frame(width: 88, height: 66).id(frame)
+                            .transition(.asymmetric(insertion: .offset(x: 31), removal: .offset(x: -31)).combined(with: .opacity))
+                        Image(systemName: "chevron.right")
+                    }.transition(.scale(scale: 0.6).combined(with: .opacity))
+                }
+                if browsing && frame == 1 { pointer.offset(x: -15, y: 14) }
+                if !browsing && frame < 3 { pointer.offset(x: [37,-66,89][frame], y: 14) }
+            }.frame(height: 66)
+            if !browsing {
+                HStack {
+                    if frame < 3 {
+                        if frame > 0 { key(frame == 1 ? "⌘" : "⇧") }
+                        let count = frame == 0 ? 1 : frame == 1 ? 2 : 4
+                        Text(ui("已选 \(count) 项", "\(count) selected"))
+                    } else {
+                        Label(ui("下载/ScreenMoor", "Downloads/ScreenMoor"), systemImage: "folder")
+                        if frame == 4 { Image(systemName: "checkmark.circle.fill").foregroundStyle(ink.green) }
+                    }
+                }.frame(height: 22)
+            }
+        }
+    }
+
+    private var sampleName: String { ui("旅行", "Trip") }
+
+    private var files: some View {
+        VStack(spacing: 10) {
+            switch demo {
+            case .upload, .download:
+                let upload = demo == .upload
+                command(upload ? ui("发到手机", "Send to phone") : ui("存到 Mac", "Save to Mac"),
+                        icon: upload ? "square.and.arrow.up" : "square.and.arrow.down", pointing: frame == 1)
+                HStack {
+                    Image(systemName: upload || frame >= 3 ? "doc.text" : "folder").font(.title)
+                    Text(upload || frame >= 3 ? sampleName + ".pdf" : ui("访达", "Finder"))
+                    if frame == 4 { Image(systemName: "checkmark.circle.fill").foregroundStyle(ink.green) }
+                }
+                if upload && frame == 0 { key("⌘3") }
+            case .edit:
+                Label(sampleName + ".txt", systemImage: frame == 4 ? "square.and.pencil" : "doc.text").font(.headline)
+                switch frame {
+                case 0: key(ui("空格", "Space"))
+                case 1: Label(ui("快速查看", "Quick Look"), systemImage: "eye")
+                case 2: Label(ui("右键", "Right-click"), systemImage: "computermouse")
+                case 3: key(ui("存到下载并打开", "Save to Downloads and Open"), pressed: true)
+                default: Label(ui("下载/ScreenMoor", "Downloads/ScreenMoor"), systemImage: "folder")
+                }
+            case .stream:
+                printPhoto(frame % 4).frame(width: 146, height: 74)
+                HStack {
+                    Image(systemName: "play.fill").font(.caption)
+                    Capsule().fill(ink.line).frame(width: 156, height: 3)
+                        .overlay(alignment: .leading) {
+                            Circle().frame(width: 10, height: 10).offset(x: CGFloat(frame) * 36)
+                                .overlay { if frame == 2 { pointer.offset(x: 77, y: 9) } }
+                        }
+                }
+            case .search:
+                refreshRow(.files)
+                HStack { Image(systemName: "magnifyingglass"); Text(frame < 2 ? ui("下载", "Downloads") : sampleName); key("⌘F") }
+                if frame >= 3 { Label(sampleName + ".pdf", systemImage: "doc.text") }
+            case .organise:
+                HStack { Label(sampleName, systemImage: "folder"); key("⇧⌘N") }
+                Label(sampleName + (frame < 4 ? ".pdf" : " 2.pdf"), systemImage: "doc.text")
+                    .overlay(alignment: .trailing) { if frame == 1 || frame == 2 { pointer.offset(x: 4, y: 8) } }
+                    .offset(y: frame == 2 ? -18 : 0)
+                if frame >= 3 { key("Return", pressed: frame == 3) }
+            default:
+                Label(sampleName + ".pdf", systemImage: "doc.text")
+                if frame < 2 { command(ui("存到 Mac", "Save to Mac"), icon: "square.and.arrow.down", pointing: frame == 1) }
+                else {
+                    key("⌘⌫")
+                    Label(ui("永久删除", "Delete permanently"), systemImage: "exclamationmark.triangle")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var mirror: some View {
+        HStack(spacing: 12) {
+            let landscape = demo == .capture && frame == 4
+            ZStack {
+                RoundedRectangle(cornerRadius: 8).fill(ink.side).strokeBorder(ink.text, lineWidth: 1.8)
+                if (demo == .privacy || demo == .waiting || demo == .start) && frame < 2 {
+                    Image(systemName: demo == .privacy ? "lock" : "hourglass")
+                } else if demo == .stop && frame >= 2 {
+                    Image(systemName: "folder").font(.title2)
+                } else if demo == .capture || demo == .toolbar {
+                    printPhoto(1).frame(width: 44, height: 44)
+                } else if demo == .control && frame < 4 {
+                    VStack(spacing: 6) {
+                        Text(frame == 2 ? ui("你好", "Hello") : "│").frame(width: 44, height: 18)
+                            .background(ink.paper, in: RoundedRectangle(cornerRadius: 5))
+                            .overlay { if frame == 1 { pointer.offset(x: 9,y: 6) } }
+                        ForEach(0..<4) { _ in Capsule().fill(ink.line).frame(width: 39, height: 4) }
+                    }.offset(y: frame == 0 ? 14 : 0)
+                } else { smile }
+            }
+            .frame(width: landscape ? 100 : 60, height: landscape ? 60 : 100)
             .overlay(alignment: .top) {
-                if demo == .capture && frame < 4 {
-                    HStack(spacing: 8) {
+                if (demo == .capture || demo == .toolbar) && frame >= 1 {
+                    HStack(spacing: 6) {
                         Image(systemName: "ellipsis.circle")
                         Image(systemName: "camera")
                         Image(systemName: "rotate.right")
-                    }.padding(6).background(ink.paper, in: Capsule())
-                        .offset(y: -9)
-                }
-                if demo == .control && frame == 1 { pointer.offset(x: 10, y: 22) }
-            }
-            .overlay {
-                if demo == .capture && frame == 2 {
-                    Image(systemName: "viewfinder").resizable().frame(width: 60, height: 90)
+                    }.font(.caption).padding(4).background(ink.side, in: Capsule()).offset(y: -9)
                 }
             }
-            .frame(width: 130, height: 130)
-            VStack(spacing: 10) {
+            VStack(spacing: 8) {
                 switch demo {
                 case .start:
-                    if frame == 0 { Image(systemName: "cable.connector").font(.title) }
-                    else if frame == 1 { connected }
-                    else if frame == 2 { chip("⌘P") }
-                    else if frame == 3 { action(ui("开始投屏", "Start mirroring"), icon: "play", primary: true, pointing: true) }
-                    else { Sketch(ink: ink, waiting: false) }
+                    if frame < 2 { connected }
+                    else if frame == 2 { key("⌘P") }
+                    else { command(ui("开始投屏", "Start mirroring"), icon: "play", pointing: frame == 3) }
                 case .control:
                     switch frame {
-                    case 0: Image(systemName: "arrow.up.and.down").font(.title)
-                    case 1: Image(systemName: "cursorarrow.click").font(.title)
-                    case 2: Label("Hello", systemImage: "keyboard")
-                    case 3: chip("⌘⌫"); Image(systemName: "arrow.backward")
-                    default: chip("⇧⌘H"); Image(systemName: "house")
+                    case 0: Image(systemName: "arrow.up.and.down").font(.title2)
+                    case 1: Image(systemName: "cursorarrow.click").font(.title2)
+                    case 2: Label(ui("你好", "Hello"), systemImage: "keyboard")
+                    case 3: key("⌘⌫"); Image(systemName: "arrow.backward")
+                    default: key("⇧⌘H"); Image(systemName: "house")
                     }
+                case .capture:
+                    if frame < 2 { key(ui("更多", "More"), pressed: frame == 1) }
+                    else if frame == 2 { key("⇧⌘S"); Label(ui("截图", "Screenshot"), systemImage: "camera") }
+                    else { key("⌘R"); Label(ui("旋转", "Rotate"), systemImage: "rotate.right") }
+                case .waiting:
+                    connected
+                    HStack { key("⌘.", pressed: frame == 2); key("⌘P", pressed: frame >= 3) }
+                case .privacy:
+                    Image(systemName: frame < 2 ? "lock.shield" : "house").font(.title)
+                    Text(frame < 2 ? ui("受保护", "Protected") : ui("手机桌面", "Home screen"))
+                case .toolbar:
+                    command(ui("查看投屏", "View mirror"), icon: "rectangle.on.rectangle", pointing: frame == 0)
+                    if frame >= 1 { pointer.offset(x: -90, y: frame == 1 ? -8 : -55) }
                 default:
-                    if frame < 2 { chip(ui("更多", "More"), pressed: frame == 1) }
-                    else if frame == 2 { chip("⇧⌘S"); Label(ui("截图", "Screenshot"), systemImage: "camera") }
-                    else { chip("⌘R"); Label(ui("旋转", "Rotate"), systemImage: "rotate.right") }
+                    if frame < 2 { key("⌘W") }
+                    else { connected; Label(Page.files.title, systemImage: Page.files.symbol) }
                 }
-            }.frame(width: 145)
+            }
         }
     }
 }

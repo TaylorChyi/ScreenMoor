@@ -227,7 +227,7 @@ enum DesktopTest {
         var previous: [Page: HelpArticle] = [:]
         for language in ["zh-Hans", "en-GB"] {
             InterfaceSettings.shared.refreshLanguage([language])
-            let demos = Page.allCases.flatMap { HelpArticle.content($0).steps.map(\.demo) }
+            let demos = Page.allCases.flatMap { HelpArticle.content($0).topics.map(\.demo) }
             precondition(demos.count == HelpDemo.allCases.count && Set(demos) == Set(HelpDemo.allCases))
             precondition(Set(Page.allCases.map(HelpArticle.category)).count == Page.allCases.count)
             for page in Page.allCases {
@@ -243,38 +243,35 @@ enum DesktopTest {
                 model.selectPage(page)
                 precondition(!model.showingHelp && model.page == page)
                 let article = HelpArticle.content(page)
-                precondition(!article.title.isEmpty && !article.steps.isEmpty && !article.questions.isEmpty)
+                precondition(article.topics.count == 7)
                 var carousel = HelpCarousel()
-                for index in article.steps.indices {
-                    let key = article.steps[index].demo.keyFrame
+                for index in article.topics.indices {
+                    let key = article.topics[index].demo.keyFrame
                     precondition(HelpCarousel.frames.contains(key))
                     for frame in HelpCarousel.frames {
                         precondition(carousel.selection == index && carousel.frame == frame)
                         carousel.hold(index, at: frame)
                         let held = carousel
-                        for _ in 0..<40 { carousel.advance(count: article.steps.count) }
+                        for _ in 0..<40 { carousel.advance(count: article.topics.count) }
                         precondition(carousel == held && carousel.stopped)
                         carousel.resume()
-                        carousel.advance(count: article.steps.count)
+                        carousel.advance(count: article.topics.count)
                     }
                 }
                 precondition(carousel == HelpCarousel())
                 carousel.hold(2, at: 3)
                 carousel.hold(1, at: 2)
                 precondition(carousel.stopped && carousel.selection == 1 && carousel.frame == 2)
-                precondition(Set(article.questions.map(\.title)).count == article.questions.count)
-                for step in article.steps {
+                precondition(Set(article.topics.map(\.label)).count == article.topics.count)
+                for step in article.topics {
                     precondition(!step.label.isEmpty && !step.detail.isEmpty)
                     precondition(NSImage(systemSymbolName: step.symbol, accessibilityDescription: nil) != nil)
                 }
-                precondition(article.questions.allSatisfy { !$0.title.isEmpty && !$0.answer.isEmpty })
                 if let other = previous[page] {
-                    precondition(other.title != article.title)
-                    precondition(other.steps.map(\.demo) == article.steps.map(\.demo))
-                    precondition(other.steps.map(\.symbol) == article.steps.map(\.symbol))
-                    precondition(other.questions.count == article.questions.count)
-                    for (a, b) in zip(other.questions, article.questions) {
-                        precondition(a.title != b.title && a.answer != b.answer)
+                    precondition(other.topics.map(\.demo) == article.topics.map(\.demo))
+                    precondition(other.topics.map(\.symbol) == article.topics.map(\.symbol))
+                    for (a, b) in zip(other.topics, article.topics) {
+                        precondition(a.label != b.label && a.detail != b.detail)
                     }
                 }
                 previous[page] = article
