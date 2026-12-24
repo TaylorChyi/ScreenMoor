@@ -4,6 +4,7 @@
 
 ## Project boundaries / 项目边界
 
+- **投屏中断授权**　定位问题、修改、测试或更新 ScreenMoor 时，已获长期授权直接结束本应用的投屏。无需预查投屏状态、等待投屏结束或再次征求确认。优先调用 `pura_window` 的 `stop`，必要时可提权强制结束投屏。检查和构建通过后直接原位更新、静默重启并验证。仍须保护文件传输、照片导入、未保存工作和其他应用。
 - Use `origin/main` at [TaylorChyi/ScreenMoor](https://github.com/TaylorChyi/ScreenMoor) for development. Treat `taxiao213/uniscrcpy` as read-only. The original checkout includes local files and vendor binaries. Keep its Git history separate from this source repository. 日常提交和推送使用自有仓库，上游仅供参考。原开发历史、真机资料和厂商组件仅留在本机。
 - This is an independent open source Mac app derived from taxiao213/uniscrcpy [revision 850da23](https://github.com/taxiao213/uniscrcpy/tree/850da232bde10332403071f3490d6f0f25acb160). Keep `LICENSE` and `THIRD-PARTY-NOTICES.md` with distributions. 本项目独立维护，保留上游许可和第三方声明。
 - The native SwiftUI/AppKit workspace and IOKit watcher coordinate a JavaFX mirror and Java/HDC device backend. PhotoKit writes to the macOS System Photo Library. The stdio MCP server is in `PhoneMcp.java`. 主要入口见 `src/main/swift/`、`src/main/java/com/uniscrcpy/pura/`、`scripts/`。
