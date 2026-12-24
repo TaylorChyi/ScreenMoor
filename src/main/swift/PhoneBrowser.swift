@@ -600,7 +600,7 @@ struct GalleryPage: View {
             }
             Group {
                 if loading && assets.isEmpty {
-                    ProgressView(ui("正在读取手机图库", "Loading phone gallery"))
+                    PhoneLoading(title: ui("正在读取手机图库", "Loading phone gallery"))
                 } else if let error {
                     ContentUnavailableView(error, systemImage: "exclamationmark.triangle")
                 } else if items.isEmpty {
@@ -781,7 +781,7 @@ private struct GalleryPreview: View {
             } else if unavailable || !asset.canPreview {
                 ContentUnavailableView(ui("请保存原件后查看", "Save the original to view it"), systemImage: asset.video ? "video" : "photo")
             } else {
-                ProgressView(ui("正在读取预览", "Loading preview"))
+                PhoneLoading(title: ui("正在读取预览", "Loading preview"))
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -987,7 +987,7 @@ struct FilesPage: View {
 
     @ViewBuilder private func placeholder(_ listing: FileListing) -> some View {
         if loading && entries.isEmpty {
-            ProgressView(ui("正在读取公共文件", "Loading shared files"))
+            PhoneLoading(title: ui("正在读取公共文件", "Loading shared files"))
         } else if let error {
             ContentUnavailableView(error, systemImage: "exclamationmark.triangle")
         } else if entries.isEmpty {

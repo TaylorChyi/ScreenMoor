@@ -303,9 +303,36 @@ private struct SidebarItem: View {
 }
 
 // Original workspace illustration, drawn in points to stay sharp at either backing scale.
+struct PhoneLoading: View {
+    let title: String
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        VStack(spacing: 16) {
+            Sketch(ink: Ink(dark: scheme == .dark), waiting: true)
+            Text(title).foregroundStyle(.secondary)
+        }
+    }
+}
+
 private struct Sketch: View {
     let ink: Ink
+    let waiting: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
+        Group {
+            if waiting && !reduceMotion {
+                TimelineView(.animation(minimumInterval: 1.0 / 24)) { tick in
+                    illustration(at: tick.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 2.4))
+                }
+            } else {
+                illustration(at: nil)
+            }
+        }.frame(width: 118, height: 68).accessibilityHidden(true)
+    }
+
+    private func illustration(at time: Double?) -> some View {
         Canvas { ctx, _ in
             func shape(_ points: [CGFloat], _ fill: Color? = nil, _ weight: CGFloat = 1.8) {
                 var path = Path()
@@ -323,15 +350,30 @@ private struct Sketch: View {
             shape([4,56,30,59,83,54],nil,1.4)
             shape([24,53,68,50],nil,1.5)
             shape([34,55,56,53.5],nil,1.5)
+            // A click on the Mac, then a short response from the phone.
+            func pulse(_ centre: Double, _ radius: Double) -> Double {
+                guard let time else { return 0 }
+                let distance = min(1, abs(time - centre) / radius)
+                return (1 + cos(.pi * distance)) / 2
+            }
+            let base = ctx
+            let tap = pulse(0.45, 0.42)
+            ctx.translateBy(x: -4 * tap, y: -3 * tap)
             shape([37,23,37,40,42,36,46,43,50,41,46,34,53,34],ink.text,1.2)
+            if time != nil { ctx.opacity = 0.14 + 0.86 * pulse(0.52, 0.3) }
             shape([30,24,26,23]); shape([33,19,31,15]); shape([43,19,46,16])
+            ctx = base
+            ctx.translateBy(x: 0, y: -4 * pulse(1.08, 0.38))
             shape([68,58,75,16,79,14,104,17,106,20,99,62,96,65,71,62],ink.text)
             shape([71,58,78,18,80,16,103,19,104,21,97,61,95,63,73,60],ink.paper,1.5)
             shape([88,20,94,21]); shape([81,57.5,88,58.5]); shape([75,37,100,40],nil,1.3)
             shape([85,31,91,25]); shape([90,32,94,28])
+            ctx = base
+            if time != nil { ctx.opacity = 0.14 + 0.86 * pulse(1.18, 0.44) }
             shape([96,7,96,1]); shape([103,10,108,4]); shape([109,16,115,14])
+            if time != nil { ctx.opacity = 0.14 + 0.86 * pulse(1.78, 0.36) }
             shape([6,31,1,29]); shape([5,24,2,19])
-        }.frame(width: 118, height: 68).accessibilityHidden(true)
+        }
     }
 }
 
@@ -415,6 +457,8 @@ struct WorkspaceView: View {
         case .mirror: nil
         }
     }
+    private var waitingForUSB: Bool { !phone.online && !model.failed && !phone.multiple }
+
     private var connection: String {
         if phone.multiple { return ui("请只连接一台手机", "Connect only one phone") }
         if model.failed { return ui("连接服务不可用", "Connection service unavailable") }
@@ -789,7 +833,8 @@ struct WorkspaceView: View {
                         }
                     }.padding(.top, 10)
                 }.frame(maxWidth: .infinity, alignment: .leading)
-                Sketch(ink: ink)
+                Sketch(ink: ink, waiting: waitingForUSB || phone.mirror == "connecting" ||
+                       phone.mirror == "stopping" || (phone.mirror == "idle" && phone.waiting))
                     .scaleEffect(1.45)
                     .frame(width: 188, height: 116)
             }
@@ -835,7 +880,7 @@ struct WorkspaceView: View {
 
     private var connectionGuide: some View {
         HStack(spacing: 22) {
-            Sketch(ink: ink)
+            Sketch(ink: ink, waiting: waitingForUSB)
             VStack(alignment: .leading, spacing: 6) {
                 Text(connection)
                     .font(.system(size: 16, weight: .semibold))
