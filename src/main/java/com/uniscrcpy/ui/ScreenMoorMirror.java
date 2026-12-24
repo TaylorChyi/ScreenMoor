@@ -29,18 +29,25 @@ import javafx.stage.Stage;
 import javafx.util.Duration;
 
 import java.util.List;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
+import javafx.geometry.Point2D;
 
 import static com.uniscrcpy.util.I18n.t;
 
 /** ScreenMoor's USB viewer. All pointer coordinates stay local to the unpadded image. */
 final class ScreenMoorMirror extends VBox {
     private static final int HOT_EDGE = 18;
+    private static final int TOP_ZONE = 48;
+    private static final int MARGIN = 10;
+    private Consumer<Boolean> titleBar = visible -> {};
+    private Supplier<Point2D> pointer;
     private static final int THICKNESS = 64;
     private static final int END_INSET = 16; // transparent shadow margin beyond the track
     private final StackPane strip = new StackPane();
     private final Popup toolbar = new Popup();
     private final PauseTransition dismiss = new PauseTransition(Duration.millis(500));
-    private final InvalidationListener moved = ignored -> hideToolbar();
+    private final InvalidationListener moved = ignored -> followWindow();
     private final javafx.beans.value.ChangeListener<Boolean> focusChanged = (o, old, focused) -> {
         if (!focused) hideToolbar();
     };
@@ -249,17 +256,18 @@ final class ScreenMoorMirror extends VBox {
         strip.addEventFilter(MouseEvent.MOUSE_RELEASED, this::releaseToolbar);
         toolbar.setAutoFix(false);
         toolbar.setHideOnEscape(false);
-        dismiss.setOnFinished(e -> hideToolbar());
+        dismiss.setOnFinished(e -> checkDismiss());
         javafx.event.EventHandler<MouseEvent> trackEdge = e -> {
             if (drag != null || e.isPrimaryButtonDown()) return;
             double x = e.getSceneX(), y = e.getSceneY();
-            boolean top = y >= 0 && y <= HOT_EDGE;
+            boolean top = y >= 0 && y <= TOP_ZONE;
             atEdge = top || switch (rail) {
                 case LEFT -> x <= HOT_EDGE;
                 case RIGHT -> x >= display.getWidth() - HOT_EDGE;
                 case BOTTOM -> y >= display.getHeight() - HOT_EDGE;
                 case TOP -> false;
             };
+            overStrip = false;
             if (atEdge) showToolbar();
             else scheduleDismiss();
         };
@@ -270,6 +278,7 @@ final class ScreenMoorMirror extends VBox {
             scheduleDismiss();
         });
         strip.setOnMouseEntered(e -> {
+            atEdge = false;
             overStrip = true;
             dismiss.stop();
         });
@@ -300,7 +309,7 @@ final class ScreenMoorMirror extends VBox {
     private Drag drag;
 
     Scene floatingScene(Stage stage, int width, int height) {
-        // Glass provides the native NSWindow title bar outside the phone viewport.
+        // Keep native window controls. The packaged Mac helper overlays them on the viewport.
         stage.initStyle(StageStyle.DECORATED);
         var scene = new Scene(this, width, height);
         scene.getAccelerators().put(new KeyCodeCombination(KeyCode.W, KeyCombination.SHORTCUT_DOWN), actions.onClose());
@@ -332,6 +341,19 @@ final class ScreenMoorMirror extends VBox {
         return scene;
     }
 
+    void bindTitleBar(Consumer<Boolean> visibility, Supplier<Point2D> mousePosition) {
+        titleBar = visibility;
+        pointer = mousePosition;
+        titleBar.accept(owner != null);
+    }
+
+    private void followWindow() {
+        if (owner == null || grab != null) return;
+        placeToolbar();
+        atEdge = overStrip = false;
+        scheduleDismiss();
+    }
+
     private void showToolbar() {
         dismiss.stop();
         if (owner != null) return;
@@ -339,6 +361,7 @@ final class ScreenMoorMirror extends VBox {
         refreshPin();
         toolbar.getContent().add(strip);
         placeToolbar();
+        titleBar.accept(true);
         owner.xProperty().addListener(moved);
         owner.yProperty().addListener(moved);
         owner.widthProperty().addListener(moved);
@@ -469,6 +492,27 @@ final class ScreenMoorMirror extends VBox {
         scheduleDismiss();
     }
 
+    // Crossing the native title bar or a transparent popup margin can produce an
+    // exit without a corresponding JavaFX enter. Recheck only during that gap.
+    private void checkDismiss() {
+        if (owner == null || grab != null || menu.isShowing() || overStrip || atEdge) return;
+        if (pointer != null) {
+            var point = pointer.get();
+            double x = point.getX(), y = point.getY();
+            if (inside(x, y, owner.getX(), owner.getY(), owner.getWidth(), TOP_ZONE)
+                    || inside(x, y, toolbar.getX(), toolbar.getY(), toolbar.getWidth(), toolbar.getHeight())) {
+                dismiss.playFromStart();
+                return;
+            }
+        }
+        hideToolbar();
+    }
+
+    private static boolean inside(double x, double y, double left, double top, double width, double height) {
+        return x >= left - MARGIN && x <= left + width + MARGIN
+                && y >= top - MARGIN && y <= top + height + MARGIN;
+    }
+
     private void scheduleDismiss() {
         // Allow crossing the gap to the toolbar without resetting the timer on every move.
         if (owner != null && grab == null && !overStrip && !atEdge && !menu.isShowing()
@@ -488,6 +532,7 @@ final class ScreenMoorMirror extends VBox {
         dismiss.stop();
         menu.hide();
         toolbar.hide();
+        titleBar.accept(false);
         toolbar.getContent().clear();
         grab = null;
         sliding = false;

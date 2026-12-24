@@ -122,6 +122,9 @@ public final class MirrorCapture {
             localize(pane, language);
             save(pane, directory, key + "-about", width * 2, height * 2, language);
         }
+        var chrome = new java.util.ArrayList<Boolean>();
+        var pointer = new java.util.concurrent.atomic.AtomicReference<>(javafx.geometry.Point2D.ZERO);
+        pane.bindTitleBar(chrome::add, pointer::get);
         if (visibleBar() != null) throw new AssertionError("Toolbar visible before hover");
         move(pane.display, height / 2);
         if (visibleBar() != null) throw new AssertionError("Toolbar shown in centre");
@@ -147,7 +150,18 @@ public final class MirrorCapture {
         }
         if (view.getLayoutBounds().getHeight() != height || view.getLayoutBounds().getWidth() != width)
             throw new AssertionError(view.getLayoutBounds());
-        move(pane.display, 25);
+        move(pane.display, 40);
+        if (dark && width == 410 && language == Language.ZH) {
+            waitForDismiss();
+            pointer.set(new javafx.geometry.Point2D(stage.getX() + 20, stage.getY() + 10));
+            pane.display.fireEvent(pointer(pane.display, MouseEvent.MOUSE_EXITED, -1));
+            waitForDismiss();
+            pointer.set(new javafx.geometry.Point2D(popup.getX() + 80, popup.getY() + popup.getHeight() + 2));
+            waitForDismiss();
+            if (!popup.isShowing() || !chrome.equals(java.util.List.of(false, true)))
+                throw new AssertionError("Flicker while crossing the title bar " + chrome);
+            pointer.set(javafx.geometry.Point2D.ZERO);
+        }
         if (pane.lookup(".window-title") != null || pane.lookup(".window-light") != null)
             throw new AssertionError("Custom controls cover the phone");
         if (width == 410 || width == 660) {
@@ -227,7 +241,8 @@ public final class MirrorCapture {
         }
         if (!opened) throw new AssertionError("More menu did not open");
         waitForDismiss();
-        if (visibleBar() != null) throw new AssertionError("Toolbar did not hide");
+        if (visibleBar() != null || !chrome.equals(java.util.List.of(false, true, false)))
+            throw new AssertionError("Title and toolbar did not hide together " + chrome);
         stage.setY(0);
         pane.layout();
         move(pane.display, 2);

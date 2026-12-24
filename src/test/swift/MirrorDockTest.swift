@@ -29,14 +29,28 @@ import AppKit
         app.stages = [window]
         let ptr = UnsafeRawPointer(Unmanaged.passUnretained(app).toOpaque())
         setDockVisible(ptr, ptr, 1)
-        precondition(window.titleVisibility == .hidden)
-        for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
-            precondition(window.standardWindowButton(button)?.isHidden == false)
+        precondition(window.styleMask.contains(.fullSizeContentView))
+        let backdrop = window.contentView!.subviews.compactMap { $0 as? NSBox }.first!
+        let frame = window.frame
+        let viewport = window.contentView!.bounds
+        for i in 0...100 {
+            let visible = i % 2 == 1
+            if i > 0 { setTitleBarVisible(ptr, ptr, visible ? 1 : 0) }
+            window.contentView?.layoutSubtreeIfNeeded()
+            precondition(backdrop.isHidden == !visible)
+            if visible { precondition(backdrop.frame.height > 0 && backdrop.frame.width == viewport.width) }
+            precondition(window.titleVisibility == (visible ? .visible : .hidden))
+            precondition(window.titlebarAppearsTransparent == !visible)
+            precondition(window.frame == frame && window.contentView!.bounds == viewport)
+            for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+                precondition(window.standardWindowButton(button)?.isHidden == !visible)
+            }
         }
         precondition(app.requests.last == .regular && window.fronts == 0)
         NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: app)
         precondition(window.fronts == 1 && !window.mini)
         setDockVisible(ptr, ptr, 0)
+        precondition(backdrop.superview == nil)
         NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: app)
         precondition(window.fronts == 1 && app.requests.last == .accessory)
         print("PASS: dock registration, activation, unminimise, detach")

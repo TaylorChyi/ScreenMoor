@@ -150,6 +150,7 @@ public final class MirrorWindow {
             System.load(library.toString());
             setDockVisible(true);
             dockVisible = true;
+            mirror.bindTitleBar(MirrorWindow::setTitleBarVisible, new javafx.scene.robot.Robot()::getMousePosition);
         }
         // Windows 高 DPI 缩放（125%/150%）：JavaFX 逻辑屏高变小（1080p@150% 仅 720），
         // 初始 920 逻辑高的窗口被系统默认定位顶出屏幕外、标题栏不可见（真机反馈
@@ -168,6 +169,7 @@ public final class MirrorWindow {
     }
 
     private static native void setDockVisible(boolean visible);
+    private static native void setTitleBarVisible(boolean visible);
     private boolean dockVisible;
     private ScreenMoorMirror mirror;
     private boolean dark;
