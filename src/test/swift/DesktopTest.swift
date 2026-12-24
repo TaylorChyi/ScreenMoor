@@ -286,12 +286,14 @@ enum DesktopTest {
         m.receive(try JSONEncoder().encode(live))
         precondition(m.page == .mirror && !m.status.canProject && !m.status.inSession)
         m.page = .gallery
-        precondition(m.status.galleryRefreshHint.contains("Apple 照片"))
+        precondition(m.status.galleryRefreshHint == "刷新手机图库")
+        precondition(m.status.galleryImportHint.contains("Apple 照片"))
         live.syncing = true
         live.photos = "正在检查手机图库"
         m.receive(try JSONEncoder().encode(live))
         precondition(m.page == .gallery && m.status.syncing && m.status.details == first.details)
-        precondition(m.status.galleryRefreshHint.contains(live.photos) && m.status.galleryRefreshHint.contains(live.checked))
+        precondition(m.status.galleryRefreshHint == "刷新手机图库")
+        precondition(m.status.galleryImportHint.contains(live.photos) && m.status.galleryImportHint.contains(live.checked))
         m.attachment(0)
         precondition(m.status.details == nil && !m.status.syncing && m.status.galleryRefreshHint == "刷新")
         precondition(!m.status.online && !m.status.inSession && m.status.checked.isEmpty)

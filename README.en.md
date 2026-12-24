@@ -40,14 +40,16 @@ Drag the handle at the top centre or hold ⌥ and drag the picture to move the f
 
 [Set up automatic imports](AGENTS.md#photos) once. Each time you connect, new photos and videos go into the **“华为手机” (Huawei phone) album** in Apple Photos. ScreenMoor compares file contents to avoid duplicates. Deleting a photo on one device leaves the other copy intact.
 
-**Only need a few?** Select them in Phone gallery and choose Save originals to copy them to your Mac without granting access to Apple Photos.
+**Only need a few?** Select them in Phone gallery and click Save originals to save them in Downloads/ScreenMoor. Click the adjacent arrow to choose another folder. Both options work without Apple Photos access.
 
 ![Save one original from the phone gallery or find newly imported photos and videos in Apple Photos.](docs/media/demo-photos-en.gif)
 
 <details>
 <summary>Preview photos, select several and check progress</summary>
 
-Automatic imports require full Photos access. ScreenMoor checks about every five minutes while connected. Hover over Phone gallery in the sidebar and click Refresh to check now. Rest the pointer on the button to see the latest result.
+Just taken a photo? Click Refresh beside Phone gallery in the sidebar to reload the phone albums. Refreshing does not start an import.
+
+Choose Import → Sync all new items to Apple Photos to check the entire phone gallery, regardless of your selection. Hover over Import to see the latest result. Automatic imports require full Photos access. ScreenMoor checks about every five minutes while connected.
 
 ⌘-click to pick individual items or ⇧-click to select a range. Double-click or press Space for a larger preview. Browse with the arrow keys and press Esc to return.
 

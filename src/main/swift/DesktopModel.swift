@@ -220,7 +220,10 @@ struct PhoneStatus: Codable, Equatable {
     var canProject: Bool { online && mirror != "stopping" }
     var galleryRefreshHint: String {
         guard supported else { return ui("刷新", "Refresh") }
-        let title = syncing ? ui("刷新手机图库", "Refresh phone gallery") : ui("刷新图库并同步到 Apple 照片", "Refresh the gallery and sync with Apple Photos")
+        return ui("刷新手机图库", "Refresh phone gallery")
+    }
+    var galleryImportHint: String {
+        let title = ui("同步新增照片和视频到 Apple 照片", "Sync new photos and videos to Apple Photos")
         return [title, photos, checked.isEmpty ? "" : ui("上次检查  \(checked)", "Last checked  \(checked)")]
             .filter { !$0.isEmpty }.joined(separator: "\n")
     }

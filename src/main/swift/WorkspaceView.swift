@@ -530,7 +530,6 @@ struct WorkspaceView: View {
                         model.galleryIndex.clear()
                         model.action("discard-gallery-index")
                     }
-                    if item == .gallery && phone.supported && !phone.syncing { model.action("sync-if-idle") }
                     if model.page == item { refreshID = UUID() }
                     else { model.page = item }
                 }

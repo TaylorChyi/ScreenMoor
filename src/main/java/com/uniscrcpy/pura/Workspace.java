@@ -108,7 +108,7 @@ public final class Workspace extends Application {
             }
             case "stop" -> handle(LocalWindow.Action.STOP);
             case "sync" -> toggleSync();
-            // A gallery refresh must never pause an import that started since the last UI update.
+            // The import menu must never pause a sync that started since the last UI update.
             case "sync-if-idle" -> startSync("manual");
             default -> {
                 if (transferring) { host.fail(q,"请等待传输完成"); return; }

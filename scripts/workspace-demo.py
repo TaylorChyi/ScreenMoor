@@ -22,7 +22,7 @@ for name in ('DesktopModel', 'WorkspaceView', 'PhoneBrowser', 'FileTable'):
         assert text.count(old) == 1
         text = text.replace(old, 'func files(_ folder: String) async throws -> [PhoneFile] { folder.isEmpty ? DemoData.files : [] }')
         start = text.index('    func preview(_ asset: MediaAsset, edge: Int) async throws -> NSImage {')
-        end = text.index('\n    private func transfer(', start)
+        end = text.index('\n    func copyToFinder(', start)
         text = text[:start] + '''    func preview(_ asset: MediaAsset, edge: Int) async throws -> NSImage {
         let index = asset.name == "usb-cat.png" ? 1 : asset.name == "cat-portrait.png" ? 2 : 3
         let candidate = "target/cat-frames/\\(index).png"

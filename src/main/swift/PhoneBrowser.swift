@@ -31,6 +31,15 @@ private func formattedSize(_ bytes: Int64) -> String {
     ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
 }
 
+private func downloadsFolder() throws -> URL {
+    let downloads = try FileManager.default.url(for: .downloadsDirectory, in: .userDomainMask,
+                                                appropriateFor: nil, create: true)
+    let directory = downloads.appendingPathComponent("ScreenMoor", isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                            attributes: [.posixPermissions: 0o700])
+    return directory
+}
+
 private func chosenFolder() -> URL? {
     let panel = NSOpenPanel()
     panel.canChooseFiles = false
@@ -520,8 +529,8 @@ struct GalleryPage: View {
 
     private var importMenu: some View {
         let target = GalleryImport.destination(album)
-        return MenuTrigger(title: ui("导入图片", "Import images"), width: 226) {
-            [
+        return MenuTrigger(title: ui("导入", "Import"), width: 320) {
+            var choices = [
                 MenuChoice(title: ui("从照片图库选取…", "Choose from Photos…"), icon: "photo.on.rectangle") {
                     photoTarget = (model.cacheID, target)
                     showingPhotos = true
@@ -538,35 +547,47 @@ struct GalleryPage: View {
                     Task { await importImages(urls, to: target, session: session) }
                 }
             ]
+            if model.status.supported {
+                let title = model.status.syncing
+                    ? ui("正在同步到 Apple 照片…", "Syncing to Apple Photos…")
+                    : ui("同步全部新增项目到 Apple 照片", "Sync all new items to Apple Photos")
+                choices.append(MenuChoice(title: title, icon: "arrow.triangle.2.circlepath") {
+                    if model.status.syncing { model.notice = model.status.photos }
+                    else { model.action("sync-if-idle") }
+                })
+            }
+            return choices
         } label: {
             HStack(spacing: 7) {
-                Label(ui("导入图片", compact ? "Import" : "Import images"), systemImage: "square.and.arrow.up")
+                Label(ui("导入", "Import"), systemImage: "square.and.arrow.up")
                 Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold)).foregroundStyle(ink.muted)
             }
         }
         .buttonStyle(WorkspaceAction())
-        .help(ui("导入到手机相册「\(target)」", "Import to “\(target)” on your phone"))
+        .help([ui("导入到手机相册「\(target)」", "Import to “\(target)” on your phone"),
+               model.status.supported ? model.status.galleryImportHint : ""].filter { !$0.isEmpty }.joined(separator: "\n"))
         .disabled(loading || error != nil || model.transferring || preparing)
     }
 
     private func toolbar(_ items: [MediaAsset]) -> some View {
         let selected = selection.indices
+        let albumLayout = compact ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+                                  : AnyLayout(HStackLayout(spacing: 10))
         return WorkspaceToolbar {
-            albumMenu
-            if error == nil && (!loading || !assets.isEmpty) {
-                Text(selected.isEmpty ? ui("\(items.count) 项", "\(items.count) items") : ui("已选 \(selected.count) 项", "\(selected.count) selected"))
-                    .monospacedDigit().foregroundStyle(ink.muted).fixedSize()
+            albumLayout {
+                albumMenu
+                if error == nil && (!loading || !assets.isEmpty) {
+                    Text(selected.isEmpty ? ui("\(items.count) 项", "\(items.count) items") : ui("已选 \(selected.count) 项", "\(selected.count) selected"))
+                        .monospacedDigit().foregroundStyle(ink.muted).fixedSize()
+                        .font(compact ? .caption : .body)
+                        .padding(.leading, compact ? 10 : 0)
+                }
             }
             Spacer(minLength: 0)
             zoomControls
             kindPicker.fixedSize()
             importMenu
-            Button { exportItems(selected.compactMap { items.indices.contains($0) ? items[$0] : nil }) } label: {
-                Label(ui("保存原件", compact ? "Save" : "Save originals"), systemImage: "square.and.arrow.down")
-            }
-            .buttonStyle(WorkspaceAction(primary: true)).disabled(selected.isEmpty || loading || error != nil)
-            .accessibilityLabel(ui("保存原件", "Save originals"))
-            .help(ui("保存原件", "Save originals"))
+            saveOriginals(selected.compactMap { items.indices.contains($0) ? items[$0] : nil })
         }
     }
 
@@ -591,9 +612,7 @@ struct GalleryPage: View {
                 }.disabled(index + 1 == count)
             }.labelStyle(.iconOnly).buttonStyle(HoverRow())
             importMenu
-            Button { exportItems([asset]) } label: {
-                Label(ui("保存原件", "Save originals"), systemImage: "square.and.arrow.down")
-            }.buttonStyle(WorkspaceAction(primary: true))
+            saveOriginals([asset])
         }
     }
 
@@ -740,9 +759,44 @@ struct GalleryPage: View {
         resetGallery()
     }
 
-    private func exportItems(_ items: [MediaAsset]) {
-        guard !items.isEmpty, let folder = chosenFolder() else { return }
-        Task { await model.export(items, to: folder) }
+    private func saveOriginals(_ items: [MediaAsset]) -> some View {
+        let ready = !items.isEmpty && !loading && error == nil && !model.transferring && !preparing
+        let destination = ui("保存到「下载/ScreenMoor」", "Save to Downloads/ScreenMoor")
+        let other = ui("选择其他文件夹…", "Choose another folder…")
+        let session = model.cacheID
+        func save(to folder: URL) {
+            Task {
+                guard session == model.cacheID else { return }
+                await model.export(items, to: folder)
+            }
+        }
+        func saveDefault() {
+            do { save(to: try downloadsFolder()) }
+            catch { model.notice = error.localizedDescription }
+        }
+        return HStack(spacing: 0) {
+            Button(action: saveDefault) {
+                Label(ui("保存原件", compact ? "Save" : "Save originals"), systemImage: "square.and.arrow.down")
+                    .padding(.horizontal, 12).frame(height: 34).contentShape(Rectangle())
+            }
+            .help(destination).accessibilityLabel(destination)
+            Rectangle().opacity(0.3).frame(width: 1, height: 16)
+            MenuTrigger(title: ui("保存位置", "Save location"), width: 320) {
+                [
+                    MenuChoice(title: destination, icon: "arrow.down.circle", perform: saveDefault),
+                    MenuChoice(title: other, icon: "folder") {
+                        if let folder = chosenFolder() { save(to: folder) }
+                    }
+                ]
+            } label: {
+                Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold))
+                    .frame(width: 30, height: 34).contentShape(Rectangle())
+            }.help(other)
+        }
+        .buttonStyle(.plain).fontWeight(.medium).fixedSize()
+        .foregroundStyle(ready ? ink.paper : ink.muted)
+        .background(ready ? ink.text : ink.text.opacity(0.065), in: RoundedRectangle(cornerRadius: 8))
+        .disabled(!ready)
     }
 
     private func importPhotos(_ photos: [PhotosPickerItem], to target: String, session: UUID) async {
@@ -1155,11 +1209,7 @@ struct FilesPage: View {
         let source = folder, session = model.cacheID
         Task { @MainActor in
             do {
-                let downloads = try FileManager.default.url(for: .downloadsDirectory, in: .userDomainMask,
-                                                            appropriateFor: nil, create: true)
-                let directory = downloads.appendingPathComponent("ScreenMoor", isDirectory: true)
-                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
-                                                        attributes: [.posixPermissions: 0o700])
+                let directory = try downloadsFolder()
                 let url = file.openDestination(in: directory)
                 try await model.copyFile(file, from: source, to: url, session: session)
                 let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
