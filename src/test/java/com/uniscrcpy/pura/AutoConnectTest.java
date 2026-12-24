@@ -6,6 +6,14 @@ import java.nio.file.Path;
 import static org.junit.jupiter.api.Assertions.*;
 
 class AutoConnectTest {
+    @Test void distinguishesWeChatFromLockAndMissingFocus() {
+        String row = " 0 1234 395 1 1 0 102 0\nFocus window: 395\nAll Focus window: ";
+        assertEquals(AutoConnect.Focus.WECHAT, AutoConnect.classify("wechat0" + row));
+        assertEquals(AutoConnect.Focus.LOCKED, AutoConnect.classify("SCBScreenLock14" + row));
+        assertEquals(AutoConnect.Focus.UNKNOWN, AutoConnect.classify("Focus window: 395"));
+        assertEquals(AutoConnect.Focus.READY, AutoConnect.classify("Launcher" + row));
+    }
+
     private static HdcClient target(String brand, String type) {
         return new HdcClient(Path.of("unused")) {
             @Override public String getParam(String serial, String name) {

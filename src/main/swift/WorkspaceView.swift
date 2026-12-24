@@ -881,7 +881,17 @@ struct WorkspaceView: View {
         case "connecting": ui("正在等待手机传回第一帧画面。", "Waiting for the first frame from your phone.")
         case "stopping": ui("断开后可以重新开始投屏。", "You can start again once mirroring stops.")
         case "failed", "no_video": ui("检查 USB 连接，解锁手机后结束投屏再试。", "Check the USB cable, unlock your phone, then stop mirroring and try again.")
-        default: ui("解锁手机并回到桌面，即可在 Mac 上操作手机。", "Unlock your phone and go to the home screen to control it from your Mac.")
+        default:
+            switch phone.mirrorBlock {
+            case "LOCKED":
+                phone.waiting ? ui("解锁手机后会自动重试。", "Mirroring will retry when you unlock your phone.")
+                    : ui("请解锁手机后再开始投屏。", "Unlock your phone, then start mirroring again.")
+            case "WECHAT", "UNKNOWN":
+                phone.waiting ? ui("请回到手机桌面，ScreenMoor 会自动重试。", "Go to your phone’s home screen. ScreenMoor will retry automatically.")
+                    : ui("请回到手机桌面，再开始投屏。", "Go to your phone’s home screen, then start mirroring again.")
+            default:
+                ui("投屏后，可以用 Mac 的键盘和鼠标操作手机。", "Start mirroring to control your phone with your Mac keyboard and mouse.")
+            }
         }
     }
 

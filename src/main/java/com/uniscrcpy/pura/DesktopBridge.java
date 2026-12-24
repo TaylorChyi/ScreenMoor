@@ -29,7 +29,7 @@ final class DesktopBridge {
         }
     }
     record State(long session, String model, boolean online, boolean supported, boolean multiple,
-                 boolean waiting, String mirror, String photos, boolean syncing, String checked, Details details) {}
+                 boolean waiting, AutoConnect.Focus mirrorBlock, String mirror, String photos, boolean syncing, String checked, Details details) {}
     record Reply(long id, Object value, String error) {}
     record Media(String album, String name, long size, long modified, boolean video, String receipt) {
         Media(Asset a, String receipt) { this(a.album(),a.name(),a.size(),a.modified(),a.video(),receipt); }

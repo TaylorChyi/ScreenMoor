@@ -269,7 +269,13 @@ enum DesktopTest {
         var first = PhoneStatus(session: 1,model: "Test phone",online: true,supported: true,waiting: true)
         first.details = .init(brand: "HUAWEI", modelNumber: "DEMO-01", system: "HarmonyOS", osVersion: "6.0")
         m.receive(try JSONEncoder().encode(first))
-        precondition(m.status.projection.contains("解锁") && m.status.canProject)
+        precondition(m.status.projection == "正在检查手机状态…" && m.status.canProject)
+        for (reason, title) in [("WECHAT", "微信正在前台运行"), ("UNKNOWN", "无法识别前台应用"), ("LOCKED", "手机已锁定")] {
+            first.mirrorBlock = reason
+            m.receive(try JSONEncoder().encode(first))
+            precondition(m.status.projection == title && m.notice.isEmpty)
+        }
+        first.mirrorBlock = nil
         precondition(m.status.details == first.details && m.page == .overview)
         var scan = first
         scan.syncing = true

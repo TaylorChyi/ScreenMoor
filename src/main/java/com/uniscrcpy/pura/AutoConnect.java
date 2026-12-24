@@ -41,16 +41,24 @@ final class AutoConnect {
         return new Identity(hdc.describe(serial),supported(hdc,serial),"","");
     }
 
-    static boolean mayMirror(HdcClient hdc, String serial) {
-        return safeFocus(hdc.shell(serial, "hidumper -s WindowManagerService -a '-a'", 10));
+    enum Focus { READY, LOCKED, WECHAT, UNKNOWN }
+
+    static Focus focus(HdcClient hdc, String serial) {
+        return classify(hdc.shell(serial, "hidumper -s WindowManagerService -a '-a'", 10));
     }
     static boolean safeFocus(String dump) {
+        return classify(dump) == Focus.READY;
+    }
+    static Focus classify(String dump) {
         var focus = FOCUS.matcher(dump);
-        if (!focus.find()) return false;
+        if (!focus.find()) return Focus.UNKNOWN;
         String app = dump.lines().map(line -> line.strip().split("\\s+"))
                 .filter(t -> t.length > 7 && t[3].equals(focus.group(1))).map(t -> t[0]).findFirst()
                 .orElse("").toLowerCase(Locale.ROOT);
-        return !app.isBlank() && !app.matches(".*(wechat|tencent.mm|screenlock|lockscreen|keyguard|微信).*");
+        if (app.isBlank()) return Focus.UNKNOWN;
+        if (app.matches(".*(wechat|tencent.mm|微信).*")) return Focus.WECHAT;
+        if (app.matches(".*(screenlock|lockscreen|keyguard).*")) return Focus.LOCKED;
+        return Focus.READY;
     }
     private AutoConnect() {}
 }

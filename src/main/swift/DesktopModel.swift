@@ -209,6 +209,7 @@ struct PhoneStatus: Codable, Equatable {
     var supported = false
     var multiple = false
     var waiting = false
+    var mirrorBlock: String?
     var mirror = "idle"
     var photos = "连接手机后，自动导入新照片和视频"
     var syncing = false
@@ -234,7 +235,13 @@ struct PhoneStatus: Codable, Equatable {
         case "no_video": ui("暂未收到画面", "No video yet")
         case "connecting": ui("正在连接…", "Connecting…")
         case "stopping": ui("正在断开…", "Disconnecting…")
-        default: waiting ? ui("等待解锁或切换应用", "Unlock the phone or switch apps") : ui("未投屏", "Not mirroring")
+        default:
+            switch mirrorBlock {
+            case "WECHAT": ui("微信正在前台运行", "WeChat is in the foreground")
+            case "LOCKED": ui("手机已锁定", "Phone locked")
+            case "UNKNOWN": ui("无法识别前台应用", "Couldn’t identify the active app")
+            default: waiting ? ui("正在检查手机状态…", "Checking phone status…") : ui("未投屏", "Not mirroring")
+            }
         }
     }
 }
@@ -695,7 +702,6 @@ final class DesktopModel: ObservableObject {
             if status.session != state.session { reset() }
             status = state
             detecting = requested && !state.online && !state.multiple && nativeUSB
-            if state.mirror == "streaming" && notice.hasPrefix("请解锁手机") { notice = "" }
         }
     }
 

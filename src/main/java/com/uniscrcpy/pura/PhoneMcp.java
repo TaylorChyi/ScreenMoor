@@ -149,9 +149,12 @@ public final class PhoneMcp {
         String dir = folder(args.getOrDefault("folder",""));
         Object pageNo = args.getOrDefault("page",1);
         if (op.equals("pura_window")) {
-            if (!AutoConnect.mayMirror(hdc,serial))
-                throw new IOException("请先解锁手机并切换到可投屏的应用");
-            return window(LocalWindow.Action.START);
+            return switch (AutoConnect.focus(hdc,serial)) {
+                case READY -> window(LocalWindow.Action.START);
+                case LOCKED -> throw new IOException("请先解锁手机");
+                case WECHAT -> throw new IOException("微信在前台，请回到手机桌面后重试");
+                case UNKNOWN -> throw new IOException("无法识别前台应用，请回到手机桌面后重试");
+            };
         }
         if (op.equals("pura_files")) return page(docs.list(dir).stream()
                 .sorted(Comparator.comparing(PhoneFiles.Entry::name)).toList(),pageNo);

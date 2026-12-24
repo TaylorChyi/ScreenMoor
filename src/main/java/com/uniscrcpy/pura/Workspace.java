@@ -30,7 +30,8 @@ public final class Workspace extends Application {
     private boolean awaitingFirstGallery;
     private final UsbAttachment attachment = nativeUSB
             ? new UsbAttachment(() -> null) : new UsbAttachment();
-    private volatile boolean awaitingUnlock;
+    private volatile boolean waitingToMirror;
+    private AutoConnect.Focus mirrorBlock;
     private volatile boolean autoDevice;
     private volatile long connectionId;
     private volatile long syncId;
@@ -67,7 +68,7 @@ public final class Workspace extends Application {
 
     private void publish() {
         if (!closing) host.send(new DesktopBridge.State(connectionId,phone == null ? "" : phone.model(),
-                phone!=null,autoDevice,multiple,awaitingUnlock,mirrorState,syncStatus,syncing,lastCheck,details));
+                phone!=null,autoDevice,multiple,waitingToMirror,mirrorBlock,mirrorState,syncStatus,syncing,lastCheck,details));
     }
     private void message(String text) { host.send(Map.of("notice",text)); }
     private void command(DesktopBridge.Request q) {
@@ -97,11 +98,10 @@ public final class Workspace extends Application {
                 else if (!transferring && cleanup.isDone()) {
                     var selected = phone;
                     monitor.execute(() -> {
-                        boolean allowed = AutoConnect.mayMirror(hdc,selected.serial());
+                        var focus = AutoConnect.focus(hdc,selected.serial());
                         Platform.runLater(() -> {
                             if (closing || phone!=selected || window!=null || transferring || !cleanup.isDone()) return;
-                            if (allowed) mirror(false);
-                            else message("请解锁手机，切换到可投屏的界面");
+                            applyFocus(focus, false);
                         });
                     });
                 }
@@ -134,11 +134,13 @@ public final class Workspace extends Application {
             if (!changed && (usb.size() != 1 || autoDevice || !AutoConnect.supported(hdc,usb.getFirst()))) {
                 if (usb.size() == 1 && autoDevice) {
                     long id = connectionId;
-                    if (awaitingUnlock && AutoConnect.mayMirror(hdc,usb.getFirst()))
+                    if (waitingToMirror) {
+                        var focus = AutoConnect.focus(hdc,usb.getFirst());
                         Platform.runLater(() -> {
-                            if (id == connectionId && awaitingUnlock && !closing && !transferring &&
-                                    cleanup.isDone() && phone != null && window == null) mirror(true);
+                            if (id == connectionId && waitingToMirror && !closing && !transferring &&
+                                    cleanup.isDone() && phone != null && window == null) applyFocus(focus, true);
                         });
+                    }
                     if (System.nanoTime() >= nextScan)
                         Platform.runLater(() -> { if (id == connectionId && !syncing && !closing && System.nanoTime() >= nextScan) startSync("timer"); });
                 }
@@ -161,14 +163,16 @@ public final class Workspace extends Application {
                 details = identity == null ? null : DesktopBridge.Details.from(identity);
                 multiple = usb.size()>1;
                 autoDevice = enabled;
-                awaitingUnlock = enabled;
+                waitingToMirror = enabled;
+                mirrorBlock = null;
                 syncStatus = phone == null ? "等待连接华为手机" : enabled ? "准备同步" : "仅华为手机支持自动同步";
                 publish();
                 if (enabled) startSync("connection");
             });
-            if (enabled && AutoConnect.mayMirror(hdc,current.serial())) {
+            if (enabled) {
+                var focus = AutoConnect.focus(hdc,current.serial());
                 Platform.runLater(() -> {
-                    if (!closing && phone == current && awaitingUnlock && !transferring && cleanup.isDone()) mirror(true);
+                    if (!closing && phone == current && waitingToMirror && !transferring && cleanup.isDone()) applyFocus(focus, true);
                 });
             }
         } catch (RuntimeException e) {
@@ -240,7 +244,8 @@ public final class Workspace extends Application {
         if (action == LocalWindow.Action.SYNC) return syncStatus;
         if (action == LocalWindow.Action.STATUS) return mirrorState;
         if (action == LocalWindow.Action.STOP) {
-            awaitingUnlock = false;
+            waitingToMirror = false;
+            mirrorBlock = null;
             if (window != null) window.closeSession();
             else setCastState("idle");
             return mirrorState;
@@ -254,10 +259,19 @@ public final class Workspace extends Application {
         return mirrorState;
     }
 
+    private void applyFocus(AutoConnect.Focus focus, boolean automatic) {
+        if (focus == AutoConnect.Focus.READY) mirror(automatic);
+        else if (mirrorBlock != focus) {
+            mirrorBlock = focus;
+            publish();
+        }
+    }
+
     private void mirror(boolean automatic) {
         if (window != null) { window.requestFocus(); return; }
         if (phone == null) return;
-        awaitingUnlock = false;
+        waitingToMirror = false;
+        mirrorBlock = null;
         var started = window = new MirrorWindow();
         started.setDark(dark);
         report.mirror(automatic);
@@ -274,7 +288,7 @@ public final class Workspace extends Application {
             if (window != started) return;
             setCastState("failed");
             if (automatic && startupRetries++ < 1) {
-                awaitingUnlock = true;
+                waitingToMirror = true;
                 started.closeSession();
             }
         });
