@@ -255,12 +255,6 @@ private extension EnvironmentValues {
     @Entry var toolbarLoading = false
 }
 
-private extension View {
-    func workspaceHeaderRow() -> some View {
-        frame(minHeight: 34).padding(.top, 16).padding(.bottom, 12)
-    }
-}
-
 struct WorkspaceToolbar<Content: View>: View {
     @Environment(\.collapsedSidebar) private var collapsedSidebar
     @Environment(\.toolbarLoading) private var loading
@@ -277,9 +271,9 @@ struct WorkspaceToolbar<Content: View>: View {
             }
             content()
         }
-        .workspaceHeaderRow()
+        .frame(minHeight: 34)
         .padding(.leading, collapsedSidebar == nil ? horizontalInset : SidebarToggle.leading)
-        .padding(.trailing, horizontalInset)
+        .padding(.trailing, horizontalInset).padding(.top, 16).padding(.bottom, 12)
     }
 }
 
@@ -530,20 +524,20 @@ struct WorkspaceBrand: View {
     private static let light = ScreenMoorMark.image(pixels: 68, surface: .lightSidebar)
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 9) {
             KeyframeAnimator(initialValue: CGFloat.zero, trigger: greeting) { progress in
                 let resting = scheme == .dark ? Self.dark : Self.light
                 let mark = progress == 0 || reduceMotion ? resting : ScreenMoorMark.image(
                     pixels: 68, surface: scheme == .dark ? .darkSidebar : .lightSidebar, greeting: progress)
                 Image(decorative: mark, scale: 2)
-                    .resizable().interpolation(.high)
-                    .frame(width: 28, height: 28)
+                    .interpolation(.high)
+                    .frame(width: 34, height: 34)
             } keyframes: { _ in
                 MoveKeyframe(0)
                 LinearKeyframe(1, duration: 0.72)
                 MoveKeyframe(0)
             }
-            Text("ScreenMoor").font(.system(size: 15, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.9)
+            Text("ScreenMoor").font(.system(size: 17, weight: .semibold))
         }
         .contentShape(Rectangle())
         .onHover { inside in
@@ -628,13 +622,10 @@ struct WorkspaceView: View {
 
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 2) {
-            // Leave the leading 78 points clear for the native window buttons.
-            WorkspaceBrand().padding(.leading, 67).workspaceHeaderRow()
-            HStack {
-                Text(ui("工作区", "Workspace")).font(.system(size: 12, weight: .medium)).foregroundStyle(ink.muted)
-                Spacer()
-                SidebarToggle(visible: $model.sidebar)
-            }.padding(.leading, 12).padding(.trailing, 6).padding(.bottom, 4)
+            HStack { Spacer(); SidebarToggle(visible: $model.sidebar) }.frame(height: 46).padding(.trailing, 6)
+            WorkspaceBrand().padding(.leading, 6).padding(.top, 12).padding(.bottom, 23)
+            Text(ui("工作区", "Workspace")).font(.system(size: 12, weight: .medium)).foregroundStyle(ink.muted)
+                .padding(.leading, 12).padding(.bottom, 6)
             ForEach(Page.allCases, id: \.self) { item in
                 SidebarItem(item: item, selected: !model.showingHelp && model.page == item, available: item == .overview || phone.online,
                             loading: item == .overview ? model.refreshingMetrics : loadingBrowser == item,
