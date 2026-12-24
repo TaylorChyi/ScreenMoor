@@ -469,6 +469,9 @@ final class DesktopModel: ObservableObject {
         status.online && !status.multiple && usbFileMode == .other
     }
     @Published private(set) var metrics: DeviceMetrics?
+    @Published private var finishedInitialMetrics = false
+    var waitingForOverview: Bool { status.online && status.supported && !finishedInitialMetrics }
+    var updatingOverview: Bool { refreshingMetrics && !waitingForOverview }
     @Published var workspaceVisible = true
     @Published private(set) var refreshingMetrics = false
     @Published var page = Page.overview {
@@ -618,6 +621,7 @@ final class DesktopModel: ObservableObject {
         loadingMovies.removeAll()
         versionTaps = 0
         metrics = nil
+        finishedInitialMetrics = false
         refreshingMetrics = false
         preparingPhotos = nil
         exportingOriginals = 0
@@ -791,7 +795,9 @@ final class DesktopModel: ObservableObject {
         guard session == cacheID else { return }
         refreshingMetrics = false
         guard !Task.isCancelled, developer == developerMode else { return }
-        metrics = snapshot
+        // Fall back to identity details on first failure, keep the last snapshot on later failures.
+        if let snapshot { metrics = snapshot }
+        finishedInitialMetrics = true
     }
 
     private struct GalleryReply: Decodable {

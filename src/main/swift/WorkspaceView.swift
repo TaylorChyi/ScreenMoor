@@ -591,7 +591,7 @@ struct WorkspaceView: View {
                     }
                 }.id(model.showingHelp ? nil : model.cacheID).frame(maxWidth: .infinity, maxHeight: .infinity)
                 .environment(\.collapsedSidebar, model.sidebar ? nil : $model.sidebar)
-                .environment(\.toolbarLoading, !model.showingHelp && (loadingBrowser != nil || (model.page == .overview && model.refreshingMetrics)))
+                .environment(\.toolbarLoading, !model.showingHelp && (loadingBrowser != nil || (model.page == .overview && model.updatingOverview)))
                 .onPreferenceChange(LoadingBrowser.self) { loadingBrowser = $0 }
                 if !model.notice.isEmpty || model.transferring {
                     HStack {
@@ -629,7 +629,7 @@ struct WorkspaceView: View {
                 .padding(.leading, 12).padding(.bottom, 6)
             ForEach(Page.allCases, id: \.self) { item in
                 SidebarItem(item: item, selected: !model.showingHelp && model.page == item, available: item == .overview || phone.online,
-                            loading: item == .overview ? model.refreshingMetrics : loadingBrowser == item,
+                            loading: item == .overview ? model.updatingOverview : loadingBrowser == item,
                             hint: refreshHint(item)) {
                     model.selectPage(item)
                 } refresh: {
@@ -649,7 +649,7 @@ struct WorkspaceView: View {
     }
 
     private func devicePage<Actions: View, Content: View>(
-        @ViewBuilder actions: @escaping () -> Actions, @ViewBuilder content: () -> Content
+        waiting: Bool = false, @ViewBuilder actions: @escaping () -> Actions, @ViewBuilder content: () -> Content
     ) -> some View {
         VStack(spacing: 0) {
             WorkspaceToolbar {
@@ -660,15 +660,20 @@ struct WorkspaceView: View {
                 Spacer(minLength: 0)
                 actions()
             }
-            ScrollView {
-                VStack(alignment: .leading, spacing: 22, content: content)
-                    .padding(.horizontal, 24).padding(.top, 10).padding(.bottom, 24)
+            if waiting {
+                PhoneLoading(title: ui("正在读取设备信息", "Loading device details"))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 22, content: content)
+                        .padding(.horizontal, 24).padding(.top, 10).padding(.bottom, 24)
+                }
             }
         }
     }
 
     private var overview: some View {
-        devicePage {
+        devicePage(waiting: model.waitingForOverview) {
             if phone.online {
                 HStack(spacing: 7) {
                     Circle().fill(ink.green).frame(width: 7, height: 7)
@@ -681,10 +686,6 @@ struct WorkspaceView: View {
             }
         } content: {
             if phone.online {
-                if model.refreshingMetrics && model.metrics == nil && phone.details == nil {
-                    PhoneLoading(title: ui("正在读取设备信息", "Loading device details"))
-                        .frame(maxWidth: .infinity, minHeight: 220)
-                }
                 if let metrics = model.metrics, metrics.hasResources { resources(metrics) }
                 if let details = phone.details {
                     HStack(alignment: .top, spacing: 20) {
@@ -716,10 +717,10 @@ struct WorkspaceView: View {
             }
         }
         .onChange(of: model.developerMode) { refreshID = UUID() }
-        .task(id: model.workspaceVisible ? refreshID : nil) {
+        .task(id: model.workspaceVisible && phone.online && phone.supported ? refreshID : nil) {
             while model.workspaceVisible && phone.online && phone.supported && model.page == .overview && !Task.isCancelled {
                 await model.refreshMetrics()
-                try? await Task.sleep(for: .seconds(model.refreshingMetrics ? 1 : 30))
+                try? await Task.sleep(for: .seconds(model.waitingForOverview || model.refreshingMetrics ? 1 : 30))
             }
         }
     }

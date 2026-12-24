@@ -380,6 +380,13 @@ enum DesktopTest {
         first.details = .init(brand: "HUAWEI", modelNumber: "DEMO-01", system: "HarmonyOS", osVersion: "6.0")
         m.receive(try JSONEncoder().encode(first))
         precondition(m.status.projection == "正在检查手机状态…" && m.status.canProject)
+        precondition(m.waitingForOverview && !m.updatingOverview && m.status.details != nil)
+        m.workspaceVisible = false
+        await m.refreshMetrics()
+        precondition(m.waitingForOverview)
+        m.workspaceVisible = true
+        await m.refreshMetrics() // No bridge in this test. A failed read must end the wait.
+        precondition(!m.waitingForOverview && m.metrics == nil && m.status.details != nil)
         for (reason, title) in [("PROTECTED", "当前页面受保护"), ("UNKNOWN", "无法识别前台应用"), ("LOCKED", "手机已锁定")] {
             first.mirrorBlock = reason
             m.receive(try JSONEncoder().encode(first))
@@ -433,7 +440,7 @@ enum DesktopTest {
         var again = first
         again.session = 2
         m.receive(try JSONEncoder().encode(again))
-        precondition(m.status == again && !m.status.inSession)
+        precondition(m.status == again && !m.status.inSession && m.waitingForOverview)
         let image = try DesktopModel.thumbnail(URL(fileURLWithPath: "src/main/resources/icon.png"), edge: 41)
         precondition(max(image.width,image.height) <= 41)
         try checkFileListing()
