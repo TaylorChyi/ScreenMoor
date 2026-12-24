@@ -901,7 +901,6 @@ struct FilesPage: View {
     @ObservedObject var model: DesktopModel
     let refreshID: UUID
     @Environment(\.colorScheme) private var scheme
-    @State private var fileMenu: WorkspaceMenu?
     @State private var folderName = ""
     @State private var creatingFolder = false
     @State private var deleting: [PhoneFile] = []
@@ -940,10 +939,7 @@ struct FilesPage: View {
                               promptFolder = source
                               deleting = files
                           } else { apply(edit) }
-                      }, newFolder: newFolder, presentMenu: { fileMenu = $0 })
-                .workspaceMenu(fileMenu) { fileMenu = nil }
-                .onChange(of: loading) { fileMenu = nil }
-                .onChange(of: model.transferring) { fileMenu = nil }
+                      }, newFolder: newFolder, quickLook: quickLook)
                 .disabled(loading || error != nil)
                 .padding(.horizontal, 14)
                 .overlay { placeholder(listing).allowsHitTesting(false) }
@@ -1113,7 +1109,7 @@ struct FilesPage: View {
                     ProgressView().controlSize(.small)
                     Button(ui("取消预览", "Cancel preview"), action: cancelPreview).buttonStyle(.plain)
                 } else if files.count == 1, let file = files.first {
-                    Button { activate(file) } label: {
+                    Button { quickLook(file) } label: {
                         Label(ui("快速查看", "Quick Look"), systemImage: "eye")
                             .padding(.horizontal, 7).frame(height: 25)
                     }.buttonStyle(HoverRow()).fixedSize().help(ui("快速查看  空格", "Quick Look  Space"))
@@ -1133,8 +1129,32 @@ struct FilesPage: View {
     }
 
     private func activate(_ file: PhoneFile) {
-        if file.directory { go(to: history.current.child(file.name)) }
-        else if previewItem == file { cancelPreview() }
+        if file.directory { go(to: history.current.child(file.name)); return }
+        guard file.canOpenOnMac else { quickLook(file); return }
+        cancelPreview()
+        let source = folder, session = model.cacheID
+        Task { @MainActor in
+            do {
+                let downloads = try FileManager.default.url(for: .downloadsDirectory, in: .userDomainMask,
+                                                            appropriateFor: nil, create: true)
+                let directory = downloads.appendingPathComponent("ScreenMoor", isDirectory: true)
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                        attributes: [.posixPermissions: 0o700])
+                let url = file.openDestination(in: directory)
+                try await model.copyFile(file, from: source, to: url, session: session)
+                let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+                guard attributes[.type] as? FileAttributeType == .typeRegular,
+                      !FileManager.default.isExecutableFile(atPath: url.path),
+                      NSWorkspace.shared.open(url) else {
+                    throw DesktopError(ui("无法打开文件，请查看下载目录中的 ScreenMoor 文件夹",
+                                          "Couldn’t open the file. Check ScreenMoor in Downloads."))
+                }
+            } catch { model.notice = error.localizedDescription }
+        }
+    }
+
+    private func quickLook(_ file: PhoneFile) {
+        if previewItem == file { cancelPreview() }
         else { previewItem = file }
     }
 

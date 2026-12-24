@@ -8,6 +8,29 @@ extension PhoneFile {
         return UTType(filenameExtension: (name as NSString).pathExtension) ?? .data
     }
 
+    // Only hand familiar document and media types to Launch Services.
+    var canOpenOnMac: Bool {
+        guard !directory else { return false }
+        switch (name as NSString).pathExtension.lowercased() {
+        case "pdf", "txt", "rtf", "md", "csv", "docx", "xlsx", "pptx", "pages", "numbers", "key",
+             "png", "jpg", "jpeg", "heic", "webp", "gif", "tif", "tiff", "bmp",
+             "mp4", "mov", "m4v", "mkv", "mp3", "wav", "m4a", "aac", "flac": return true
+        default: return false
+        }
+    }
+
+    func openDestination(in folder: URL) -> URL {
+        let original = folder.appendingPathComponent(name, isDirectory: false)
+        var candidate = original
+        var number = 2
+        while FileManager.default.fileExists(atPath: candidate.path) {
+            let stem = original.deletingPathExtension().lastPathComponent
+            candidate = folder.appendingPathComponent("\(stem) \(number).\(original.pathExtension)", isDirectory: false)
+            number += 1
+        }
+        return candidate
+    }
+
     var kind: String {
         if directory { return ui("文件夹", "Folder") }
         let ext = (name as NSString).pathExtension.uppercased()
@@ -108,7 +131,7 @@ struct FileTable: NSViewRepresentable {
     let folder: String
     let edit: (FileEdit) -> Void
     let newFolder: () -> Void
-    let presentMenu: (WorkspaceMenu) -> Void
+    let quickLook: (PhoneFile) -> Void
     @Environment(\.isEnabled) private var enabled
 
     func makeNSView(context: Context) -> NSScrollView {
@@ -138,8 +161,6 @@ struct FileTable: NSViewRepresentable {
         table.sortDescriptors = [table.tableColumns[0].sortDescriptorPrototype!]
         table.delegate = table
         table.dataSource = table
-        table.target = table
-        table.doubleAction = #selector(BrowserTable.doubleClick)
         table.registerForDraggedTypes([.fileURL] + NSFilePromiseReceiver.readableDraggedTypes.map { .init($0) })
         table.setDraggingSourceOperationMask(.copy, forLocal: false)
         table.setDraggingSourceOperationMask(.move, forLocal: true)
@@ -349,8 +370,26 @@ final class BrowserTable: NSTableView, NSTableViewDataSource, NSTableViewDelegat
         if !restoring { page?.selection = Set(chosen.map(\.id)) }
     }
 
-    @objc func doubleClick() {
-        if isEnabled, rows.indices.contains(clickedRow) { page?.activate(rows[clickedRow]) }
+    override func mouseDown(with event: NSEvent) {
+        guard isEnabled else { return }
+        if event.modifierFlags.contains(.control) {
+            rightMouseDown(with: event)
+            return
+        }
+        if event.clickCount == 2 {
+            let index = row(at: convert(event.locationInWindow, from: nil))
+            guard rows.indices.contains(index) else { return }
+            selectRowIndexes([index], byExtendingSelection: false)
+            page?.activate(rows[index])
+            return
+        }
+        super.mouseDown(with: event)
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        if let menu = menu(for: event) {
+            NSMenu.popUpContextMenu(menu, with: event, for: self)
+        }
     }
 
     @objc private func openSelected() {
@@ -364,21 +403,20 @@ final class BrowserTable: NSTableView, NSTableViewDataSource, NSTableViewDelegat
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
-        guard isEnabled else { return nil }
-        presentFileMenu(at: event.locationInWindow)
-        return nil
-    }
-
-    func presentFileMenu(at location: NSPoint) {
-        let index = row(at: convert(location, from: nil))
+        guard isEnabled, let page else { return nil }
+        let index = row(at: convert(event.locationInWindow, from: nil))
         if index < 0 { deselectAll(nil) }
         else if !isRowSelected(index) { selectRowIndexes([index], byExtendingSelection: false) }
-        guard let scroll = enclosingScrollView, let page else { return }
         var items: [MenuChoice] = []
-        if chosen.count == 1 {
-            let directory = chosen[0].directory
-            items.append(MenuChoice(title: directory ? ui("打开", "Open") : ui("快速查看", "Quick Look"),
-                                    icon: directory ? "folder" : "eye") { [weak self] in self?.openSelected() })
+        if chosen.count == 1, let file = chosen.first {
+            items.append(MenuChoice(title: ui("打开", "Open"), icon: file.directory ? "folder" : "arrow.up.forward.app") {
+                [weak self] in self?.openSelected()
+            })
+            if !file.directory {
+                items.append(MenuChoice(title: ui("快速查看", "Quick Look"), icon: "eye") {
+                    [weak self] in self?.page?.quickLook(file)
+                })
+            }
         }
         if !chosen.isEmpty && !chosen.contains(where: \.directory) {
             items.append(MenuChoice(title: ui("存到 Mac…", "Save to Mac…"), icon: "square.and.arrow.down") {
@@ -398,9 +436,24 @@ final class BrowserTable: NSTableView, NSTableViewDataSource, NSTableViewDelegat
         if !chosen.isEmpty && !chosen.contains(where: \.directory) {
             items.append(MenuChoice(title: ui("从手机删除…", "Delete from Phone…"), icon: "trash") { [weak self] in self?.requestDelete() })
         }
-        var point = scroll.convert(location, from: nil)
-        if !scroll.isFlipped { point.y = scroll.bounds.height - point.y }
-        page.presentMenu(WorkspaceMenu(title: ui("文件", "Files"), width: 210, items: items, point: point))
+        let menu = NSMenu(title: ui("文件", "Files"))
+        let selection = chosen
+        for choice in items {
+            let item = menu.addItem(withTitle: choice.title, action: #selector(runChoice(_:)), keyEquivalent: "")
+            item.target = self
+            item.image = choice.icon.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
+            let session = page.session, location = page.location
+            item.representedObject = { [weak self] in
+                guard let self, isEnabled, self.page?.session == session,
+                      self.page?.location == location, chosen == selection else { return }
+                choice.perform()
+            } as () -> Void
+        }
+        return menu
+    }
+
+    @objc private func runChoice(_ item: NSMenuItem) {
+        (item.representedObject as? () -> Void)?()
     }
 
     override func keyDown(with event: NSEvent) {
@@ -409,7 +462,7 @@ final class BrowserTable: NSTableView, NSTableViewDataSource, NSTableViewDelegat
             switch event.keyCode {
             case 36, 76: beginRename(); return
             case 49:
-                if !event.isARepeat && chosen.first?.directory == false { openSelected() }
+                if !event.isARepeat, chosen.count == 1, let file = chosen.first, !file.directory { page?.quickLook(file) }
                 return
             case 53: page?.cancel(); deselectAll(nil); return
             default: break

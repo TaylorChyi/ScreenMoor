@@ -261,6 +261,7 @@ enum DesktopTest {
         let image = try DesktopModel.thumbnail(URL(fileURLWithPath: "src/main/resources/icon.png"), edge: 41)
         precondition(max(image.width,image.height) <= 41)
         try checkFileListing()
+        try checkFileActions(in: directory)
         try await checkBrowserIndex()
         let clip = MediaAsset(album: "Camera", name: "clip.mp4", video: true, size: 21_600_000, modified: 1)
         precondition(clip.canPreview)
@@ -391,6 +392,50 @@ enum DesktopTest {
         _ = await store.image(for: items[0], edge: PreviewStore.tileEdge)
         precondition(starts.count == 5 && starts.suffix(2) == [items[5], items[4]])
         print("Preview concurrency, cancellation, detail priority and reuse PASS")
+    }
+
+    @MainActor private static func checkFileActions(in directory: URL) throws {
+        NSApplication.shared.setActivationPolicy(.prohibited)
+        let folder = PhoneFile(name: "Documents", directory: true, size: 0)
+        let pdf = PhoneFile(name: "Notes.PDF", directory: false, size: 42)
+        precondition(pdf.canOpenOnMac && !folder.canOpenOnMac)
+        precondition(!PhoneFile(name: "Notes.pdf.command", directory: false, size: 1).canOpenOnMac)
+        let first = pdf.openDestination(in: directory)
+        try Data([1]).write(to: first)
+        precondition(pdf.openDestination(in: directory).lastPathComponent == "Notes 2.PDF")
+
+        var opened: [PhoneFile] = [], previews: [PhoneFile] = []
+        let page = FileTable(files: [pdf, folder], selection: .constant([]), location: "",
+                             activate: { opened.append($0) }, save: { _ in }, receive: { _, _ in },
+                             send: { _, _ in }, cancel: {}, up: {}, session: UUID(), folder: "",
+                             edit: { _ in }, newFolder: {}, quickLook: { previews.append($0) })
+        let table = BrowserTable(frame: NSRect(x: 0, y: 0, width: 450, height: 240))
+        table.addTableColumn(NSTableColumn(identifier: .init(FileColumn.name.rawValue)))
+        table.allowsMultipleSelection = true
+        table.dataSource = table
+        table.delegate = table
+        table.update(page)
+        func event(_ row: Int, double: Bool = false) -> NSEvent {
+            let point = NSPoint(x: 20, y: table.rect(ofRow: row).midY)
+            return NSEvent.mouseEvent(with: double ? .leftMouseDown : .rightMouseDown,
+                location: table.convert(point, to: nil), modifierFlags: [], timestamp: 0, windowNumber: 0,
+                context: nil, eventNumber: 0, clickCount: double ? 2 : 1, pressure: 1)!
+        }
+        let menu = table.menu(for: event(1))!
+        precondition(table.selectedRow == 1 && menu.items.prefix(2).map(\.title) == ["打开", "快速查看"])
+        menu.performActionForItem(at: 0)
+        menu.performActionForItem(at: 1)
+        precondition(opened == [pdf] && previews == [pdf])
+        table.mouseDown(with: event(0, double: true))
+        menu.performActionForItem(at: 0)
+        table.mouseDown(with: event(1, double: true))
+        precondition(opened == [pdf, folder, pdf] && previews == [pdf])
+        table.selectRowIndexes([0, 1], byExtendingSelection: false)
+        let multiple = table.menu(for: event(0))!
+        precondition(table.numberOfSelectedRows == 2 && multiple.item(withTitle: "打开") == nil)
+        table.isEnabled = false
+        precondition(table.menu(for: event(1)) == nil)
+        print("File context menu, double-click, Quick Look and local copy naming PASS")
     }
 
     private static func checkFileListing() throws {
