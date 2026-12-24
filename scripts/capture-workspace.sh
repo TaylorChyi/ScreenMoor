@@ -6,7 +6,7 @@ for lang in zh en; do
     python3 scripts/workspace-demo.py "$lang"
     xcrun swiftc -D DESKTOP -Xlinker -needed_framework -Xlinker AVKit -parse-as-library -O \
         target/workspace-demo/"$lang"/{DesktopModel,WorkspaceView,PhoneBrowser,FileTable,DemoData}.swift \
-        src/main/swift/{USBWatch,SizeIndex,ImportedPreviews,PhoneStream,ScreenMoorMark}.swift \
+        src/main/swift/{USBWatch,SizeIndex,ImportedPreviews,PhoneStream,AppHelp,ScreenMoorMark}.swift \
         scripts/WorkspaceCapture.swift -o target/workspace-demo/"$lang"/capture
     target/workspace-demo/"$lang"/capture "$lang"
 done

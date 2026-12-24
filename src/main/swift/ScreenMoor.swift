@@ -126,6 +126,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         windows.addItem(withTitle: ui("最小化", "Minimise"), action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         windows.addItem(withTitle: ui("关闭", "Close"), action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         NSApp.windowsMenu = windows
+        let help = addMenu(ui("帮助", "Help"))
+        let guide = help.addItem(withTitle: AppHelpWindow.title, action: #selector(openGuide), keyEquivalent: "/")
+        guide.keyEquivalentModifierMask = [.shift, .command]
+        guide.target = self
+        NSApp.helpMenu = help
         NSApp.mainMenu = bar
     }
 
@@ -134,6 +139,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         model.galleryCopy.send()
     }
 
+    @objc func openGuide() { AppHelpWindow.shared.show(model.page) }
     @objc func toggleSidebar() { model.sidebar.toggle() }
     @objc func selectPage(_ item: NSMenuItem) { model.page = Page.allCases[item.tag]; model.notice = "" }
     @objc func startMirror() { model.action("start") }
@@ -141,6 +147,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @objc func sync() { model.action("sync") }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if item.action == #selector(openGuide) { return true }
         guard !model.transferring else { return false }
         let state = model.status
         switch item.action {

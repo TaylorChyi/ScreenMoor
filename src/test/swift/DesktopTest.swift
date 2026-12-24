@@ -211,6 +211,44 @@ enum DesktopTest {
         precondition(selection.indices.isEmpty && selection.current == nil)
     }
 
+    @MainActor private static func checkHelp() {
+        defer { InterfaceSettings.shared.refreshLanguage(["zh-Hans"]) }
+        NSApplication.shared.setActivationPolicy(.prohibited)
+        let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 796, height: 560),
+                             styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered, defer: true)
+        panel.isReleasedWhenClosed = false
+        defer { panel.close() }
+        var previous: [Page: HelpArticle] = [:]
+        for language in ["zh-Hans", "en-GB"] {
+            InterfaceSettings.shared.refreshLanguage([language])
+            precondition(Set(Page.allCases.map(HelpArticle.category)).count == Page.allCases.count)
+            for page in Page.allCases {
+                AppHelpWindow.load(page, in: panel)
+                panel.contentView?.layoutSubtreeIfNeeded()
+                precondition(!panel.isVisible && !panel.isKeyWindow)
+                precondition(panel.contentMinSize == NSSize(width: 700, height: 470))
+                let article = HelpArticle.content(page)
+                precondition(!article.title.isEmpty && !article.steps.isEmpty && !article.questions.isEmpty)
+                precondition(Set(article.questions.map(\.title)).count == article.questions.count)
+                for step in article.steps {
+                    precondition(!step.label.isEmpty && !step.detail.isEmpty)
+                    precondition(NSImage(systemSymbolName: step.symbol, accessibilityDescription: nil) != nil)
+                }
+                precondition(article.questions.allSatisfy { !$0.title.isEmpty && !$0.answer.isEmpty })
+                if let other = previous[page] {
+                    precondition(other.title != article.title)
+                    precondition(other.steps.map(\.symbol) == article.steps.map(\.symbol))
+                    precondition(other.questions.count == article.questions.count)
+                    for (a, b) in zip(other.questions, article.questions) {
+                        precondition(a.title != b.title && a.answer != b.answer)
+                    }
+                }
+                previous[page] = article
+            }
+        }
+        print("Help topics, localised questions and symbols PASS")
+    }
+
     @MainActor private static func checkUSBFileGuide() throws {
         precondition(USBFileMode.identify([]) == .unknown)
         precondition(USBFileMode.identify(["HDC Interface", "Unrecognised"]) == .unknown)
@@ -254,6 +292,7 @@ enum DesktopTest {
         precondition((try? GalleryImport.stage(Data("invalid".utf8), in: directory)) == nil)
         try checkDeviceMetrics()
         try checkUSBFileGuide()
+        checkHelp()
         let connection = UUID()
         let move = FileMove(session: connection, folder: "Download",
                             files: [PhoneFile(name: "Draft", directory: true, size: 0)])

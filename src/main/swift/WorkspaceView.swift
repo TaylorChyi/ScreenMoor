@@ -301,8 +301,9 @@ struct LoadingBrowser: PreferenceKey {
     }
 }
 
-private struct SidebarItem: View {
+struct SidebarItem: View {
     let item: Page
+    var title: String? = nil
     let selected: Bool
     let available: Bool
     let loading: Bool
@@ -318,7 +319,7 @@ private struct SidebarItem: View {
             Button(action: select) {
                 HStack(spacing: 11) {
                     Image(systemName: item.symbol).frame(width: 19)
-                    Text(item.title)
+                    Text(title ?? item.title)
                     Spacer()
                 }
                 .font(.system(size: 14, weight: selected ? .semibold : .regular))
@@ -326,6 +327,7 @@ private struct SidebarItem: View {
                 .frame(height: 36).padding(.horizontal, 12).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityAddTraits(selected ? .isSelected : [])
             .accessibilityActions {
                 if available && hint != nil && !loading { Button(ui("刷新", "Refresh"), action: refresh) }
             }
@@ -395,7 +397,7 @@ struct PhoneLoading: View {
     }
 }
 
-private struct Sketch: View {
+struct Sketch: View {
     let ink: Ink
     let waiting: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -457,35 +459,8 @@ private struct Sketch: View {
     }
 }
 
-struct USBConnectionHelp: View {
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Label(ui("用 USB 连接手机", "Connect your phone via USB"), systemImage: "cable.connector")
-                .font(.headline)
-            step("1", ui("开启手机的 USB 调试，用数据线连接 Mac。解锁手机，允许这台 Mac 调试。",
-                         "Enable USB debugging and connect your phone to your Mac with a data cable. Unlock it and authorise this Mac."))
-            step("2", ui("下拉手机通知栏，点按 USB 连接方式，选择「传输文件」。",
-                         "Open the USB notification on your phone and choose File transfer."))
-            Text(ui("选错了？拔下数据线重新连接，再选「传输文件」。选对后，投屏和文件浏览可以同时使用。",
-                    "Chose another mode? Unplug and reconnect the cable, then select File transfer. You can mirror and browse files at the same time."))
-                .font(.callout).foregroundStyle(.secondary)
-        }
-        .fixedSize(horizontal: false, vertical: true)
-        .frame(width: 290, alignment: .leading)
-        .padding(18)
-    }
-
-    private func step(_ number: String, _ text: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text(number).fontWeight(.semibold).foregroundStyle(Color.accentColor)
-            Text(text)
-        }
-    }
-}
-
 private struct SidebarPreferences: View {
     @ObservedObject var model: DesktopModel
-    @State private var showingHelp = false
     @Bindable private var settings = InterfaceSettings.shared
     @Environment(\.colorScheme) private var scheme
 
@@ -498,10 +473,9 @@ private struct SidebarPreferences: View {
                     row("hammer", ui("退出开发者模式", "Exit developer mode"))
                 }.buttonStyle(HoverRow())
             }
-            Button { showingHelp.toggle() } label: {
+            Button { AppHelpWindow.shared.show(model.page) } label: {
                 row("questionmark.circle", ui("帮助", "Help"))
             }
-            .popover(isPresented: $showingHelp, arrowEdge: .trailing) { USBConnectionHelp() }
             MenuTrigger(title: ui("语言", "Language"), width: 166) {
                 InterfaceLanguage.allCases.map { option in
                     MenuChoice(title: option.title, selected: settings.language == option) {

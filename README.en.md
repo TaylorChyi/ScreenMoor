@@ -93,7 +93,7 @@ Press ⌘⌫ to delete selected files. **Confirming deletes them permanently fro
 2. **Connect your phone.** Open ScreenMoor and enable USB debugging on your phone. Plug it in, unlock it, authorise this Mac and choose **File transfer** in the phone’s USB options. If you chose another mode, unplug and reconnect the cable, then select File transfer. You can now mirror the screen and browse files at the same time without reconnecting.
 3. **Try mirroring.** Return to the phone’s home screen. When it appears on your Mac, open an app and scroll with your mouse.
 
-The connection tip on the Phone files page disappears when you choose **File transfer**. To review the steps, click **Help** at the bottom of the sidebar.
+The connection tip in Phone files disappears when you choose **File transfer**. Click **Help** at the bottom of the sidebar or press ⇧⌘/ to open instructions and common questions for the current feature in a separate window. Its sidebar lets you switch between Connection, Phone gallery, File transfers and Screen mirror.
 
 To import photos automatically, [set up your System Photo Library](AGENTS.md#photos). You can skip this step for mirroring and file transfers.
 

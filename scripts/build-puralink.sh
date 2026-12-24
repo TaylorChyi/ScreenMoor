@@ -51,7 +51,7 @@ iconutil --convert icns target/Mirror.iconset --output "$core/Resources/ScreenMo
 xcrun swiftc -O -emit-library src/main/swift/MirrorDock.swift -o "$core/Frameworks/libMirrorDock.dylib"
 codesign --force --sign "$identity" "$core/Frameworks/libMirrorDock.dylib"
 codesign --force --sign "$identity" "$mirror"
-xcrun swiftc -O -D DESKTOP -Xlinker -needed_framework -Xlinker AVKit src/main/swift/{USBWatch,SizeIndex,ImportedPreviews,PhoneStream,DesktopModel,PhoneBrowser,FileTable,ScreenMoorMark,WorkspaceView,ScreenMoor}.swift -o "$app/Contents/MacOS/ScreenMoor"
+xcrun swiftc -O -D DESKTOP -Xlinker -needed_framework -Xlinker AVKit src/main/swift/{USBWatch,SizeIndex,ImportedPreviews,PhoneStream,AppHelp,DesktopModel,PhoneBrowser,FileTable,ScreenMoorMark,WorkspaceView,ScreenMoor}.swift -o "$app/Contents/MacOS/ScreenMoor"
 xcrun swiftc -parse-as-library -O src/main/swift/USBWatch.swift -o "$app/Contents/Helpers/USBWatch"
 codesign --force --sign "$identity" --identifier com.taylorchyi.puralink.watch "$app/Contents/Helpers/USBWatch"
 xcrun swiftc -O -target arm64-apple-macosx27.0 src/main/swift/PuraPhotos.swift src/main/swift/SizeIndex.swift -o "$app/Contents/Helpers/PuraPhotos"
