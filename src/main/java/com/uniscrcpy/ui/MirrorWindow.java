@@ -113,7 +113,7 @@ public final class MirrorWindow {
             var entries = SideToolbar.menuEntries(actions, capsFor(device));
             mirror = new ScreenMoorMirror(view, actions, entries, dark);
             content = mirror.display;
-            scene = new Scene(mirror, 412, 710);
+            scene = mirror.floatingScene(stage, 412, 710);
             registerAccelerators(scene, entries);
             stage.setTitle(device.model() + "  ·  ScreenMoor");
             stage.setMinWidth(278);

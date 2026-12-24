@@ -24,7 +24,9 @@
     -live: #64c398;
     -pending: #dcaa61;
 }
-.mirror .video, .mirror .waiting {
+.mirror, .mirror .video { -fx-background-color: transparent; }
+.mirror .waiting {
+    -fx-background-radius: 16;
     -fx-background-color: -video;
     -fx-alignment: center;
 }
@@ -37,7 +39,6 @@
     -fx-padding: 8 12;
     -fx-effect: dropshadow(gaussian, rgba(0,0,0,0.18), 12, 0, 0, 2);
 }
-.mirror.toolbar-strip { -fx-background-color: transparent; }
 .mirror .mirror-topbar {
     -fx-padding: 5 6 5 8;
     -fx-background-color: rgba(22, 22, 24, 0.76);

@@ -3,7 +3,16 @@ package com.uniscrcpy.ui;
 import javafx.animation.PauseTransition;
 import javafx.beans.InvalidationListener;
 import javafx.css.PseudoClass;
+import javafx.scene.Cursor;
+import javafx.scene.Scene;
+import javafx.scene.input.KeyCode;
+import javafx.scene.input.KeyCodeCombination;
+import javafx.scene.input.KeyCombination;
+import javafx.scene.input.MouseButton;
 import javafx.scene.input.MouseEvent;
+import javafx.scene.paint.Color;
+import javafx.scene.shape.Rectangle;
+import javafx.stage.StageStyle;
 import javafx.stage.Popup;
 import javafx.stage.Window;
 import javafx.geometry.Pos;
@@ -76,6 +85,15 @@ final class ScreenMoorMirror extends VBox {
         image.setPreserveRatio(true);
         image.fitWidthProperty().bind(display.widthProperty());
         image.fitHeightProperty().bind(display.heightProperty());
+        // Clip the actual frame, including when the viewport is temporarily wider.
+        var corners = new Rectangle();
+        corners.setArcWidth(32);
+        corners.setArcHeight(32);
+        image.layoutBoundsProperty().addListener((o, old, bounds) -> {
+            corners.setWidth(bounds.getWidth());
+            corners.setHeight(bounds.getHeight());
+        });
+        image.setClip(corners);
         image.imageProperty().addListener((o, old, frame) -> {
             if (frame != null) videoReady();
         });
@@ -135,7 +153,7 @@ final class ScreenMoorMirror extends VBox {
         javafx.event.EventHandler<MouseEvent> trackEdge = e -> {
             double y = display.sceneToLocal(e.getSceneX(), e.getSceneY()).getY();
             atTop = y >= 0 && y <= HOT_EDGE + (image.getImage() == null ? 0 : image.getBoundsInParent().getMinY());
-            if (atTop) showToolbar();
+            if (atTop && drag == null) showToolbar();
             else scheduleDismiss();
         };
         display.addEventHandler(MouseEvent.MOUSE_MOVED, trackEdge);
@@ -167,6 +185,60 @@ final class ScreenMoorMirror extends VBox {
         waiting("mirror.connecting");
     }
 
+    private record Drag(boolean resize, double x, double y, double left, double top, double w, double h, double maxHeight) {}
+    private Drag drag;
+
+    private boolean resizeCorner(MouseEvent e) {
+        return e.getSceneX() >= getWidth() - 16 && e.getSceneY() >= getHeight() - 16;
+    }
+
+    Scene floatingScene(Stage stage, int width, int height) {
+        stage.initStyle(StageStyle.TRANSPARENT);
+        var scene = new Scene(this, width, height, Color.TRANSPARENT);
+        scene.getAccelerators().put(new KeyCodeCombination(KeyCode.W, KeyCombination.SHORTCUT_DOWN), actions.onClose());
+        scene.getAccelerators().put(new KeyCodeCombination(KeyCode.M, KeyCombination.SHORTCUT_DOWN),
+                () -> stage.setIconified(true));
+        // Claim the whole gesture before the phone receives a touch-down.
+        display.addEventFilter(MouseEvent.MOUSE_MOVED, e -> display.setCursor(e.isAltDown()
+                ? Cursor.OPEN_HAND : resizeCorner(e) ? Cursor.SE_RESIZE : Cursor.DEFAULT));
+        display.addEventFilter(MouseEvent.MOUSE_PRESSED, e -> {
+            if (e.getButton() != MouseButton.PRIMARY || !(e.isAltDown() || resizeCorner(e))) return;
+            hideToolbar();
+            var screens = Screen.getScreensForRectangle(e.getScreenX(), e.getScreenY(), 1, 1);
+            var bounds = (screens.isEmpty() ? Screen.getPrimary() : screens.getFirst()).getVisualBounds();
+            double maxHeight = Math.min(bounds.getMaxY() - stage.getY(),
+                    (bounds.getMaxX() - stage.getX()) * stage.getHeight() / stage.getWidth());
+            drag = new Drag(!e.isAltDown(), e.getScreenX(), e.getScreenY(), stage.getX(), stage.getY(),
+                    stage.getWidth(), stage.getHeight(), maxHeight);
+            display.setCursor(drag.resize ? Cursor.SE_RESIZE : Cursor.CLOSED_HAND);
+            e.consume();
+        });
+        display.addEventFilter(MouseEvent.MOUSE_DRAGGED, e -> {
+            if (drag == null) return;
+            double dx = e.getScreenX() - drag.x, dy = e.getScreenY() - drag.y;
+            if (drag.resize) {
+                double ratio = drag.w / drag.h;
+                double delta = (dx * ratio + dy) / (ratio * ratio + 1);
+                double h = Math.max(Math.min(drag.h + delta, drag.maxHeight),
+                        Math.max(stage.getMinHeight(), stage.getMinWidth() / ratio));
+                stage.setWidth(Math.round(h * ratio));
+                stage.setHeight(Math.round(h));
+            } else {
+                stage.setX(drag.left + dx);
+                stage.setY(drag.top + dy);
+            }
+            e.consume();
+        });
+        display.addEventFilter(MouseEvent.MOUSE_RELEASED, e -> {
+            if (drag == null || e.getButton() != MouseButton.PRIMARY) return;
+            drag = null;
+            display.setCursor(Cursor.DEFAULT);
+            MirrorWindow.clampIntoVisualBounds(stage);
+            e.consume();
+        });
+        return scene;
+    }
+
     private void showToolbar() {
         dismiss.stop();
         if (owner != null) return;
@@ -183,7 +255,7 @@ final class ScreenMoorMirror extends VBox {
         var bounds = (screens.isEmpty() ? Screen.getPrimary() : screens.getFirst()).getVisualBounds();
         double y = owner.getY() - STRIP_HEIGHT;
         if (y >= bounds.getMinY()) {
-            // Keep the entire popup (including its shadow) above the native title bar.
+            // Keep the entire popup (including its shadow) above the phone.
             double width = strip.getPrefWidth();
             double x = Math.clamp(top.getX() - width / 2, bounds.getMinX(), bounds.getMaxX() - width);
             toolbar.getContent().add(strip);
@@ -201,7 +273,7 @@ final class ScreenMoorMirror extends VBox {
     }
 
     private void scheduleDismiss() {
-        // Allow crossing the macOS title bar without resetting the timer on every move.
+        // Allow crossing the gap to the toolbar without resetting the timer on every move.
         if (owner != null && !overStrip && !atTop && !menu.isShowing()
                 && dismiss.getStatus() != javafx.animation.Animation.Status.RUNNING) {
             dismiss.playFromStart();

@@ -10,7 +10,7 @@ import javafx.scene.input.PickResult;
 import javafx.stage.Popup;
 import javafx.util.Duration;
 import javafx.scene.Node;
-import javafx.scene.Scene;
+import javafx.stage.StageStyle;
 import javafx.scene.SnapshotParameters;
 import javafx.scene.canvas.Canvas;
 import javafx.scene.control.Button;
@@ -91,10 +91,13 @@ public final class MirrorCapture {
                 () -> {}, () -> pinned.set(!pinned.get()), () -> {}, pinned::get, () -> false);
         var pane = new ScreenMoorMirror(view, a, SideToolbar.menuEntries(a, DeviceCaps.harmony()), dark);
         Stage stage = new Stage();
-        stage.setScene(new Scene(pane, width, height));
+        stage.setScene(pane.floatingScene(stage, width, height));
         stage.setX(100);
         stage.setY(90);
         stage.show(); // Virtual display, no macOS windows.
+        if (stage.getStyle() != StageStyle.TRANSPARENT || !Color.TRANSPARENT.equals(stage.getScene().getFill())
+                || stage.getWidth() != width || stage.getHeight() != height)
+            throw new AssertionError("Unexpected window decoration or fill");
         String key = (dark ? "dark" : "light") + "-" + width;
         localize(pane, language);
         save(pane, directory, key + "-waiting", width * 2, height * 2, language);
@@ -195,8 +198,28 @@ public final class MirrorCapture {
         pane.layout();
         if (visibleBar() != null || pane.display.getHeight() != height)
             throw new AssertionError("Toolbar did not release the viewport");
+        var touches = new java.util.concurrent.atomic.AtomicInteger();
+        view.setOnMousePressed(e -> touches.incrementAndGet());
+        view.setOnMouseDragged(e -> touches.incrementAndGet());
+        view.setOnMouseReleased(e -> touches.incrementAndGet());
+        gesture(view, 100, 100, false);
+        if (touches.get() != 3 || stage.getX() != 100) throw new AssertionError("Phone gesture intercepted");
+        gesture(view, 100, 100, true);
+        if (stage.getX() != 90 || touches.get() != 3) throw new AssertionError("Window move leaked to phone");
+        gesture(view, width - 10, height - 10, false);
+        if (stage.getWidth() >= width || stage.getHeight() >= height || touches.get() != 3)
+            throw new AssertionError("Resize failed or leaked to phone");
         stage.hide();
         System.out.println(key + " exact video bounds verified");
+    }
+
+    private static void gesture(Node node, double x, double y, boolean alt) {
+        for (var type : java.util.List.of(MouseEvent.MOUSE_PRESSED, MouseEvent.MOUSE_DRAGGED, MouseEvent.MOUSE_RELEASED)) {
+            boolean press = type == MouseEvent.MOUSE_PRESSED;
+            node.fireEvent(new MouseEvent(type, x, y, press ? x : x - 10, press ? y : y - 10, MouseButton.PRIMARY, 1,
+                    false, false, alt && press, false, type != MouseEvent.MOUSE_RELEASED, false, false,
+                    false, false, false, new PickResult(node, x, y)));
+        }
     }
 
     private static Node visibleBar() {
@@ -253,6 +276,12 @@ public final class MirrorCapture {
         options.setTransform(new Scale(2,2));
         options.setFill(Color.TRANSPARENT);
         var pixels = root.snapshot(options, null);
+        if (root instanceof ScreenMoorMirror && !name.endsWith("-edge")) {
+            var reader = pixels.getPixelReader();
+            if (reader.getColor(0, 0).getOpacity() != 0 ||
+                    reader.getColor(expectedWidth / 2, 2).getOpacity() != 1)
+                throw new AssertionError("Expected clear corners and opaque top edge: " + name);
+        }
         int w = (int) pixels.getWidth(), h = (int) pixels.getHeight();
         if ((expectedWidth > 0 && w != expectedWidth) || (expectedHeight > 0 && h != expectedHeight))
             throw new AssertionError(name + " dimensions: " + w + "x" + h);
