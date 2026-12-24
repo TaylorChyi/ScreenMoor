@@ -701,7 +701,8 @@ final class DesktopModel: ObservableObject {
     }
 
     func retry() {
-        if process == nil { launch() }
+        guard !status.online, !transferring, !closing else { return }
+        if nativeUSB { events.rescan() }
         else { attachment(1) }
     }
 

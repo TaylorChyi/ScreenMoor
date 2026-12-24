@@ -372,6 +372,8 @@ enum DesktopTest {
         var counts: [Int] = []
         precondition(usb.start { counts.append($0) })
         precondition(counts == [USBEvents.probe()])
+        usb.rescan()
+        precondition(counts.count == 2 && counts.last == USBEvents.probe())
         let background = DesktopModel()
         background.start(backgroundUpdate: true)
         precondition(background.backgroundUpdatePending && !background.status.online)

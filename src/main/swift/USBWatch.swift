@@ -131,6 +131,8 @@ final class USBEvents {
         return true
     }
 
+    func rescan() { refresh(force: true) }
+
     static func probe() -> Int { snapshot().sessions.count }
 }
 

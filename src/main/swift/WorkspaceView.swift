@@ -660,7 +660,9 @@ struct WorkspaceView: View {
                 Spacer(minLength: 0)
                 actions()
             }
-            if waiting {
+            if model.page == .overview && !phone.online {
+                connectionGuide.frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if waiting {
                 PhoneLoading(title: ui("正在读取设备信息", "Loading device details"))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -679,10 +681,6 @@ struct WorkspaceView: View {
                     Circle().fill(ink.green).frame(width: 7, height: 7)
                     Text(connection).foregroundStyle(ink.green)
                 }.fixedSize()
-            } else if model.failed {
-                Button(action: model.retry) {
-                    Label(ui("重新连接", "Reconnect"), systemImage: "arrow.clockwise")
-                }.buttonStyle(WorkspaceAction(primary: true))
             }
         } content: {
             if phone.online {
@@ -712,8 +710,6 @@ struct WorkspaceView: View {
                     }
                 }
                 if model.developerMode, let extra = model.metrics?.diagnostics { diagnostics(extra) }
-            } else {
-                connectionGuide
             }
         }
         .onChange(of: model.developerMode) { refreshID = UUID() }
@@ -998,16 +994,8 @@ struct WorkspaceView: View {
     }
 
     private var connectionGuide: some View {
-        HStack(spacing: 22) {
-            Sketch(ink: ink, waiting: waitingForUSB)
-            VStack(alignment: .leading, spacing: 6) {
-                Text(connection)
-                    .font(.system(size: 16, weight: .semibold))
-                Text(connectionHint).foregroundStyle(ink.muted).fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 10).frame(minHeight: 140)
+        DisconnectedGuide(ink: ink, title: connection, hint: connectionHint,
+                          active: model.workspaceVisible, unplugged: waitingForUSB && !model.detecting, retry: model.retry)
     }
 
     private var connectionHint: String {
@@ -1035,5 +1023,90 @@ struct WorkspaceView: View {
         }
         .padding(.horizontal, 10).padding(.vertical, 6).frame(minHeight: 42)
         .accessibilityElement(children: .combine)
+    }
+}
+
+private struct DisconnectedGuide: View {
+    let ink: Ink
+    let title: String
+    let hint: String
+    let active: Bool
+    let unplugged: Bool
+    let retry: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hovering = false
+    @State private var checking = false
+    @State private var checked = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            TimelineView(.animation(minimumInterval: 1.0 / 20, paused: !active || reduceMotion)) { tick in
+                let cycle = tick.date.timeIntervalSinceReferenceDate * .pi / 1.2
+                let pulse = reduceMotion ? 0.5 : (1 - cos(cycle)) / 2
+                connectors(pulse)
+            }
+            .frame(width: 146, height: 76).accessibilityHidden(true)
+            Text(title).font(.system(size: 17, weight: .semibold)).padding(.top, 16)
+            Text(checked && unplugged
+                 ? ui("未检测到手机，请检查数据线和 USB 调试设置。", "No phone detected. Check the cable and USB debugging settings.")
+                 : hint)
+                .foregroundStyle(ink.muted).multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true).padding(.top, 8)
+            Button {
+                checking = true
+                checked = false
+                retry()
+            } label: {
+                Label(checking ? ui("正在检测", "Checking") : ui("重新连接", "Reconnect"),
+                      systemImage: "arrow.clockwise")
+            }
+            .buttonStyle(WorkspaceAction(primary: true)).disabled(checking).padding(.top, 22)
+            .task(id: checking) {
+                guard checking else { return }
+                try? await Task.sleep(for: .milliseconds(650))
+                guard !Task.isCancelled else { return }
+                checking = false
+                checked = true
+            }
+        }
+        .frame(maxWidth: 380).padding(.horizontal, 24)
+        .contentShape(Rectangle()).onHover { hovering = $0 }
+    }
+
+    private func connectors(_ pulse: Double) -> some View {
+        let near = hovering || checking
+        let accent = near ? ink.green : ink.text
+        return ZStack {
+            ForEach([false, true], id: \.self) { socket in
+                ZStack {
+                    Path { path in
+                        path.move(to: CGPoint(x: 6, y: 55))
+                        path.addCurve(to: CGPoint(x: 32, y: 38),
+                                      control1: CGPoint(x: 18, y: 55), control2: CGPoint(x: 11, y: 38))
+                    }.stroke(ink.text, style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                    if !socket {
+                        RoundedRectangle(cornerRadius: 2)
+                            .fill(ink.paper).stroke(ink.text, lineWidth: 2)
+                            .frame(width: 17, height: 16).position(x: 54, y: 38)
+                        ForEach([35, 41], id: \.self) { y in
+                            Rectangle().fill(ink.text).frame(width: 4, height: 3).position(x: 57, y: CGFloat(y))
+                        }
+                    }
+                    RoundedRectangle(cornerRadius: 5).fill(ink.text)
+                        .frame(width: socket ? 33 : 23, height: 26).position(x: socket ? 46 : 39, y: 38)
+                    Capsule().fill(ink.paper).frame(width: 3, height: 12).position(x: socket ? 57 : 34, y: 38)
+                }
+                .frame(width: 146, height: 76)
+                .rotationEffect(.degrees(socket ? 180 : 0))
+                .offset(x: (socket ? -1 : 1) * (near && !reduceMotion ? 8 : 2 * pulse))
+            }
+            ForEach([0, 1, 2], id: \.self) { i in
+                Capsule().fill(accent).frame(width: 2.5, height: 8)
+                    .offset(y: -23).rotationEffect(.degrees(Double(i - 1) * 28))
+            }
+            .opacity(near ? 1 : 0.3 + 0.6 * pulse)
+        }
+        .rotationEffect(.degrees(-8))
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: near)
     }
 }
