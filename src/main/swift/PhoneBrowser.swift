@@ -380,7 +380,7 @@ private struct PreviewIcon: View {
             let phase = tick.date.timeIntervalSinceReferenceDate / period + Double(seed & 255) / 256
             let angle = phase * 2 * .pi
             let lift = moving ? (1 - cos(angle)) / 2 : 0
-            artwork(lift: lift, travel: moving && video ? sin(angle) : 0)
+            artwork(lift: lift, swing: moving && video ? 17 * sin(angle) : 0)
         }
         .frame(width: 40, height: 36)
         .onScrollVisibilityChange { visible = $0 }
@@ -388,7 +388,7 @@ private struct PreviewIcon: View {
         .accessibilityHidden(true)
     }
 
-    private func artwork(lift: Double, travel: Double) -> some View {
+    private func artwork(lift: Double, swing: Double) -> some View {
         let ink = Ink(dark: scheme == .dark)
         let line = GraphicsContext.Shading.color(ink.text.opacity(ink.dark ? 0.48 : 0.42))
         return Canvas { context, _ in
@@ -397,12 +397,13 @@ private struct PreviewIcon: View {
             let frame = CGRect(x: -15, y: -11, width: 30, height: 22)
             context.stroke(Path(roundedRect: frame, cornerRadius: 4.5), with: line, lineWidth: 1.7)
             if video {
-                context.translateBy(x: 3.5 * travel, y: 0)
+                // Keep the triangle’s centroid at the origin as it rocks.
+                context.rotate(by: .degrees(swing))
                 let scale = 1 + 0.25 * lift
                 context.scaleBy(x: scale, y: scale)
                 var play = Path()
                 play.move(to: CGPoint(x: -3, y: -5))
-                play.addLine(to: CGPoint(x: 5, y: 0))
+                play.addLine(to: CGPoint(x: 6, y: 0))
                 play.addLine(to: CGPoint(x: -3, y: 5))
                 play.closeSubpath()
                 context.fill(play, with: line)
