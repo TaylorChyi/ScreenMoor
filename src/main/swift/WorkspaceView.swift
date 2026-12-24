@@ -535,7 +535,7 @@ struct WorkspaceView: View {
                 ink.line.frame(width: 1)
             }
             VStack(spacing: 0) {
-                if !model.sidebar || (model.page != .gallery && model.page != .files) {
+                if !model.sidebar {
                     titleBar
                 }
                 Group {
@@ -612,11 +612,9 @@ struct WorkspaceView: View {
 
     private var titleBar: some View {
         HStack {
-            if !model.sidebar {
-                toggle.padding(.leading, 92)
-                if loadingBrowser != nil || (model.page == .overview && model.refreshingMetrics) {
-                    ActivityDots().foregroundStyle(ink.muted)
-                }
+            toggle.padding(.leading, 92)
+            if loadingBrowser != nil || (model.page == .overview && model.refreshingMetrics) {
+                ActivityDots().foregroundStyle(ink.muted)
             }
             Spacer()
         }
