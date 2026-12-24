@@ -5,8 +5,25 @@ import ImageIO
 import Observation
 
 enum InterfaceLanguage: String, CaseIterable {
-    case zh, en
-    var title: String { self == .zh ? "简体中文" : "English" }
+    case system, zh, en
+    var title: String {
+        switch self {
+        case .system: ui("跟随系统", "System")
+        case .zh: "简体中文"
+        case .en: "English"
+        }
+    }
+
+    static func preferred(in languages: [String]) -> Self {
+        for identifier in languages {
+            switch Locale.Language(identifier: identifier).languageCode?.identifier {
+            case "zh": return .zh
+            case "en": return .en
+            default: continue
+            }
+        }
+        return .en
+    }
 }
 
 enum InterfaceTheme: String, CaseIterable {
@@ -37,6 +54,16 @@ enum InterfaceTheme: String, CaseIterable {
 @Observable final class InterfaceSettings {
     static let shared = InterfaceSettings()
     private let defaults: UserDefaults
+    private var systemLanguage = InterfaceLanguage.preferred(in: Locale.preferredLanguages)
+    var effectiveLanguage: InterfaceLanguage { language == .system ? systemLanguage : language }
+
+    func refreshLanguage(_ languages: [String]) {
+        let updated = InterfaceLanguage.preferred(in: languages)
+        guard updated != systemLanguage else { return }
+        systemLanguage = updated
+        if language == .system { onLanguage?() }
+    }
+
     var onLanguage: (() -> Void)?
     var onTheme: ((InterfaceTheme) -> Void)?
     var language: InterfaceLanguage {
@@ -53,13 +80,13 @@ enum InterfaceTheme: String, CaseIterable {
     }
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        language = InterfaceLanguage(rawValue: defaults.string(forKey: "interfaceLanguage") ?? "") ?? .zh
+        language = InterfaceLanguage(rawValue: defaults.string(forKey: "interfaceLanguage") ?? "") ?? .system
         theme = InterfaceTheme(rawValue: defaults.string(forKey: "interfaceTheme") ?? "") ?? .system
     }
 }
 
 func ui(_ chinese: @autoclosure () -> String, _ english: @autoclosure () -> String) -> String {
-    InterfaceSettings.shared.language == .en ? english() : chinese()
+    InterfaceSettings.shared.effectiveLanguage == .en ? english() : chinese()
 }
 
 
@@ -442,7 +469,7 @@ final class DesktopModel: ObservableObject {
         detecting = true
         let task = Process(), stdin = Pipe(), stdout = Pipe()
         task.environment = ProcessInfo.processInfo.environment.merging(
-            ["SCREENMOOR_THEME": Self.theme, "SCREENMOOR_LANGUAGE": InterfaceSettings.shared.language.rawValue]) { _, current in current }
+            ["SCREENMOOR_THEME": Self.theme, "SCREENMOOR_LANGUAGE": InterfaceSettings.shared.effectiveLanguage.rawValue]) { _, current in current }
         task.executableURL = Self.core
         task.arguments = [nativeUSB ? "--desktop" : "--desktop-fallback"]
         task.standardInput = stdin
@@ -494,7 +521,7 @@ final class DesktopModel: ObservableObject {
 
     func languageChanged() {
         guard let pipe = input else { return }
-        let data = Data("{\"op\":\"language-\(InterfaceSettings.shared.language.rawValue)\"}\n".utf8)
+        let data = Data("{\"op\":\"language-\(InterfaceSettings.shared.effectiveLanguage.rawValue)\"}\n".utf8)
         writes.async { try? pipe.write(contentsOf: data) }
     }
 

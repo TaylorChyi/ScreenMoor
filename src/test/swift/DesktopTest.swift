@@ -31,15 +31,30 @@ enum DesktopTest {
         let preferences = UserDefaults(suiteName: suite)!
         defer { preferences.removePersistentDomain(forName: suite) }
         let settings = InterfaceSettings(defaults: preferences)
-        precondition(settings.language == .zh && settings.theme == .system && settings.theme.appearance == nil)
+        precondition(settings.language == .system && settings.theme == .system && settings.theme.appearance == nil)
+        var updates = 0
+        settings.onLanguage = { updates += 1 }
+        settings.refreshLanguage(["fr-FR", "zh-Hans-CN", "en-GB"])
+        precondition(settings.effectiveLanguage == .zh)
+        updates = 0
+        settings.refreshLanguage(["en-GB", "zh-Hans"])
+        precondition(settings.effectiveLanguage == .en && updates == 1)
+        precondition(InterfaceLanguage.preferred(in: ["fr"]) == .en)
         var applied = false
         settings.onTheme = { applied = $0 == .dark }
         settings.theme = .dark
         settings.language = .en
+        settings.refreshLanguage(["zh-Hant-TW"])
+        precondition(settings.effectiveLanguage == .en && updates == 2)
         let restored = InterfaceSettings(defaults: preferences)
         precondition(applied && restored.theme == .dark && restored.language == .en)
         restored.theme = .light
         precondition(InterfaceSettings(defaults: preferences).theme == .light)
+        settings.language = .system
+        settings.theme = .system
+        precondition(settings.effectiveLanguage == .zh)
+        let automatic = InterfaceSettings(defaults: preferences)
+        precondition(automatic.language == .system && automatic.theme == .system)
         let model = DesktopModel(preferences: preferences)
         model.tapSystemVersion(at: 0)
         precondition(!model.developerMode && model.versionTaps == 0)
@@ -153,6 +168,7 @@ enum DesktopTest {
     }
 
     @MainActor static func main() async throws {
+        InterfaceSettings.shared.refreshLanguage(["zh-Hans"])
         precondition(GalleryImport.destination("全部相册") == "ScreenMoor")
         precondition(GalleryImport.destination("旅行") == "旅行")
         precondition(GalleryImport.types.contains(.png) && !GalleryImport.types.contains(.movie))

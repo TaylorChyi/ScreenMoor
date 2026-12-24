@@ -450,7 +450,7 @@ struct WorkspaceView: View {
             }
         }
         .menuLayer()
-        .environment(\.locale, Locale(identifier: InterfaceSettings.shared.language.rawValue))
+        .environment(\.locale, Locale(identifier: InterfaceSettings.shared.effectiveLanguage.rawValue))
         .background(ink.paper).foregroundStyle(ink.text)
         .disabled(model.transferring)
         .ignoresSafeArea()

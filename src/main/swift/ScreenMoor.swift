@@ -15,6 +15,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             self?.buildMenu()
             self?.model.languageChanged()
         }
+        NotificationCenter.default.addObserver(self, selector: #selector(localeChanged),
+            name: NSLocale.currentLocaleDidChangeNotification, object: nil)
         NSApp.appearance = settings.theme.appearance
         buildMenu()
         let main = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1056, height: 716),
@@ -38,6 +40,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             Task { @MainActor in self?.model.appearanceChanged() }
         }
         model.start(backgroundUpdate: backgroundUpdate)
+    }
+
+    @objc private func localeChanged(_ notification: Notification) {
+        InterfaceSettings.shared.refreshLanguage(Locale.preferredLanguages)
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
