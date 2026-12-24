@@ -26,8 +26,8 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -44,7 +44,7 @@ class InputForwarderTest {
     @TempDir
     static Path dir;
     private static HosScrcpyBridge bridge;
-    private static ExecutorService controlExecutor;
+    private static ScheduledExecutorService controlExecutor;
 
     @BeforeAll
     static void setUp() throws Exception {
@@ -53,7 +53,7 @@ class InputForwarderTest {
             });
         }
         bridge = HosScrcpyBridge.open(StubJar.create(dir), "SN99", "/opt/hdc", VideoConfig.defaults());
-        controlExecutor = Executors.newSingleThreadExecutor();
+        controlExecutor = Executors.newSingleThreadScheduledExecutor();
     }
 
     private static boolean isToolkitRunning() {
@@ -87,7 +87,7 @@ class InputForwarderTest {
 
     private static ScrollEvent scroll(EventType<ScrollEvent> type, double dx, double dy,
                                       int touches, boolean inertia) {
-        return new ScrollEvent(type, 600, 1400, 600, 1400,
+        return new ScrollEvent(type, 300, 700, 300, 700,
                 false, false, false, false, false, inertia,
                 dx, dy, dx, dy, ScrollEvent.HorizontalTextScrollUnits.NONE, 0,
                 ScrollEvent.VerticalTextScrollUnits.NONE, 0, touches, null);
@@ -166,7 +166,7 @@ class InputForwarderTest {
     private String forwardScroll(ScrollEvent... events) throws Exception {
         DeviceController ctl = stubController();
         Pane pane = paneWith(new InputForwarder(ctl, new CoordinateMapper(1272, 2860),
-                () -> 1272, () -> 2860, controlExecutor));
+                () -> 636, () -> 1430, controlExecutor));
         for (ScrollEvent event : events) {
             onFx(event, pane);
         }
@@ -185,26 +185,74 @@ class InputForwarderTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"-8, 1500, 1300", "8, 1300, 1500"})
-    @DisplayName("触控板双指滚动：手机拖动方向跟随内容位移，即使系统没有报告触点数")
-    void trackpadGesture_followsContentDelta(double dy, int fromY, int toY) throws Exception {
+    @CsvSource({"-16, 1368", "16, 1432", "-80, 1240", "80, 1560"})
+    @DisplayName("触控板按画面比例连续拖动，位移与滑动量成正比，不按滚轮格数放大")
+    void trackpadGesture_followsContentDelta(double dy, int toY) throws Exception {
         String log = forwardScroll(
                 scroll(ScrollEvent.SCROLL_STARTED, 0, 0, 0, false),
                 scroll(ScrollEvent.SCROLL, 0, dy, 0, false),
                 scroll(ScrollEvent.SCROLL_FINISHED, 0, 0, 0, false));
-        assertThat(log).contains("shell:uinput -T -m 600 " + fromY + " 600 " + toY + " -k");
+        assertThat(log).startsWith("touchDown:600,1400;touchMove:600," + toY + ";")
+                .doesNotContain("shell:");
+        awaitLift();
+        assertThat(StubJar.log()).endsWith("touchUp:600," + toY + ";");
     }
 
-    @ParameterizedTest
-    @CsvSource({"2, false, 1300, 1500", "0, true, 1300, 1500", "0, false, 1500, 1300"})
-    @DisplayName("触点和手势结束后的惯性保持触控板方向，独立滚轮保留原方向")
-    void scroll_afterGesture_distinguishesWheel(int touches, boolean inertia, int fromY, int toY)
-            throws Exception {
+    private void awaitLift() throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+        while (!StubJar.log().contains("touchUp:") && System.nanoTime() < deadline) {
+            Thread.sleep(5);
+        }
+        assertThat(StubJar.log()).contains("touchUp:");
+    }
+
+    @Test
+    @DisplayName("触点即使缺少起止事件也能微调，松手后不重放系统惯性")
+    void trackpad_noPhaseAndNoMomentum() throws Exception {
+        forwardScroll(scroll(ScrollEvent.SCROLL, 0, -16, 2, false),
+                scroll(ScrollEvent.SCROLL, 0, -60, 0, true),
+                scroll(ScrollEvent.SCROLL, 0, -40, 0, true));
+        awaitLift();
+        assertThat(StubJar.log()).isEqualTo("touchDown:600,1400;touchMove:600,1368;touchUp:600,1368;");
+    }
+
+    @Test
+    @DisplayName("按下鼠标前释放触控板，手势尾部不能当成鼠标滚轮")
+    void trackpad_clickCancelsRemainingGesture() throws Exception {
+        DeviceController ctl = stubController();
+        Pane pane = paneWith(new InputForwarder(ctl, new CoordinateMapper(1272, 2860),
+                () -> 636, () -> 1430, controlExecutor));
+        onFx(scroll(ScrollEvent.SCROLL_STARTED, 0, -16, 0, false), pane);
+        drainControlExecutor();
+        onFx(mouse(MouseEvent.MOUSE_PRESSED, 10, 20, MouseButton.PRIMARY), pane);
+        onFx(mouse(MouseEvent.MOUSE_RELEASED, 10, 20, MouseButton.PRIMARY), pane);
+        onFx(scroll(ScrollEvent.SCROLL, 0, 80, 0, false), pane);
+        onFx(scroll(ScrollEvent.SCROLL_FINISHED, 0, 0, 0, false), pane);
+        drainControlExecutor();
+        ctl.drainWheelForTest();
+        assertThat(StubJar.log()).isEqualTo("touchDown:600,1400;touchMove:600,1368;touchUp:600,1368;"
+                + "touchDown:20,40;touchUp:20,40;");
+    }
+
+    @Test
+    @DisplayName("手势结束后忽略惯性，独立滚轮保留原方向和步长")
+    void scroll_afterGesture_distinguishesWheel() throws Exception {
         String log = forwardScroll(
                 scroll(ScrollEvent.SCROLL_STARTED, 0, 0, 0, false),
                 scroll(ScrollEvent.SCROLL_FINISHED, 0, 0, 0, false),
-                scroll(ScrollEvent.SCROLL, 0, 8, touches, inertia));
-        assertThat(log).contains("shell:uinput -T -m 600 " + fromY + " 600 " + toY + " -k");
+                scroll(ScrollEvent.SCROLL, 0, -24, 0, true),
+                scroll(ScrollEvent.SCROLL, 0, 8, 0, false));
+        assertThat(log).isEqualTo("shell:uinput -T -m 600 1500 600 1300 -k 120 120;");
+    }
+
+    @Test
+    @DisplayName("极小抖动和轻微斜向横滑不会变成点击或翻页")
+    void trackpad_jitterDoesNotTap() throws Exception {
+        assertThat(forwardScroll(scroll(ScrollEvent.SCROLL_STARTED, 0, 0, 0, false),
+                scroll(ScrollEvent.SCROLL, 0, 1, 0, false),
+                scroll(ScrollEvent.SCROLL, 0, -1, 0, false),
+                scroll(ScrollEvent.SCROLL, 100, 20, 0, false),
+                scroll(ScrollEvent.SCROLL_FINISHED, 0, 0, 0, false))).isEmpty();
     }
 
     @Test
@@ -218,7 +266,7 @@ class InputForwarderTest {
         onFx(scroll(ScrollEvent.SCROLL, -8, 0, 2, false), pane);
         onFx(scroll(ScrollEvent.SCROLL, 8, 0, 2, false), pane);
         assertThat(activity.getCount()).isOne();
-        onFx(scroll(ScrollEvent.SCROLL, 0, 0, 2, false), pane);
+        onFx(scroll(ScrollEvent.SCROLL, 0, 0, 0, false), pane);
         assertThat(activity.getCount()).isZero();
         drainControlExecutor();
     }

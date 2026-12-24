@@ -9,6 +9,8 @@ import javafx.scene.Node;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.function.DoubleSupplier;
 
 /**
@@ -33,7 +35,8 @@ public final class InputForwarder {
     private final CoordinateMapper mapper;
     private final DoubleSupplier viewWidth;
     private final DoubleSupplier viewHeight;
-    private final java.util.concurrent.ExecutorService controlExecutor;
+    private final ScheduledExecutorService controlExecutor;
+    private final TrackpadGesture trackpad;
     /** 最新帧几何 {w,h}（可空）：点击前自愈校正 mapper 方向——旋转后渲染停顿/静止帧
      *  缺失时 frameHook 不跑，mapper 方向停旧值导致点击全错（用户实测 2026-12-02）。 */
     private final java.util.function.Supplier<int[]> geometrySupplier;
@@ -41,7 +44,8 @@ public final class InputForwarder {
     private boolean pressing;
     private MouseButton pressingButton;
     private long lastMoveMs;
-    private boolean scrollGestureActive;
+    private enum ScrollPhase { IDLE, ACTIVE, CANCELLED }
+    private ScrollPhase scrollPhase = ScrollPhase.IDLE;
     /**
      * 基准自愈开关（Android mapperFollowsFrame=true）：开启时最新帧几何同时用于
      * 校正 mapper 尺寸基准（折叠屏展开/收起切换显示分辨率——渲染停顿期 frameHook
@@ -73,19 +77,20 @@ public final class InputForwarder {
 
     public InputForwarder(ControlChannel controller, CoordinateMapper mapper,
                           DoubleSupplier viewWidth, DoubleSupplier viewHeight,
-                          java.util.concurrent.ExecutorService controlExecutor) {
+                          ScheduledExecutorService controlExecutor) {
         this(controller, mapper, viewWidth, viewHeight, controlExecutor, null);
     }
 
     public InputForwarder(ControlChannel controller, CoordinateMapper mapper,
                           DoubleSupplier viewWidth, DoubleSupplier viewHeight,
-                          java.util.concurrent.ExecutorService controlExecutor,
+                          ScheduledExecutorService controlExecutor,
                           java.util.function.Supplier<int[]> geometrySupplier) {
         this.controller = controller;
         this.mapper = mapper;
         this.viewWidth = viewWidth;
         this.viewHeight = viewHeight;
         this.controlExecutor = controlExecutor;
+        this.trackpad = new TrackpadGesture(controller, controlExecutor, () -> activityHook.run());
         this.geometrySupplier = geometrySupplier;
     }
 
@@ -93,9 +98,18 @@ public final class InputForwarder {
         node.setOnMousePressed(this::onPressed);
         node.setOnMouseDragged(this::onDragged);
         node.setOnMouseReleased(this::onReleased);
-        node.setOnScrollStarted(e -> scrollGestureActive = true);
-        node.setOnScrollFinished(e -> scrollGestureActive = false);
+        node.setOnScrollStarted(e -> {
+            scrollPhase = ScrollPhase.ACTIVE;
+            trackpad.begin();
+            if (e.getDeltaY() != 0) onScroll(e);
+        });
+        node.setOnScrollFinished(e -> scrollPhase = ScrollPhase.IDLE);
         node.setOnScroll(this::onScroll);
+    }
+
+    public CompletableFuture<Void> cancelScroll() {
+        if (scrollPhase == ScrollPhase.ACTIVE) scrollPhase = ScrollPhase.CANCELLED;
+        return trackpad.cancel();
     }
 
     private int[] map(MouseEvent e) {
@@ -121,6 +135,7 @@ public final class InputForwarder {
     }
 
     private void onPressed(MouseEvent e) {
+        cancelScroll();
         pressing = true;
         pressingButton = e.getButton();
         int[] p = map(e);
@@ -191,16 +206,23 @@ public final class InputForwarder {
     }
 
     private void onScroll(ScrollEvent e) {
+        // 松手后 macOS 仍会产生惯性事件，不能再转成新一轮手机拖动。
+        if (e.isInertia() || scrollPhase == ScrollPhase.CANCELLED) return;
         double delta = e.getDeltaY();
         if (delta == 0 && e.getDeltaX() != 0) {
             return; // 纯横滑不改变竖向手势的落点或停止状态
         }
-        // 触控板 deltaY 是内容的位移（正值向下），而 WheelGesture 正格向上拖动。
-        // macOS 可能不报告触点数，且惯性在 FINISHED 后到达。独立鼠标滚轮沿用原方向。
-        if (scrollGestureActive || e.isInertia() || e.getTouchCount() > 0) {
-            delta = -delta;
+        double width = viewWidth.getAsDouble(), height = viewHeight.getAsDouble();
+        if (!(width > 0 && height > 0) || !Double.isFinite(delta)) return;
+        int[] p = mapper.toDevice(e.getX(), e.getY(), width, height);
+        if (scrollPhase == ScrollPhase.ACTIVE || e.getTouchCount() > 0) {
+            if (pressing || delta == 0 || Math.abs(e.getDeltaX()) > Math.abs(delta)) return;
+            // JavaFX 已给出内容位移，按画面缩放还原为手机像素，不叠加滚轮步长或加速。
+            double scale = mapper.scale(width, height);
+            trackpad.move(p[0], p[1], mapper.displayWidth(), mapper.displayHeight(), delta / scale);
+            return;
         }
-        int[] p = mapper.toDevice(e.getX(), e.getY(), viewWidth.getAsDouble(), viewHeight.getAsDouble());
+        trackpad.cancel();
         log.debug("scroll delta={} scene=({},{}) -> device=({},{})", delta, e.getX(), e.getY(), p[0], p[1]);
         lastWheelX = p[0];
         lastWheelY = p[1];

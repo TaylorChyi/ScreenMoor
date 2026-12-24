@@ -52,17 +52,21 @@ public final class CoordinateMapper {
         return horizontal;
     }
 
-    private int displayWidth() {
+    int displayWidth() {
         return horizontal ? deviceHeight : deviceWidth;
     }
 
-    private int displayHeight() {
+    int displayHeight() {
         return horizontal ? deviceWidth : deviceHeight;
+    }
+
+    double scale(double viewWidth, double viewHeight) {
+        return Math.min(viewWidth / displayWidth(), viewHeight / displayHeight());
     }
 
     /** 视图内画面区域的缩放比与留边偏移。 */
     public double[] fit(double viewWidth, double viewHeight) {
-        double scale = Math.min(viewWidth / displayWidth(), viewHeight / displayHeight());
+        double scale = scale(viewWidth, viewHeight);
         double offsetX = (viewWidth - displayWidth() * scale) / 2;
         double offsetY = (viewHeight - displayHeight() * scale) / 2;
         return new double[]{scale, offsetX, offsetY};

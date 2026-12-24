@@ -16,10 +16,10 @@ import javafx.scene.image.ImageView;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -82,7 +82,7 @@ public final class MirrorSession implements AutoCloseable {
     private final TextChannel textInjector;
     private final CoordinateMapper mapper;
     private final String serial;
-    private final ExecutorService controlExecutor;
+    private final ScheduledThreadPoolExecutor controlExecutor;
     private final DecoderPump pump;
     private final FrameRenderer renderer;
     private final RenderScheduler renderScheduler;
@@ -155,11 +155,12 @@ public final class MirrorSession implements AutoCloseable {
         this.textInjector = connection.text();
         int[] screen = connection.screenSize();
         this.mapper = new CoordinateMapper(screen[0], screen[1]);
-        this.controlExecutor = Executors.newSingleThreadExecutor(r -> {
+        this.controlExecutor = new ScheduledThreadPoolExecutor(1, r -> {
             Thread t = new Thread(r, "control-channel");
             t.setDaemon(true);
             return t;
         });
+        controlExecutor.setRemoveOnCancelPolicy(true);
         DiagnosticRegistry.record(serial, Type.SESSION_STARTED, null);
         this.pump = new DecoderPump(serial);
         // 真实显示区（iOS daemon 编码 16 对齐帧大于屏幕：渲染裁右/底对齐边）
@@ -447,7 +448,7 @@ public final class MirrorSession implements AutoCloseable {
         lastInputAtNanos.set(System.nanoTime());
     }
 
-    public ExecutorService controlExecutor() {
+    public ScheduledExecutorService controlExecutor() {
         return controlExecutor;
     }
 

@@ -55,6 +55,7 @@ public final class MirrorWindow {
     private Object[] lastStatusArgs = new Object[0];
     private java.util.function.Consumer<I18n.Lang> langListener;
     private volatile MirrorSession session;
+    private InputForwarder forwarder;
     // ScreenMoor waits for actual stream shutdown before allowing reconnect or application exit.
     private final java.util.concurrent.CompletableFuture<Void> stopped = new java.util.concurrent.CompletableFuture<>();
     private Thread starter;
@@ -394,7 +395,7 @@ public final class MirrorWindow {
         }
         if (controlEnabled) {
             // 挂在 ImageView 上：事件坐标即画面坐标，映射无 padding/居中偏移
-            InputForwarder forwarder = new InputForwarder(s.controller(), s.mapper(),
+            forwarder = new InputForwarder(s.controller(), s.mapper(),
                     () -> view.getLayoutBounds().getWidth(),
                     () -> view.getLayoutBounds().getHeight(),
                     s.controlExecutor(),
@@ -402,6 +403,9 @@ public final class MirrorWindow {
             // Android 帧空间注入：基准自愈同步开启（折叠屏展开/收起后 mapper 基准跟随帧尺寸）
             forwarder.setGeometryIsBasis(s.mapperFollowsFrame());
             forwarder.attach(view);
+            stage.focusedProperty().addListener((obs, before, focused) -> {
+                if (!focused) forwarder.cancelScroll();
+            });
             // 触摸点即输入焦点锚点：键盘打字 / ⌘V 粘贴注入到该位置
             forwarder.setTouchListener(s.textInjector()::setAnchor);
             forwarder.setActivityHook(s::noteInputActivity);
@@ -1020,6 +1024,7 @@ public final class MirrorWindow {
             return;
         }
         windowClosed = true;
+        var release = forwarder == null ? null : forwarder.cancelScroll();
         rotationTimeout.stop();
         if (langListener != null) {
             I18n.removeListener(langListener); // 语言监听随窗口销毁，防跨窗口泄漏
@@ -1036,6 +1041,10 @@ public final class MirrorWindow {
                 MirrorSession s = session;
                 session = null;
                 if (s != null) {
+                    // 卸载设备桥前先抬起手指。设备已断开时不冻结窗口或无限等待。
+                    if (release != null) {
+                        release.completeOnTimeout(null, 300, java.util.concurrent.TimeUnit.MILLISECONDS).join();
+                    }
                     if (sessions != null) sessions.unregister(s.platform(), s.serial(), slot);
                     s.close();
                 }
@@ -1067,6 +1076,7 @@ public final class MirrorWindow {
 
     /** 注册零画面实测回调（App → 控制中心卡片；FX 线程回调）。 */
     public void setContentProtected(boolean blocked) {
+        if (blocked && forwarder != null) forwarder.cancelScroll();
         if (!windowClosed && mirror != null) mirror.setContentProtected(blocked);
     }
 

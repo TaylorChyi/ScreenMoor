@@ -29,8 +29,8 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Path;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -50,7 +50,7 @@ class InputForwarderLayoutTest {
     @TempDir
     static Path dir;
     private static HosScrcpyBridge bridge;
-    private static ExecutorService controlExecutor;
+    private static ScheduledExecutorService controlExecutor;
 
     private static final class FakeHdc extends HdcClient {
         FakeHdc() {
@@ -70,7 +70,7 @@ class InputForwarderLayoutTest {
             });
         }
         bridge = HosScrcpyBridge.open(StubJar.create(dir), "SN99", "/opt/hdc", VideoConfig.defaults());
-        controlExecutor = Executors.newSingleThreadExecutor();
+        controlExecutor = Executors.newSingleThreadScheduledExecutor();
     }
 
     private static boolean isToolkitRunning() {
