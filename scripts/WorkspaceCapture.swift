@@ -7,6 +7,7 @@ import SwiftUI
     @MainActor static func main() throws {
         let lang = CommandLine.arguments.dropFirst().first ?? "zh"
         precondition(lang == "zh" || lang == "en")
+        UserDefaults.standard.register(defaults: ["interfaceLanguage": lang])
         NSApplication.shared.setActivationPolicy(.prohibited)
         let frontmost = NSWorkspace.shared.frontmostApplication?.processIdentifier
         let output = URL(fileURLWithPath: "target/workspace-frames/\(lang)", isDirectory: true)

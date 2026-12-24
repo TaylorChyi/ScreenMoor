@@ -5,6 +5,7 @@ import com.uniscrcpy.adapter.harmony.*;
 import com.uniscrcpy.core.session.SessionManager;
 import com.uniscrcpy.device.DeviceInfo;
 import com.uniscrcpy.ui.MirrorWindow;
+import com.uniscrcpy.util.I18n;
 import javafx.application.Application;
 import javafx.application.Platform;
 import javafx.stage.Stage;
@@ -51,6 +52,7 @@ public final class Workspace extends Application {
 
     @Override public void start(Stage unused) {
         instance = this;
+        I18n.setLang(I18n.Lang.parse(System.getenv("SCREENMOOR_LANGUAGE")));
         Platform.setImplicitExit(false);
         try {
             control = new LocalWindow(this::handle);
@@ -70,6 +72,10 @@ public final class Workspace extends Application {
     private void message(String text) { host.send(Map.of("notice",text)); }
     private void command(DesktopBridge.Request q) {
         if (closing || q.op()==null) return;
+        if (q.op().equals("language-en") || q.op().equals("language-zh")) {
+            I18n.setLang(I18n.Lang.parse(q.op().substring("language-".length())));
+            return;
+        }
         if (q.op().equals("theme-dark") || q.op().equals("theme-light")) {
             dark = q.op().equals("theme-dark");
             if (window != null) window.setDark(dark);

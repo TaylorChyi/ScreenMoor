@@ -9,6 +9,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var appearance: NSKeyValueObservation?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        let settings = InterfaceSettings.shared
+        settings.onTheme = { NSApp.appearance = $0.appearance }
+        settings.onLanguage = { [weak self] in
+            self?.buildMenu()
+            self?.model.languageChanged()
+        }
+        NSApp.appearance = settings.theme.appearance
         buildMenu()
         let main = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1056, height: 716),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -49,7 +56,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard !model.transferring else {
-            model.notice = "文件正在传输，完成后即可退出"
+            model.notice = ui("文件正在传输，完成后即可退出", "You can quit once the transfer finishes.")
             return .terminateCancel
         }
         return model.shutdown { sender.reply(toApplicationShouldTerminate: true) } ? .terminateNow : .terminateLater
@@ -65,32 +72,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             return menu
         }
         let app = addMenu("ScreenMoor")
-        app.addItem(withTitle: "关于 ScreenMoor", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        app.addItem(withTitle: ui("关于 ScreenMoor", "About ScreenMoor"), action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         app.addItem(.separator())
-        app.addItem(withTitle: "隐藏 ScreenMoor", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
-        app.addItem(withTitle: "退出 ScreenMoor", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        let edit = addMenu("编辑")
-        edit.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
-        edit.addItem(withTitle: "复制", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-        edit.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-        edit.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
-        let view = addMenu("显示")
+        app.addItem(withTitle: ui("隐藏 ScreenMoor", "Hide ScreenMoor"), action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        app.addItem(withTitle: ui("退出 ScreenMoor", "Quit ScreenMoor"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        let edit = addMenu(ui("编辑", "Edit"))
+        edit.addItem(withTitle: ui("剪切", "Cut"), action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: ui("复制", "Copy"), action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: ui("粘贴", "Paste"), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: ui("全选", "Select All"), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        let view = addMenu(ui("显示", "View"))
         for (i, page) in Page.allCases.enumerated() {
-            let item = view.addItem(withTitle: page.rawValue, action: #selector(selectPage(_:)), keyEquivalent: "\(i+1)")
+            let item = view.addItem(withTitle: page.title, action: #selector(selectPage(_:)), keyEquivalent: "\(i+1)")
             item.tag = i
             item.target = self
         }
         view.addItem(.separator())
-        let sidebar = view.addItem(withTitle: "切换侧栏", action: #selector(toggleSidebar), keyEquivalent: "s")
+        let sidebar = view.addItem(withTitle: ui("切换侧栏", "Toggle sidebar"), action: #selector(toggleSidebar), keyEquivalent: "s")
         sidebar.target = self
         sidebar.keyEquivalentModifierMask = [.control,.command]
-        let device = addMenu("设备")
-        device.addItem(withTitle: "打开投屏", action: #selector(startMirror), keyEquivalent: "p").target = self
-        device.addItem(withTitle: "结束投屏", action: #selector(stopMirror), keyEquivalent: ".").target = self
-        device.addItem(withTitle: "立即同步", action: #selector(sync), keyEquivalent: "r").target = self
-        let windows = addMenu("窗口")
-        windows.addItem(withTitle: "最小化", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
-        windows.addItem(withTitle: "关闭", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        let device = addMenu(ui("设备", "Device"))
+        device.addItem(withTitle: ui("打开投屏", "Open Mirror"), action: #selector(startMirror), keyEquivalent: "p").target = self
+        device.addItem(withTitle: ui("结束投屏", "Stop mirroring"), action: #selector(stopMirror), keyEquivalent: ".").target = self
+        device.addItem(withTitle: ui("立即同步", "Sync Now"), action: #selector(sync), keyEquivalent: "r").target = self
+        let windows = addMenu(ui("窗口", "Window"))
+        windows.addItem(withTitle: ui("最小化", "Minimise"), action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        windows.addItem(withTitle: ui("关闭", "Close"), action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         NSApp.windowsMenu = windows
         NSApp.mainMenu = bar
     }
@@ -111,7 +118,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         case #selector(startMirror): return state.canProject
         case #selector(stopMirror): return state.inSession
         case #selector(sync):
-            item.title = state.syncing ? "暂停同步" : "立即同步"
+            item.title = state.syncing ? ui("暂停同步", "Pause Sync") : ui("立即同步", "Sync Now")
             return state.supported
         default: return true
         }

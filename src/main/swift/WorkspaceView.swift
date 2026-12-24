@@ -82,7 +82,7 @@ private struct SidebarItem: View {
             Button(action: select) {
                 HStack(spacing: 11) {
                     Image(systemName: item.symbol).frame(width: 19)
-                    Text(item.rawValue)
+                    Text(item.title)
                     Spacer()
                 }
                 .font(.system(size: 14, weight: selected ? .semibold : .regular))
@@ -91,7 +91,7 @@ private struct SidebarItem: View {
             }
             .buttonStyle(.plain)
             .accessibilityActions {
-                if available && hint != nil && !loading { Button("刷新", action: refresh) }
+                if available && hint != nil && !loading { Button(ui("刷新", "Refresh"), action: refresh) }
             }
             if let hint, available && hovering {
                 Button(action: refresh) {
@@ -101,7 +101,7 @@ private struct SidebarItem: View {
                         .overlay { if loading { ProgressView().controlSize(.small) } }
                 }
                 .buttonStyle(HoverRow()).disabled(loading)
-                .help(hint).accessibilityLabel("刷新" + item.rawValue).accessibilityHint(hint)
+                .help(hint).accessibilityLabel(ui("刷新", "Refresh") + item.title).accessibilityHint(hint)
                 .padding(.trailing, 5)
             }
         }
@@ -147,6 +147,52 @@ private struct Sketch: View {
     }
 }
 
+private struct SidebarPreferences: View {
+    @ObservedObject var model: DesktopModel
+    @Bindable private var settings = InterfaceSettings.shared
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        VStack(spacing: 2) {
+            if model.developerMode {
+                Button(action: model.exitDeveloperMode) {
+                    row("hammer", ui("退出开发者模式", "Exit developer mode"))
+                }.buttonStyle(HoverRow())
+            }
+            Menu {
+                Picker(ui("语言", "Language"), selection: $settings.language) {
+                    ForEach(InterfaceLanguage.allCases, id: \.self) { Text($0.title).tag($0) }
+                }.pickerStyle(.inline)
+            } label: {
+                row("globe", settings.language.title, menu: true)
+            }
+            .accessibilityLabel(ui("语言", "Language")).accessibilityValue(settings.language.title)
+            Menu {
+                Picker(ui("主题", "Theme"), selection: $settings.theme) {
+                    ForEach(InterfaceTheme.allCases, id: \.self) { theme in
+                        Label(theme.title, systemImage: theme.icon).tag(theme)
+                    }
+                }.pickerStyle(.inline)
+            } label: {
+                row(settings.theme.icon, settings.theme.title, menu: true)
+            }
+            .accessibilityLabel(ui("主题", "Theme")).accessibilityValue(settings.theme.title)
+        }
+        .menuStyle(.button).buttonStyle(HoverRow()).menuIndicator(.hidden)
+        .foregroundStyle(Ink(dark: scheme == .dark).muted)
+    }
+
+    private func row(_ symbol: String, _ title: String, menu: Bool = false) -> some View {
+        HStack(spacing: 11) {
+            Image(systemName: symbol).frame(width: 19)
+            Text(title).lineLimit(1).minimumScaleFactor(0.9)
+            Spacer(minLength: 0)
+            if menu { Image(systemName: "chevron.up.chevron.down").font(.caption) }
+        }
+        .font(.system(size: 13)).padding(.horizontal, 12).frame(height: 32).contentShape(Rectangle())
+    }
+}
+
 struct WorkspaceBrand: View {
     @Environment(\.colorScheme) private var scheme
     private static let dark = ScreenMoorMark.image(pixels: 68, surface: .darkSidebar)
@@ -171,17 +217,17 @@ struct WorkspaceView: View {
     private var phone: PhoneStatus { model.status }
     private func refreshHint(_ item: Page) -> String? {
         switch item {
-        case .overview: phone.supported ? "刷新设备信息" : nil
+        case .overview: phone.supported ? ui("刷新设备信息", "Refresh device details") : nil
         case .gallery: phone.galleryRefreshHint
-        case .files: "刷新手机文件"
+        case .files: ui("刷新手机文件", "Refresh phone files")
         case .mirror: nil
         }
     }
     private var connection: String {
-        if phone.multiple { return "请只连接一台手机" }
-        if model.failed { return "连接服务不可用" }
-        if model.detecting { return "等待 USB 调试授权" }
-        return phone.online ? "USB 已连接" : "USB 未连接"
+        if phone.multiple { return ui("请只连接一台手机", "Connect only one phone") }
+        if model.failed { return ui("连接服务不可用", "Connection service unavailable") }
+        if model.detecting { return ui("等待 USB 调试授权", "Waiting for USB debugging permission") }
+        return phone.online ? ui("USB 已连接", "USB connected") : ui("USB 未连接", "USB disconnected")
     }
 
     var body: some View {
@@ -213,6 +259,7 @@ struct WorkspaceView: View {
                 }
             }
         }
+        .environment(\.locale, Locale(identifier: InterfaceSettings.shared.language.rawValue))
         .background(ink.paper).foregroundStyle(ink.text)
         .disabled(model.transferring)
         .ignoresSafeArea()
@@ -222,14 +269,14 @@ struct WorkspaceView: View {
         Button { model.sidebar.toggle() } label: {
             Image(systemName: "sidebar.left").font(.system(size: 15, weight: .medium))
                 .foregroundStyle(ink.muted).frame(width: 30, height: 28)
-        }.buttonStyle(HoverRow()).help("切换侧栏  ⌃⌘S").accessibilityLabel("切换侧栏")
+        }.buttonStyle(HoverRow()).help(ui("切换侧栏  ⌃⌘S", "Toggle sidebar  ⌃⌘S")).accessibilityLabel(ui("切换侧栏", "Toggle sidebar"))
     }
 
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack { Spacer(); toggle }.frame(height: 46).padding(.trailing, 6)
             WorkspaceBrand().padding(.leading, 6).padding(.top, 12).padding(.bottom, 23)
-            Text("工作区").font(.system(size: 12, weight: .medium)).foregroundStyle(ink.muted)
+            Text(ui("工作区", "Workspace")).font(.system(size: 12, weight: .medium)).foregroundStyle(ink.muted)
                 .padding(.leading, 12).padding(.bottom, 6)
             ForEach(Page.allCases, id: \.self) { item in
                 SidebarItem(item: item, selected: model.page == item, available: item == .overview || phone.online,
@@ -249,7 +296,8 @@ struct WorkspaceView: View {
                     else { model.page = item }
                 }
             }
-            Spacer()
+            Spacer(minLength: 8)
+            SidebarPreferences(model: model).padding(.bottom, 14)
         }.padding(.horizontal, 11)
     }
 
@@ -282,9 +330,6 @@ struct WorkspaceView: View {
 
     private var overview: some View {
         devicePage {
-            if model.developerMode {
-                Button("退出开发者模式", action: model.exitDeveloperMode).buttonStyle(WorkspaceAction())
-            }
             if phone.online {
                 HStack(spacing: 7) {
                     Circle().fill(ink.green).frame(width: 7, height: 7)
@@ -292,7 +337,7 @@ struct WorkspaceView: View {
                 }.fixedSize()
             } else if model.failed {
                 Button(action: model.retry) {
-                    Label("重新连接", systemImage: "arrow.clockwise")
+                    Label(ui("重新连接", "Reconnect"), systemImage: "arrow.clockwise")
                 }.buttonStyle(WorkspaceAction(primary: true))
             }
         } content: {
@@ -303,20 +348,20 @@ struct WorkspaceView: View {
                         hardware(details)
                         if let metrics = model.metrics { display(metrics, details.modelNumber) }
                     }
-                    section("系统信息") {
-                        status("square.stack.3d.up", "操作系统", details.system)
+                    section(ui("系统信息", "System information")) {
+                        status("square.stack.3d.up", ui("操作系统", "System"), details.system)
                         let version = model.metrics?.systemVersion ?? details.osVersion
                         if !version.isEmpty { versionRow(version) }
                         if model.developerMode {
                             if !details.osVersion.isEmpty && details.osVersion != version {
-                                status("hammer", "构建版本", details.osVersion)
+                                status("hammer", ui("构建版本", "Build"), details.osVersion)
                             }
                             if let extra = model.metrics?.diagnostics {
-                                if let patch = extra.securityPatch { status("checkmark.shield", "安全补丁", patch) }
-                                if let kernel = extra.kernel { status("gearshape.2", "系统内核", kernel) }
-                                if let api = extra.apiVersion { status("chevron.left.forwardslash.chevron.right", "API 版本", String(api)) }
-                                if let hdc = extra.hdcVersion { status("cable.connector", "HDC 版本", hdc) }
-                                if let system = extra.performance?.system { status("square.stack.3d.down.right", "底层系统", system) }
+                                if let patch = extra.securityPatch { status("checkmark.shield", ui("安全补丁", "Security patch"), patch) }
+                                if let kernel = extra.kernel { status("gearshape.2", ui("系统内核", "Kernel"), kernel) }
+                                if let api = extra.apiVersion { status("chevron.left.forwardslash.chevron.right", ui("API 版本", "API level"), String(api)) }
+                                if let hdc = extra.hdcVersion { status("cable.connector", ui("HDC 版本", "HDC version"), hdc) }
+                                if let system = extra.performance?.system { status("square.stack.3d.down.right", ui("底层系统", "System base"), system) }
                                 if let version = extra.performance?.version { status("gauge.with.dots.needle.50percent", "SmartPerf", version) }
                             }
                         }
@@ -340,34 +385,34 @@ struct WorkspaceView: View {
         let showModel = !details.modelNumber.isEmpty && details.modelNumber != phone.model
         let profile = model.metrics?.hardware
         if !details.brand.isEmpty || showModel || profile?.chip != nil || profile?.peak != nil || model.metrics?.uptime != nil {
-            section("基本信息") {
-                if !details.brand.isEmpty { status("tag", "品牌", details.brand) }
-                if showModel { status("smartphone", "设备型号", details.modelNumber) }
-                if let chip = profile?.chip { status("cpu", "芯片型号", chip.replacing("Kirin ", with: "麒麟 ")) }
-                if let peak = profile?.peak { status("speedometer", "最高主频", peak) }
-                if let uptime = model.metrics?.uptime { status("clock", "开机时长", uptime) }
+            section(ui("基本信息", "Device details")) {
+                if !details.brand.isEmpty { status("tag", ui("品牌", "Brand"), details.brand) }
+                if showModel { status("smartphone", ui("设备型号", "Model"), details.modelNumber) }
+                if let chip = profile?.chip { status("cpu", ui("芯片型号", "Chip"), chip.replacing("Kirin ", with: ui("麒麟 ", "Kirin "))) }
+                if let peak = profile?.peak { status("speedometer", ui("最高主频", "Peak CPU clock"), peak) }
+                if let uptime = model.metrics?.uptime { status("clock", ui("开机时长", "Uptime"), uptime) }
             }
         }
     }
 
     @ViewBuilder private func versionRow(_ version: String) -> some View {
         if model.developerMode {
-            status("number", "系统版本", version)
+            status("number", ui("系统版本", "OS version"), version)
         } else {
             Button { model.tapSystemVersion() } label: {
                 HStack(spacing: 7) {
-                    rowTitle("number", "系统版本").frame(width: 126, alignment: .leading)
+                    rowTitle("number", ui("系统版本", "OS version")).frame(width: 126, alignment: .leading)
                     Text(version).fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
                     if model.versionTaps >= 3 {
-                        Text("再点 \(DesktopModel.tapsRequired - model.versionTaps) 次开启开发者模式")
+                        Text(ui("再点 \(DesktopModel.tapsRequired - model.versionTaps) 次开启开发者模式", "\(DesktopModel.tapsRequired - model.versionTaps) more clicks to enable developer mode"))
                             .font(.callout).foregroundStyle(ink.muted)
                     }
                 }
                 .padding(.horizontal, 10).padding(.vertical, 6).frame(minHeight: 42)
             }
             .buttonStyle(HoverRow())
-            .accessibilityHint("连续点按七次开启 ScreenMoor 开发者模式")
+            .accessibilityHint(ui("连续点按七次开启 ScreenMoor 开发者模式", "Click seven times to enable ScreenMoor developer mode"))
             .task(id: model.versionTaps) {
                 guard model.versionTaps > 0 else { return }
                 try? await Task.sleep(for: .seconds(DesktopModel.tapTimeout))
@@ -379,20 +424,20 @@ struct WorkspaceView: View {
     @ViewBuilder private func diagnostics(_ extra: DeviceMetrics.Diagnostics) -> some View {
         HStack(alignment: .top, spacing: 20) {
             if extra.hardware != nil || extra.architecture != nil || extra.processors != nil || extra.abi != nil || extra.performance?.board != nil {
-                section("硬件与处理器") {
-                    if let hardware = extra.hardware { status("wrench.and.screwdriver", "硬件版本", hardware) }
-                    if let board = extra.performance?.board { status("memorychip", "主板代号", board) }
-                    if let arch = extra.architecture { status("cpu", "处理器架构", arch) }
-                    if let cores = extra.processors { status("cpu", "进程可用核", String(cores)) }
-                    if let abi = extra.abi { status("app", "应用 ABI", abi) }
+                section(ui("硬件与处理器", "Hardware and processor")) {
+                    if let hardware = extra.hardware { status("wrench.and.screwdriver", ui("硬件版本", "Hardware"), hardware) }
+                    if let board = extra.performance?.board { status("memorychip", ui("主板代号", "Board"), board) }
+                    if let arch = extra.architecture { status("cpu", ui("处理器架构", "Architecture"), arch) }
+                    if let cores = extra.processors { status("cpu", ui("进程可用核", "Available CPUs"), String(cores)) }
+                    if let abi = extra.abi { status("app", ui("应用 ABI", "App ABI"), abi) }
                 }
             }
             if extra.batteryHealth != nil || extra.technology != nil || extra.microvolts != nil {
-                section("电池诊断") {
-                    if let health = extra.batteryHealth { status("heart", "当前状态", health) }
-                    if let type = extra.technology { status("battery.100", "电池类型", type) }
+                section(ui("电池诊断", "Battery diagnostics")) {
+                    if let health = extra.batteryHealth { status("heart", ui("当前状态", "Status"), health) }
+                    if let type = extra.technology { status("battery.100", ui("电池类型", "Battery type"), type) }
                     if let voltage = extra.microvolts {
-                        status("bolt", "电池电压", String(format: "%.3f V", Double(voltage) / 1_000_000))
+                        status("bolt", ui("电池电压", "Voltage"), String(format: "%.3f V", Double(voltage) / 1_000_000))
                     }
                 }
             }
@@ -401,19 +446,19 @@ struct WorkspaceView: View {
         HStack(alignment: .top, spacing: 20) {
             if (extra.virtualWidth != nil && extra.virtualHeight != nil) ||
                 (extra.physicalWidth != nil && extra.physicalHeight != nil) {
-                section("显示参数") {
+                section(ui("显示参数", "Display details")) {
                     if let w = extra.virtualWidth, let h = extra.virtualHeight {
-                        status("rectangle.inset.filled", "逻辑分辨率", "\(w) × \(h) vp")
+                        status("rectangle.inset.filled", ui("逻辑分辨率", "Logical size"), "\(w) × \(h) vp")
                     }
                     if let w = extra.physicalWidth, let h = extra.physicalHeight {
-                        status("ruler", "面板尺寸", "\(w) × \(h) mm")
+                        status("ruler", ui("面板尺寸", "Panel size"), "\(w) × \(h) mm")
                     }
                 }
             }
             if let total = extra.swapTotalKiB, let free = extra.swapFreeKiB {
-                section("交换空间") {
-                    status("memorychip", "可用空间", DeviceMetrics.capacity(free))
-                    status("internaldrive", "总容量", DeviceMetrics.capacity(total))
+                section(ui("交换空间", "Swap")) {
+                    status("memorychip", ui("可用空间", "Available"), DeviceMetrics.capacity(free))
+                    status("internaldrive", ui("总容量", "Total"), DeviceMetrics.capacity(total))
                 }
             }
         }
@@ -421,12 +466,12 @@ struct WorkspaceView: View {
 
     @ViewBuilder private func frequencies(_ performance: DeviceMetrics.Performance) -> some View {
         if !performance.clusters.isEmpty || performance.gpuMinHz != nil {
-            section("处理器频率范围") {
+            section(ui("处理器频率范围", "Processor frequency ranges")) {
                 HStack {
-                    Text("调频策略").frame(width: 110, alignment: .leading)
-                    Text("逻辑 CPU 编号").frame(maxWidth: .infinity, alignment: .leading)
-                    Text("最低频率").frame(width: 112, alignment: .trailing)
-                    Text("最高频率").frame(width: 112, alignment: .trailing)
+                    Text(ui("调频策略", "Policy")).frame(width: 110, alignment: .leading)
+                    Text(ui("逻辑 CPU 编号", "Logical CPU IDs")).frame(maxWidth: .infinity, alignment: .leading)
+                    Text(ui("最低频率", "Minimum")).frame(width: 112, alignment: .trailing)
+                    Text(ui("最高频率", "Maximum")).frame(width: 112, alignment: .trailing)
                 }
                 .font(.callout).foregroundStyle(ink.muted).padding(.horizontal, 10).frame(height: 32)
                 ForEach(performance.clusters.indices, id: \.self) { index in
@@ -454,18 +499,18 @@ struct WorkspaceView: View {
     @ViewBuilder private func display(_ metrics: DeviceMetrics, _ modelNumber: String) -> some View {
         let cover = metrics.hardware?.coverResolution(model: modelNumber)
         if metrics.hasDisplay || cover != nil {
-            section("屏幕信息") {
+            section(ui("屏幕信息", "Display")) {
                 if let w = metrics.width, let h = metrics.height {
-                    status("rectangle", "当前分辨率", "\(w) × \(h)")
+                    status("rectangle", ui("当前分辨率", "Resolution"), "\(w) × \(h)")
                 }
                 if let rate = metrics.refreshRate {
-                    status("metronome", "当前刷新率", "\(rate) Hz")
+                    status("metronome", ui("当前刷新率", "Refresh rate"), "\(rate) Hz")
                 }
                 if let fold = metrics.foldDescription {
-                    status("rectangle.split.2x1", "折叠状态", fold)
+                    status("rectangle.split.2x1", ui("折叠状态", "Fold state"), fold)
                 }
                 if let cover, metrics.foldStatus != "FOLD" {
-                    status("square", "外屏分辨率", cover)
+                    status("square", ui("外屏分辨率", "Cover display"), cover)
                 }
             }
         }
@@ -475,19 +520,19 @@ struct WorkspaceView: View {
         HStack(alignment: .top, spacing: 28) {
             if let level = metrics.batteryPercent {
                 let icon = "battery.\((level + 12) / 25 * 25)percent"
-                gauge(icon, "电池电量", "\(level)%", detail: metrics.batteryDetail,
+                gauge(icon, ui("电池电量", "Battery"), "\(level)%", detail: metrics.batteryDetail,
                       fraction: Double(level) / 100, tint: level < 20 ? .orange : ink.green)
             }
             if let free = metrics.storageFreeKiB, let total = metrics.storageTotalKiB, total > 0 {
-                let used = metrics.storageUsedKiB.map { "已用 \(DeviceMetrics.capacity($0)) · " } ?? ""
-                gauge("internaldrive", "可用存储", DeviceMetrics.capacity(free),
-                      detail: used + "共 \(DeviceMetrics.capacity(total))", fraction: Double(free) / Double(total), tint: ink.blue)
-                    .help("按手机数据分区统计，不含系统分区。")
+                let used = metrics.storageUsedKiB.map { ui("已用 \(DeviceMetrics.capacity($0)) · ", "\(DeviceMetrics.capacity($0)) used · ") } ?? ""
+                gauge("internaldrive", ui("可用存储", "Storage available"), DeviceMetrics.capacity(free),
+                      detail: used + ui("共 \(DeviceMetrics.capacity(total))", "\(DeviceMetrics.capacity(total)) total"), fraction: Double(free) / Double(total), tint: ink.blue)
+                    .help(ui("按手机数据分区统计，不含系统分区。", "Data partition only. Excludes system storage."))
             }
             if let available = metrics.memoryAvailableKiB, let total = metrics.memoryTotalKiB, total > 0 {
-                gauge("memorychip", "可用内存", DeviceMetrics.capacity(available),
-                      detail: "共 \(DeviceMetrics.capacity(total))", fraction: Double(available) / Double(total), tint: ink.blue)
-                    .help("系统报告的可用内存和内存总量。")
+                gauge("memorychip", ui("可用内存", "Memory available"), DeviceMetrics.capacity(available),
+                      detail: ui("共 \(DeviceMetrics.capacity(total))", "\(DeviceMetrics.capacity(total)) total"), fraction: Double(available) / Double(total), tint: ink.blue)
+                    .help(ui("系统报告的可用内存和内存总量。", "Available and total memory reported by the system."))
             }
         }.padding(.horizontal, 10).padding(.vertical, 8)
     }
@@ -514,11 +559,11 @@ struct WorkspaceView: View {
 
     private var mirrorHint: String {
         switch phone.mirror {
-        case "streaming": "在投屏窗口中，用 Mac 的键盘和鼠标操作手机。"
-        case "connecting": "正在等待手机传回第一帧画面。"
-        case "stopping": "断开后可以重新开始投屏。"
-        case "failed", "no_video": "检查 USB 连接，解锁手机后结束投屏再试。"
-        default: "解锁手机并回到桌面，即可在 Mac 上操作手机。"
+        case "streaming": ui("在投屏窗口中，用 Mac 的键盘和鼠标操作手机。", "Use your Mac keyboard and mouse to control your phone in the mirror window.")
+        case "connecting": ui("正在等待手机传回第一帧画面。", "Waiting for the first frame from your phone.")
+        case "stopping": ui("断开后可以重新开始投屏。", "You can start again once mirroring stops.")
+        case "failed", "no_video": ui("检查 USB 连接，解锁手机后结束投屏再试。", "Check the USB cable, unlock your phone, then stop mirroring and try again.")
+        default: ui("解锁手机并回到桌面，即可在 Mac 上操作手机。", "Unlock your phone and go to the home screen to control it from your Mac.")
         }
     }
 
@@ -540,11 +585,11 @@ struct WorkspaceView: View {
                         .fixedSize(horizontal: false, vertical: true)
                     HStack(spacing: 8) {
                         Button { model.action("start") } label: {
-                            Label(phone.inSession ? "查看投屏" : "开始投屏", systemImage: Page.mirror.symbol)
+                            Label(phone.inSession ? ui("查看投屏", "View mirror") : ui("开始投屏", "Start mirroring"), systemImage: Page.mirror.symbol)
                         }.buttonStyle(WorkspaceAction(primary: true)).disabled(!phone.canProject)
                         if phone.inSession {
                             Button { model.action("stop") } label: {
-                                Label("结束投屏", systemImage: "stop")
+                                Label(ui("结束投屏", "Stop mirroring"), systemImage: "stop")
                             }.buttonStyle(WorkspaceAction())
                         }
                     }.padding(.top, 10)
@@ -556,21 +601,21 @@ struct WorkspaceView: View {
             .padding(26)
             .background(ink.side, in: RoundedRectangle(cornerRadius: 18))
 
-            section("投屏窗口快捷键") {
+            section(ui("投屏窗口快捷键", "Mirror window shortcuts")) {
                 HStack(spacing: 38) {
                     VStack(spacing: 0) {
-                        shortcut("chevron.left", "返回上一页", "⌘⌫")
-                        shortcut("house", "回到桌面", "⇧⌘H")
-                        shortcut("square.on.square", "最近任务", "⇧⌘O")
+                        shortcut("chevron.left", ui("返回上一页", "Go back"), "⌘⌫")
+                        shortcut("house", ui("回到桌面", "Home screen"), "⇧⌘H")
+                        shortcut("square.on.square", ui("最近任务", "Recent apps"), "⇧⌘O")
                     }
                     VStack(spacing: 0) {
-                        shortcut("camera", "截取画面", "⇧⌘S")
-                        shortcut("rotate.right", "旋转画面", "⌘R")
-                        shortcut("pin", "窗口置顶", "⌘T")
+                        shortcut("camera", ui("截取画面", "Screenshot"), "⇧⌘S")
+                        shortcut("rotate.right", ui("旋转画面", "Rotate screen"), "⌘R")
+                        shortcut("pin", ui("窗口置顶", "Keep on top"), "⌘T")
                     }
                 }.padding(.horizontal, 6)
             }
-            Label("投屏时，手机仍按原来的设置自动息屏。", systemImage: "moon")
+            Label(ui("投屏时，手机仍按原来的设置自动息屏。", "Your phone keeps its usual auto-lock settings while mirroring."), systemImage: "moon")
                 .foregroundStyle(ink.muted).padding(.leading, 6)
         }
     }
@@ -607,10 +652,10 @@ struct WorkspaceView: View {
     }
 
     private var connectionHint: String {
-        if phone.multiple { return "请断开其他手机，只保留要使用的这一台。" }
-        if model.failed { return "请检查数据线，然后重新连接。" }
-        if model.detecting { return "解锁手机，允许这台 Mac 进行 USB 调试。" }
-        return "用数据线连接手机，在开发者选项中打开 USB 调试。"
+        if phone.multiple { return ui("请断开其他手机，只保留要使用的这一台。", "Disconnect the other phones and keep the one you want to use connected.") }
+        if model.failed { return ui("请检查数据线，然后重新连接。", "Check the USB cable and reconnect.") }
+        if model.detecting { return ui("解锁手机，允许这台 Mac 进行 USB 调试。", "Unlock your phone and allow USB debugging on this Mac.") }
+        return ui("用数据线连接手机，在开发者选项中打开 USB 调试。", "Connect your phone with a USB cable and enable USB debugging in Developer options.")
     }
 
     private func rowTitle(_ symbol: String, _ name: String) -> some View {

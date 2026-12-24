@@ -34,7 +34,7 @@ private func chosenFolder() -> URL? {
     panel.canChooseFiles = false
     panel.canChooseDirectories = true
     panel.allowsMultipleSelection = false
-    panel.prompt = "选择"
+    panel.prompt = ui("选择", "Select")
     return panel.runModal() == .OK ? panel.url : nil
 }
 
@@ -43,7 +43,7 @@ private func chosenFiles() -> [URL] {
     panel.canChooseFiles = true
     panel.canChooseDirectories = false
     panel.allowsMultipleSelection = true
-    panel.prompt = "发送"
+    panel.prompt = ui("发送", "Send")
     return panel.runModal() == .OK ? panel.urls : []
 }
 
@@ -341,7 +341,7 @@ private struct GalleryTile: View {
         .accessibilityValue(Text(asset.date, style: .date))
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction { click([], 1) }
-        .accessibilityAction(named: "打开") { click([], 2) }
+        .accessibilityAction(named: ui("打开", "Open")) { click([], 2) }
         .task(id: asset.id) {
             guard asset.canPreview, let preview = await model.previews.image(for: asset, edge: PreviewStore.tileEdge),
                   !Task.isCancelled else { return }
@@ -364,7 +364,7 @@ enum GalleryImport {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               CGImageSourceGetCount(source) > 0, let type = CGImageSourceGetType(source),
               let suffix = UTType(type as String)?.preferredFilenameExtension,
-              extensions.contains(suffix) else { throw DesktopError("不支持所选图片格式") }
+              extensions.contains(suffix) else { throw DesktopError(ui("不支持所选图片格式", "Unsupported image format")) }
         let url = directory.appendingPathComponent("IMG_" + UUID().uuidString).appendingPathExtension(suffix)
         try data.write(to: url, options: .withoutOverwriting)
         return url
@@ -402,32 +402,32 @@ struct GalleryPage: View {
 
     private var albumMenu: some View {
         Menu {
-            Picker("相册", selection: $album) {
-                ForEach(albums, id: \.self) { Text($0).tag($0) }
+            Picker(ui("相册", "Album"), selection: $album) {
+                ForEach(albums, id: \.self) { Text(albumTitle($0)).tag($0) }
             }.pickerStyle(.inline).labelsHidden()
         } label: {
             HStack(spacing: 7) {
-                Text(album).font(.system(size: 24, weight: .semibold))
+                Text(albumTitle(album)).font(.system(size: 24, weight: .semibold))
                     .lineLimit(1).truncationMode(.middle).minimumScaleFactor(0.8)
                 Image(systemName: "chevron.down").font(.system(size: 12, weight: .semibold)).foregroundStyle(ink.muted)
             }.frame(height: 34)
         }
         .menuStyle(.button).menuIndicator(.hidden).buttonStyle(HoverRow())
-        .accessibilityLabel("相册").accessibilityValue(album).help(album)
+        .accessibilityLabel(ui("相册", "Album")).accessibilityValue(albumTitle(album)).help(albumTitle(album))
     }
 
     private var zoomControls: some View {
         HStack(spacing: 2) {
             Button { zoom -= 1 } label: {
-                Label("缩小缩略图", systemImage: "minus").frame(width: 24, height: 28)
-            }.disabled(zoom <= -3).help("缩小缩略图")
+                Label(ui("缩小缩略图", "Smaller thumbnails"), systemImage: "minus").frame(width: 24, height: 28)
+            }.disabled(zoom <= -3).help(ui("缩小缩略图", "Smaller thumbnails"))
             if !compact {
-                Slider(value: $zoom, in: -3...2, step: 1) { Text("缩略图大小") }
+                Slider(value: $zoom, in: -3...2, step: 1) { Text(ui("缩略图大小", "Thumbnail size")) }
                     .labelsHidden().controlSize(.small).frame(width: 78)
             }
             Button { zoom += 1 } label: {
-                Label("放大缩略图", systemImage: "plus").frame(width: 24, height: 28)
-            }.disabled(zoom >= 2).help("放大缩略图")
+                Label(ui("放大缩略图", "Larger thumbnails"), systemImage: "plus").frame(width: 24, height: 28)
+            }.disabled(zoom >= 2).help(ui("放大缩略图", "Larger thumbnails"))
         }
         .buttonStyle(HoverRow()).labelStyle(.iconOnly).foregroundStyle(ink.muted).fixedSize()
     }
@@ -438,23 +438,23 @@ struct GalleryPage: View {
             Button {
                 photoTarget = (model.cacheID, target)
                 showingPhotos = true
-            } label: { Label("从照片图库选取…", systemImage: "photo.on.rectangle") }
+            } label: { Label(ui("从照片图库选取…", "Choose from Photos…"), systemImage: "photo.on.rectangle") }
             Button {
                 let session = model.cacheID
                 let panel = NSOpenPanel()
                 panel.allowedContentTypes = GalleryImport.types
                 panel.allowsMultipleSelection = true
-                panel.prompt = "导入"
-                panel.message = "导入到手机相册「\(target)」"
+                panel.prompt = ui("导入", "Import")
+                panel.message = ui("导入到手机相册「\(target)」", "Import to “\(target)” on your phone")
                 guard panel.runModal() == .OK else { return }
                 let urls = panel.urls
                 Task { await importImages(urls, to: target, session: session) }
-            } label: { Label("从 Finder 选取…", systemImage: "folder") }
+            } label: { Label(ui("从 Finder 选取…", "Choose from Finder…"), systemImage: "folder") }
         } label: {
-            Label("导入图片", systemImage: "square.and.arrow.up")
+            Label(ui("导入图片", "Import images"), systemImage: "square.and.arrow.up")
         }
         .menuStyle(.button).buttonStyle(WorkspaceAction())
-        .help("导入到手机相册「\(target)」")
+        .help(ui("导入到手机相册「\(target)」", "Import to “\(target)” on your phone"))
         .disabled(loading || error != nil || model.transferring || preparing)
     }
 
@@ -463,27 +463,27 @@ struct GalleryPage: View {
         return WorkspaceToolbar {
             albumMenu
             if error == nil && (!loading || !assets.isEmpty) {
-                Text(selected.isEmpty ? "\(items.count) 项" : "已选 \(selected.count) 项")
+                Text(selected.isEmpty ? ui("\(items.count) 项", "\(items.count) items") : ui("已选 \(selected.count) 项", "\(selected.count) selected"))
                     .monospacedDigit().foregroundStyle(ink.muted).fixedSize()
             }
             Spacer(minLength: 0)
             zoomControls
             if compact {
-                Picker("类型", selection: $kind) {
-                    Text("全部").tag("全部类型")
-                    Text("照片").tag("照片")
-                    Text("视频").tag("视频")
+                Picker(ui("类型", "Type"), selection: $kind) {
+                    Text(ui("全部", "All")).tag("全部类型")
+                    Text(ui("照片", "Photos")).tag("照片")
+                    Text(ui("视频", "Videos")).tag("视频")
                 }.pickerStyle(.menu).labelsHidden().fixedSize()
             } else {
-                Picker("类型", selection: $kind) {
-                    Text("全部").tag("全部类型")
-                    Text("照片").tag("照片")
-                    Text("视频").tag("视频")
+                Picker(ui("类型", "Type"), selection: $kind) {
+                    Text(ui("全部", "All")).tag("全部类型")
+                    Text(ui("照片", "Photos")).tag("照片")
+                    Text(ui("视频", "Videos")).tag("视频")
                 }.pickerStyle(.segmented).labelsHidden().fixedSize()
             }
             importMenu
             Button { exportItems(selected.compactMap { items.indices.contains($0) ? items[$0] : nil }) } label: {
-                Label("保存原件", systemImage: "square.and.arrow.down")
+                Label(ui("保存原件", "Save originals"), systemImage: "square.and.arrow.down")
             }.buttonStyle(WorkspaceAction(primary: true)).disabled(selected.isEmpty || loading || error != nil)
         }
     }
@@ -491,8 +491,8 @@ struct GalleryPage: View {
     private func previewToolbar(_ asset: MediaAsset, index: Int, count: Int) -> some View {
         WorkspaceToolbar {
             Button { previewing = false } label: {
-                Label("返回图库", systemImage: "chevron.left").labelStyle(.iconOnly).frame(width: 30, height: 30)
-            }.buttonStyle(HoverRow()).help("返回图库")
+                Label(ui("返回图库", "Back to gallery"), systemImage: "chevron.left").labelStyle(.iconOnly).frame(width: 30, height: 30)
+            }.buttonStyle(HoverRow()).help(ui("返回图库", "Back to gallery"))
             VStack(alignment: .leading, spacing: 2) {
                 Text(asset.date, format: .dateTime.year().month().day()).font(.headline)
                 Text("\(asset.album) · \(formattedSize(asset.size))").font(.caption).foregroundStyle(ink.muted)
@@ -501,16 +501,16 @@ struct GalleryPage: View {
             Spacer()
             HStack(spacing: 6) {
                 Button { move(-1, count: count) } label: {
-                    Label("上一项", systemImage: "chevron.left").frame(width: 28, height: 30)
+                    Label(ui("上一项", "Previous"), systemImage: "chevron.left").frame(width: 28, height: 30)
                 }.disabled(index == 0)
                 Text("\(index + 1) / \(count)").monospacedDigit().fixedSize()
                 Button { move(1, count: count) } label: {
-                    Label("下一项", systemImage: "chevron.right").frame(width: 28, height: 30)
+                    Label(ui("下一项", "Next"), systemImage: "chevron.right").frame(width: 28, height: 30)
                 }.disabled(index + 1 == count)
             }.labelStyle(.iconOnly).buttonStyle(HoverRow())
             importMenu
             Button { exportItems([asset]) } label: {
-                Label("保存原件", systemImage: "square.and.arrow.down")
+                Label(ui("保存原件", "Save originals"), systemImage: "square.and.arrow.down")
             }.buttonStyle(WorkspaceAction(primary: true))
         }
     }
@@ -526,11 +526,11 @@ struct GalleryPage: View {
             }
             Group {
                 if loading && assets.isEmpty {
-                    ProgressView("正在读取手机图库")
+                    ProgressView(ui("正在读取手机图库", "Loading phone gallery"))
                 } else if let error {
                     ContentUnavailableView(error, systemImage: "exclamationmark.triangle")
                 } else if items.isEmpty {
-                    ContentUnavailableView("没有可读取的本地媒体", systemImage: "photo.on.rectangle")
+                    ContentUnavailableView(ui("没有可读取的本地媒体", "No local media available"), systemImage: "photo.on.rectangle")
                 } else {
                     GalleryWaterfall(model: model, assets: items, zoom: Int(zoom), selection: selection,
                                      reveal: reveal, click: click, deselect: { selection = GallerySelection() })
@@ -648,10 +648,10 @@ struct GalleryPage: View {
             defer { try? FileManager.default.removeItem(at: directory) }
             var urls: [URL] = []
             for photo in photos {
-                guard session == model.cacheID else { throw DesktopError("手机连接已改变") }
-                model.notice = "正在读取图片 \(urls.count + 1)/\(photos.count)…"
+                guard session == model.cacheID else { throw DesktopError(ui("手机连接已改变", "Phone connection changed")) }
+                model.notice = ui("正在读取图片 \(urls.count + 1)/\(photos.count)…", "Reading image \(urls.count + 1)/\(photos.count)…")
                 guard let data = try await photo.loadTransferable(type: Data.self) else {
-                    throw DesktopError("无法读取所选图片")
+                    throw DesktopError(ui("无法读取所选图片", "Cannot read the selected image"))
                 }
                 let url = try await Task.detached(priority: .userInitiated) {
                     try GalleryImport.stage(data, in: directory)
@@ -665,11 +665,11 @@ struct GalleryPage: View {
     private func importImages(_ urls: [URL], to target: String, session: UUID) async {
         guard !urls.isEmpty else { return }
         guard session == model.cacheID, model.status.online else {
-            model.notice = "手机连接已改变"
+            model.notice = ui("手机连接已改变", "Phone connection changed")
             return
         }
         guard !model.transferring else {
-            model.notice = "请等待当前传输完成后再导入"
+            model.notice = ui("请等待当前传输完成后再导入", "Wait for the current transfer before importing")
             return
         }
         await model.uploadGallery(urls, to: target)
@@ -687,9 +687,9 @@ private struct GalleryPreview: View {
             if let image {
                 Image(nsImage: image).resizable().scaledToFit()
             } else if unavailable || !asset.canPreview {
-                ContentUnavailableView("请保存原件后查看", systemImage: asset.video ? "video" : "photo")
+                ContentUnavailableView(ui("请保存原件后查看", "Save the original to view it"), systemImage: asset.video ? "video" : "photo")
             } else {
-                ProgressView("正在读取预览")
+                ProgressView(ui("正在读取预览", "Loading preview"))
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -770,7 +770,7 @@ final class FilePreview {
 
     init(_ file: PhoneFile) throws {
         guard !file.directory, file.size >= 0, file.size <= 64 * 1024 * 1024 else {
-            throw DesktopError("文件超过 64 MB，请先存到 Mac 再查看")
+            throw DesktopError(ui("文件超过 64 MB，请先存到 Mac 再查看", "Save files larger than 64 MB to your Mac before previewing"))
         }
         directory = FileManager.default.temporaryDirectory.appendingPathComponent("ScreenMoor-" + UUID().uuidString, isDirectory: true)
         url = directory.appendingPathComponent(file.name, isDirectory: false)
@@ -801,7 +801,7 @@ struct FilesPage: View {
 
     private var ink: Ink { Ink(dark: scheme == .dark) }
     private var folder: String { history.current.folder }
-    private var location: [String] { ["公共文件"] + history.current.parts }
+    private var location: [String] { [ui("公共文件", "Shared files")] + history.current.parts }
     private var selected: Set<String> { history.current.selection }
     private var query: String { history.current.query }
 
@@ -846,14 +846,14 @@ struct FilesPage: View {
 
     @ViewBuilder private func placeholder(_ listing: FileListing) -> some View {
         if loading && entries.isEmpty {
-            ProgressView("正在读取公共文件")
+            ProgressView(ui("正在读取公共文件", "Loading shared files"))
         } else if let error {
             ContentUnavailableView(error, systemImage: "exclamationmark.triangle")
         } else if entries.isEmpty {
-            ContentUnavailableView("这个文件夹是空的", systemImage: "folder",
-                                   description: Text("将 Mac 上的文件拖到这里。"))
+            ContentUnavailableView(ui("这个文件夹是空的", "This folder is empty"), systemImage: "folder",
+                                   description: Text(ui("将 Mac 上的文件拖到这里。", "Drag files here from your Mac.")))
         } else if listing.count == 0 {
-            ContentUnavailableView("没有匹配的项目", systemImage: "magnifyingglass")
+            ContentUnavailableView(ui("没有匹配的项目", "No matching items"), systemImage: "magnifyingglass")
         }
     }
 
@@ -862,13 +862,13 @@ struct FilesPage: View {
         return WorkspaceToolbar {
             HStack(spacing: 0) {
                 Button { navigate { $0.back() } } label: {
-                    Label("后退", systemImage: "chevron.left").frame(width: 30, height: 32)
+                    Label(ui("后退", "Back"), systemImage: "chevron.left").frame(width: 30, height: 32)
                 }.disabled(history.previous.isEmpty).opacity(history.previous.isEmpty ? 0.3 : 1)
-                    .keyboardShortcut("[").help("后退  ⌘[")
+                    .keyboardShortcut("[").help(ui("后退  ⌘[", "Back  ⌘["))
                 Button { navigate { $0.forward() } } label: {
-                    Label("前进", systemImage: "chevron.right").frame(width: 30, height: 32)
+                    Label(ui("前进", "Forward"), systemImage: "chevron.right").frame(width: 30, height: 32)
                 }.disabled(history.next.isEmpty).opacity(history.next.isEmpty ? 0.3 : 1)
-                    .keyboardShortcut("]").help("前进  ⌘]")
+                    .keyboardShortcut("]").help(ui("前进  ⌘]", "Forward  ⌘]"))
             }
             .labelStyle(.iconOnly).font(.system(size: 15, weight: .medium)).buttonStyle(HoverRow())
             Text(location.last ?? "")
@@ -886,11 +886,11 @@ struct FilesPage: View {
     private func actions(_ downloads: [PhoneFile]) -> some View {
         HStack(spacing: 10) {
             Button { save(downloads) } label: {
-                Label("存到 Mac", systemImage: "square.and.arrow.down")
-            }.buttonStyle(WorkspaceAction(primary: !downloads.isEmpty)).disabled(downloads.isEmpty).help("存到 Mac")
+                Label(ui("存到 Mac", "Save to Mac"), systemImage: "square.and.arrow.down")
+            }.buttonStyle(WorkspaceAction(primary: !downloads.isEmpty)).disabled(downloads.isEmpty).help(ui("存到 Mac", "Save to Mac"))
             Button { receive(chosenFiles(), nil) } label: {
-                Label("发到手机", systemImage: "square.and.arrow.up")
-            }.buttonStyle(WorkspaceAction(primary: downloads.isEmpty)).disabled(loading || error != nil).help("发到手机")
+                Label(ui("发到手机", "Send to phone"), systemImage: "square.and.arrow.up")
+            }.buttonStyle(WorkspaceAction(primary: downloads.isEmpty)).disabled(loading || error != nil).help(ui("发到手机", "Send to phone"))
         }
     }
 
@@ -902,15 +902,15 @@ struct FilesPage: View {
     private var searchField: some View {
         HStack(spacing: 7) {
             Button { searching = true } label: {
-                Label("搜索此文件夹", systemImage: "magnifyingglass").labelStyle(.iconOnly)
+                Label(ui("搜索此文件夹", "Search this folder"), systemImage: "magnifyingglass").labelStyle(.iconOnly)
             }.buttonStyle(.plain).foregroundStyle(ink.muted).keyboardShortcut("f")
-            TextField("搜索此文件夹", text: Binding(get: { query }, set: search))
+            TextField(ui("搜索此文件夹", "Search this folder"), text: Binding(get: { query }, set: search))
                 .textFieldStyle(.plain).focused($searching)
                 .foregroundStyle(query.isEmpty ? ink.muted : ink.text)
                 .onExitCommand { search(""); searching = false }
             if !query.isEmpty {
                 Button { search("") } label: {
-                    Label("清除搜索", systemImage: "xmark.circle.fill").labelStyle(.iconOnly)
+                    Label(ui("清除搜索", "Clear search"), systemImage: "xmark.circle.fill").labelStyle(.iconOnly)
                 }.buttonStyle(.plain).foregroundStyle(ink.muted)
             }
         }
@@ -943,7 +943,7 @@ struct FilesPage: View {
                             Button(location[index]) { go(to: location.dropFirst().prefix(index).joined(separator: "/")) }
                         }
                     } label: { Image(systemName: "ellipsis.circle") }
-                        .menuStyle(.borderlessButton).fixedSize().help("上级文件夹")
+                        .menuStyle(.borderlessButton).fixedSize().help(ui("上级文件夹", "Parent folders"))
                 }
                 crumb(location.count - 1)
             }
@@ -959,15 +959,15 @@ struct FilesPage: View {
                 Spacer(minLength: 12)
                 if previewItem != nil && preview == nil {
                     ProgressView().controlSize(.small)
-                    Button("取消预览", action: cancelPreview).buttonStyle(.plain)
+                    Button(ui("取消预览", "Cancel preview"), action: cancelPreview).buttonStyle(.plain)
                 } else if files.count == 1, let file = files.first {
                     Button { activate(file) } label: {
-                        Label("快速查看", systemImage: "eye")
+                        Label(ui("快速查看", "Quick Look"), systemImage: "eye")
                             .padding(.horizontal, 7).frame(height: 25)
-                    }.buttonStyle(HoverRow()).fixedSize().help("快速查看  空格")
+                    }.buttonStyle(HoverRow()).fixedSize().help(ui("快速查看  空格", "Quick Look  Space"))
                 }
                 if !loading && error == nil {
-                    Text(selected.isEmpty ? "\(listing.count) 项" : "已选 \(selected.count) 项")
+                    Text(selected.isEmpty ? ui("\(listing.count) 项", "\(listing.count) items") : ui("已选 \(selected.count) 项", "\(selected.count) selected"))
                         .monospacedDigit().fixedSize()
                 }
             }.font(.system(size: 12)).foregroundStyle(ink.muted).frame(height: 40)
@@ -1043,4 +1043,8 @@ struct FilesPage: View {
             if session == model.cacheID && to == folder { await refresh() }
         }
     }
+}
+
+private func albumTitle(_ name: String) -> String {
+    name == "全部相册" ? ui(name, "All albums") : name
 }

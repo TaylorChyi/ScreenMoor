@@ -29,6 +29,16 @@ enum DesktopTest {
         let suite = "ScreenMoor.Tests.\(UUID().uuidString)"
         let preferences = UserDefaults(suiteName: suite)!
         defer { preferences.removePersistentDomain(forName: suite) }
+        let settings = InterfaceSettings(defaults: preferences)
+        precondition(settings.language == .zh && settings.theme == .system && settings.theme.appearance == nil)
+        var applied = false
+        settings.onTheme = { applied = $0 == .dark }
+        settings.theme = .dark
+        settings.language = .en
+        let restored = InterfaceSettings(defaults: preferences)
+        precondition(applied && restored.theme == .dark && restored.language == .en)
+        restored.theme = .light
+        precondition(InterfaceSettings(defaults: preferences).theme == .light)
         let model = DesktopModel(preferences: preferences)
         model.tapSystemVersion(at: 0)
         precondition(!model.developerMode && model.versionTaps == 0)

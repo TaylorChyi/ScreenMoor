@@ -1,6 +1,66 @@
 import AppKit
 import Combine
 import ImageIO
+import Observation
+
+enum InterfaceLanguage: String, CaseIterable {
+    case zh, en
+    var title: String { self == .zh ? "简体中文" : "English" }
+}
+
+enum InterfaceTheme: String, CaseIterable {
+    case system, light, dark
+    var appearance: NSAppearance? {
+        switch self {
+        case .system: nil
+        case .light: NSAppearance(named: .aqua)
+        case .dark: NSAppearance(named: .darkAqua)
+        }
+    }
+    var title: String {
+        switch self {
+        case .system: ui("跟随系统", "System")
+        case .light: ui("浅色", "Light")
+        case .dark: ui("深色", "Dark")
+        }
+    }
+    var icon: String {
+        switch self {
+        case .system: "circle.lefthalf.filled"
+        case .light: "sun.max"
+        case .dark: "moon"
+        }
+    }
+}
+
+@Observable final class InterfaceSettings {
+    static let shared = InterfaceSettings()
+    private let defaults: UserDefaults
+    var onLanguage: (() -> Void)?
+    var onTheme: ((InterfaceTheme) -> Void)?
+    var language: InterfaceLanguage {
+        didSet {
+            defaults.set(language.rawValue, forKey: "interfaceLanguage")
+            onLanguage?()
+        }
+    }
+    var theme: InterfaceTheme {
+        didSet {
+            defaults.set(theme.rawValue, forKey: "interfaceTheme")
+            onTheme?(theme)
+        }
+    }
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        language = InterfaceLanguage(rawValue: defaults.string(forKey: "interfaceLanguage") ?? "") ?? .zh
+        theme = InterfaceTheme(rawValue: defaults.string(forKey: "interfaceTheme") ?? "") ?? .system
+    }
+}
+
+func ui(_ chinese: @autoclosure () -> String, _ english: @autoclosure () -> String) -> String {
+    InterfaceSettings.shared.language == .en ? english() : chinese()
+}
+
 
 struct DeviceMetrics: Decodable, Equatable {
     struct Hardware: Decodable, Equatable {
@@ -54,11 +114,11 @@ struct DeviceMetrics: Decodable, Equatable {
 
         var batteryHealth: String? {
             switch health {
-            case 1: "正常"
-            case 2: "过热"
-            case 3: "电压过高"
-            case 4: "温度过低"
-            case 5: "失效"
+            case 1: ui("正常", "Normal")
+            case 2: ui("过热", "Overheating")
+            case 3: ui("电压过高", "Overvoltage")
+            case 4: ui("温度过低", "Too cold")
+            case 5: ui("失效", "Failed")
             default: nil
             }
         }
@@ -77,14 +137,14 @@ struct DeviceMetrics: Decodable, Equatable {
         guard let minutes = uptimeMinutes else { return nil }
         let days = minutes / 1440
         let hours = (minutes / 60) % 24
-        return (days > 0 ? "\(days) 天 " : "") + (hours > 0 ? "\(hours) 小时 " : "") + "\(minutes % 60) 分钟"
+        return (days > 0 ? ui("\(days) 天 ", "\(days) d ") : "") + (hours > 0 ? ui("\(hours) 小时 ", "\(hours) h ") : "") + ui("\(minutes % 60) 分钟", "\(minutes % 60) min")
     }
 
     var batteryDetail: String {
         let state: String? = switch chargingStatus {
-        case 0, 2: "未充电"
-        case 1: "充电中"
-        case 3: "已充满"
+        case 0, 2: ui("未充电", "Not charging")
+        case 1: ui("充电中", "Charging")
+        case 3: ui("已充满", "Fully charged")
         default: nil
         }
         let temperature = temperatureTenths.map { String(format: "%.1f °C", Double($0) / 10) }
@@ -93,9 +153,9 @@ struct DeviceMetrics: Decodable, Equatable {
 
     var foldDescription: String? {
         switch foldStatus {
-        case "EXPAND": "已展开"
-        case "FOLD": "已折叠"
-        case "HALF_FOLD": "半折叠"
+        case "EXPAND": ui("已展开", "Unfolded")
+        case "FOLD": ui("已折叠", "Folded")
+        case "HALF_FOLD": ui("半折叠", "Half-folded")
         default: nil
         }
     }
@@ -127,23 +187,23 @@ struct PhoneStatus: Codable, Equatable {
     var checked = ""
     var details: Details?
 
-    var name: String { online ? (model.isEmpty ? "HarmonyOS" : model) : "连接华为手机" }
+    var name: String { online ? (model.isEmpty ? "HarmonyOS" : model) : ui("连接华为手机", "Connect a Huawei phone") }
     var inSession: Bool { mirror != "idle" && mirror != "stopping" }
     var canProject: Bool { online && mirror != "stopping" }
     var galleryRefreshHint: String {
-        guard supported else { return "刷新" }
-        let title = syncing ? "刷新手机图库" : "刷新图库并同步到 Apple 照片"
-        return [title, photos, checked.isEmpty ? "" : "上次检查  \(checked)"]
+        guard supported else { return ui("刷新", "Refresh") }
+        let title = syncing ? ui("刷新手机图库", "Refresh phone gallery") : ui("刷新图库并同步到 Apple 照片", "Refresh the gallery and sync with Apple Photos")
+        return [title, photos, checked.isEmpty ? "" : ui("上次检查  \(checked)", "Last checked  \(checked)")]
             .filter { !$0.isEmpty }.joined(separator: "\n")
     }
     var projection: String {
         switch mirror {
-        case "streaming": "投屏中"
-        case "failed": "连接失败"
-        case "no_video": "暂未收到画面"
-        case "connecting": "正在连接…"
-        case "stopping": "正在断开…"
-        default: waiting ? "等待解锁或切换应用" : "未投屏"
+        case "streaming": ui("投屏中", "Mirroring")
+        case "failed": ui("连接失败", "Connection failed")
+        case "no_video": ui("暂未收到画面", "No video yet")
+        case "connecting": ui("正在连接…", "Connecting…")
+        case "stopping": ui("正在断开…", "Disconnecting…")
+        default: waiting ? ui("等待解锁或切换应用", "Unlock the phone or switch apps") : ui("未投屏", "Not mirroring")
         }
     }
 }
@@ -151,6 +211,14 @@ struct PhoneStatus: Codable, Equatable {
 enum Page: String, CaseIterable {
     case overview = "设备概览", gallery = "手机图库", files = "手机文件"
     case mirror = "手机投屏"
+    var title: String {
+        switch self {
+        case .overview: ui(rawValue, "Overview")
+        case .gallery: ui(rawValue, "Phone gallery")
+        case .files: ui(rawValue, "Phone files")
+        case .mirror: ui(rawValue, "Screen mirror")
+        }
+    }
     var symbol: String {
         switch self {
         case .overview: "house"
@@ -349,7 +417,7 @@ final class DesktopModel: ObservableObject {
     private func reset() {
         let old = requests
         requests.removeAll()
-        for call in old.values { call.resume(throwing: DesktopError("手机连接已改变")) }
+        for call in old.values { call.resume(throwing: DesktopError(ui("手机连接已改变", "Phone connection changed"))) }
         cacheID = UUID()
         folderIndex.clear()
         galleryIndex.clear()
@@ -369,7 +437,7 @@ final class DesktopModel: ObservableObject {
         detecting = true
         let task = Process(), stdin = Pipe(), stdout = Pipe()
         task.environment = ProcessInfo.processInfo.environment.merging(
-            ["SCREENMOOR_THEME": Self.theme]) { _, current in current }
+            ["SCREENMOOR_THEME": Self.theme, "SCREENMOOR_LANGUAGE": InterfaceSettings.shared.language.rawValue]) { _, current in current }
         task.executableURL = Self.core
         task.arguments = [nativeUSB ? "--desktop" : "--desktop-fallback"]
         task.standardInput = stdin
@@ -382,7 +450,7 @@ final class DesktopModel: ObservableObject {
         catch {
             detecting = false
             failed = true
-            notice = "未能启动手机连接服务"
+            notice = ui("未能启动手机连接服务", "Could not start the connection service")
             return
         }
         process = task
@@ -417,6 +485,12 @@ final class DesktopModel: ObservableObject {
 
     private static var theme: String {
         NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? "dark" : "light"
+    }
+
+    func languageChanged() {
+        guard let pipe = input else { return }
+        let data = Data("{\"op\":\"language-\(InterfaceSettings.shared.language.rawValue)\"}\n".utf8)
+        writes.async { try? pipe.write(contentsOf: data) }
     }
 
     func appearanceChanged() {
@@ -461,7 +535,7 @@ final class DesktopModel: ObservableObject {
             reset()
             detecting = false
             failed = true
-            notice = "连接服务已退出，可重新连接"
+            notice = ui("连接服务已退出，可重新连接", "Connection service stopped. Reconnect to retry.")
         } else if requested { launch() }
     }
 
@@ -480,7 +554,7 @@ final class DesktopModel: ObservableObject {
     }
 
     private func send(_ command: Request) throws {
-        guard let pipe = input, status.online else { throw DesktopError("请先连接手机") }
+        guard let pipe = input, status.online else { throw DesktopError(ui("请先连接手机", "Connect a phone first")) }
         var request = command
         request.session = status.session
         var packet = try JSONEncoder().encode(request)
@@ -549,7 +623,7 @@ final class DesktopModel: ObservableObject {
         ]
         guard let data = source,
               let image = CGImageSourceCreateThumbnailAtIndex(data, 0, options as CFDictionary)
-        else { throw DesktopError("此格式暂时无法预览，请保存原件") }
+        else { throw DesktopError(ui("此格式暂时无法预览，请保存原件", "Preview unavailable. Save the original.")) }
         return image
     }
 
@@ -601,7 +675,7 @@ final class DesktopModel: ObservableObject {
             batchTransferActive = false
             transferring = activeFileCopies > 0
         }
-        notice = "正在传输 \(req.items?.count ?? req.paths?.count ?? 0) 项…"
+        notice = ui("正在传输 \(req.items?.count ?? req.paths?.count ?? 0) 项…", "Transferring \(req.items?.count ?? req.paths?.count ?? 0) items…")
         do { notice = try await query(req) }
         catch { notice = error.localizedDescription }
     }
@@ -614,13 +688,13 @@ final class DesktopModel: ObservableObject {
 
     private func copyFileRequest(_ file: PhoneFile, from folder: String, to url: URL,
                                  session: UUID, privatePreview: Bool) async throws {
-        guard session == cacheID, status.online else { throw DesktopError("手机连接已改变") }
+        guard session == cacheID, status.online else { throw DesktopError(ui("手机连接已改变", "Phone connection changed")) }
         guard !file.directory, Self.validFileComponent(file.name),
               folder.isEmpty || folder.split(separator: "/", omittingEmptySubsequences: false)
                 .allSatisfy({ Self.validFileComponent(String($0)) })
-        else { throw DesktopError("文件或文件夹名称无效") }
+        else { throw DesktopError(ui("文件或文件夹名称无效", "Invalid file or folder name")) }
         guard url.isFileURL, url.path.hasPrefix("/"), !url.hasDirectoryPath,
-              !url.lastPathComponent.isEmpty else { throw DesktopError("目标文件路径无效") }
+              !url.lastPathComponent.isEmpty else { throw DesktopError(ui("目标文件路径无效", "Invalid destination path")) }
         if privatePreview {
             let parent = url.deletingLastPathComponent().standardizedFileURL
             let temporary = FileManager.default.temporaryDirectory.standardizedFileURL
@@ -630,10 +704,10 @@ final class DesktopModel: ObservableObject {
                   attributes[.type] as? FileAttributeType == .typeDirectory,
                   let permissions = attributes[.posixPermissions] as? NSNumber,
                   permissions.intValue & 0o077 == 0
-            else { throw DesktopError("预览目录必须是私有临时文件夹") }
+            else { throw DesktopError(ui("预览目录必须是私有临时文件夹", "Previews require a private temporary folder")) }
         }
-        guard !batchTransferActive else { throw DesktopError("请等待传输完成") }
-        let progress = "正在存到 Mac…"
+        guard !batchTransferActive else { throw DesktopError(ui("请等待传输完成", "Wait for the transfer to finish")) }
+        let progress = ui("正在存到 Mac…", "Saving to Mac…")
         if !privatePreview {
             activeFileCopies += 1
             transferring = true
@@ -648,7 +722,7 @@ final class DesktopModel: ObservableObject {
         }
         let _: Bool = try await query(Request(op: "download-one", folder: folder,
                                               paths: [file.name], destination: url.path))
-        guard session == cacheID else { throw DesktopError("手机连接已改变") }
+        guard session == cacheID else { throw DesktopError(ui("手机连接已改变", "Phone connection changed")) }
     }
 
     func copyFile(_ file: PhoneFile, from folder: String, to url: URL, session: UUID) async throws {

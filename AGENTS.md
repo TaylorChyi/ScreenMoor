@@ -154,9 +154,9 @@ Use a folder relative to the phone’s public `Docs` directory, or an empty stri
 
 ## 6　复现演示 / Reproduce the demo
 
-准备好前文的构建环境和支持 libx264、prores_ks 的 FFmpeg，运行 `scripts/render-media.sh`。脚本离屏渲染 SwiftUI 工作台和 JavaFX 投屏控件，使用示例手机画面和数据。英文界面只用于演示。脚本不读取用户桌面、手机或照片图库。
+准备好前文的构建环境和支持 libx264、prores_ks 的 FFmpeg，运行 `scripts/render-media.sh`。脚本离屏渲染 SwiftUI 工作台和 JavaFX 投屏控件，使用示例手机画面和数据。工作台侧栏左下角可切换中英文和主题。脚本不读取用户桌面、手机或照片图库。
 
-With the build tools above and FFmpeg including libx264 and prores_ks, run `scripts/render-media.sh`. It renders the SwiftUI workspace and JavaFX mirror offscreen with sample data. English labels are confined to the demo. The script does not capture your desktop, phone or photo library.
+With the build tools above and FFmpeg including libx264 and prores_ks, run `scripts/render-media.sh`. It renders the SwiftUI workspace and JavaFX mirror offscreen with sample data. Use the lower-left sidebar controls to change the language and theme. The script does not capture your desktop, phone or photo library.
 
 - **中英文演示 / Chinese and English demos**　`docs/media/` 包含截图、12 秒概览和每种语言各六段分章 GIF。两版无声视频分别为 `marketing/ScreenMoor-X.mp4` 和 `marketing/ScreenMoor-X-en.mp4`。只修改合成时可加 `--compose-only` 复用上次的离屏画面。
   Stills, overview GIFs and six chapter GIFs per language go to `docs/media/`. The 12-second silent videos go to `marketing/`. Use `--compose-only` to reuse the last captures after changing the composition.

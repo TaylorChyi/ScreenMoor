@@ -9,16 +9,16 @@ extension PhoneFile {
     }
 
     var kind: String {
-        if directory { return "文件夹" }
+        if directory { return ui("文件夹", "Folder") }
         let ext = (name as NSString).pathExtension.uppercased()
-        if ext.isEmpty { return "文件" }
+        if ext.isEmpty { return ui("文件", "File") }
         let type = contentType
-        if type.conforms(to: .image) { return "\(ext) 图像" }
-        if type.conforms(to: .movie) { return "\(ext) 视频" }
-        if type.conforms(to: .audio) { return "\(ext) 音频" }
-        if type.conforms(to: .archive) { return "\(ext) 压缩包" }
-        if type.conforms(to: .text) || type.conforms(to: .pdf) { return "\(ext) 文稿" }
-        return "\(ext) 文件"
+        if type.conforms(to: .image) { return ui("\(ext) 图像", "\(ext) image") }
+        if type.conforms(to: .movie) { return ui("\(ext) 视频", "\(ext) video") }
+        if type.conforms(to: .audio) { return ui("\(ext) 音频", "\(ext) audio") }
+        if type.conforms(to: .archive) { return ui("\(ext) 压缩包", "\(ext) archive") }
+        if type.conforms(to: .text) || type.conforms(to: .pdf) { return ui("\(ext) 文稿", "\(ext) document") }
+        return ui("\(ext) 文件", "\(ext) file")
     }
 }
 
@@ -124,6 +124,12 @@ struct FileTable: NSViewRepresentable {
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         guard let table = scroll.documentView as? BrowserTable else { return }
         table.isEnabled = enabled
+        if let first = table.tableColumns.first, first.title != ui("名称", "Name") {
+            for (column, title) in zip(table.tableColumns, [ui("名称", "Name"), ui("大小", "Size"), ui("种类", "Kind")]) {
+                column.title = title
+            }
+            table.reloadData()
+        }
         table.update(self)
     }
 }
@@ -257,11 +263,11 @@ final class BrowserTable: NSTableView, NSTableViewDataSource, NSTableViewDelegat
         if !isRowSelected(index) { selectRowIndexes([index], byExtendingSelection: false) }
         let menu = NSMenu()
         if chosen.count == 1 {
-            menu.addItem(withTitle: rows[index].directory ? "打开" : "快速查看",
+            menu.addItem(withTitle: rows[index].directory ? ui("打开", "Open") : ui("快速查看", "Quick Look"),
                          action: #selector(openSelected), keyEquivalent: "").target = self
         }
         if !chosen.contains(where: \.directory) {
-            menu.addItem(withTitle: "存到 Mac…", action: #selector(saveSelected), keyEquivalent: "").target = self
+            menu.addItem(withTitle: ui("存到 Mac…", "Save to Mac…"), action: #selector(saveSelected), keyEquivalent: "").target = self
         }
         return menu.items.isEmpty ? nil : menu
     }

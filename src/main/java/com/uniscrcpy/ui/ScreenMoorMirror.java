@@ -39,10 +39,11 @@ final class ScreenMoorMirror extends VBox {
     private final Label toast = new Label();
     private final PauseTransition timeout = new PauseTransition(Duration.seconds(3));
     private final ContextMenu menu = new ContextMenu();
-    private final Label statistics = new Label("等待画面");
+    private final Label statistics = new Label(t("mirror.waiting"));
     private final Tooltip stateTip = new Tooltip();
     private final HBox controls = new HBox(4);
     private final Button more;
+    private final List<Runnable> toolLabels = new java.util.ArrayList<>();
     private final SideToolbar.Actions actions;
     private final List<SideToolbar.MenuEntry> entries;
 
@@ -88,13 +89,13 @@ final class ScreenMoorMirror extends VBox {
         var right = new Region();
         HBox.setHgrow(left, Priority.ALWAYS);
         HBox.setHgrow(right, Priority.ALWAYS);
-        more = tool("更多", MORE, this::toggleMenu);
+        more = tool("mirror.more", MORE, this::toggleMenu);
         more.setId("more");
         controls.setAlignment(Pos.CENTER);
-        controls.getChildren().addAll(tool(t("st.back"), BACK, actions.onBack()),
-                tool(t("st.home"), HOME, actions.onHome()), tool(t("st.recent"), RECENT, actions.onRecent()));
-        var camera = tool(t("st.shot"), CAMERA, actions.onScreenshot());
-        var rotate = tool(t("st.rotate"), ROTATE, actions.onRotate());
+        controls.getChildren().addAll(tool("st.back", BACK, actions.onBack()),
+                tool("st.home", HOME, actions.onHome()), tool("st.recent", RECENT, actions.onRecent()));
+        var camera = tool("st.shot", CAMERA, actions.onScreenshot());
+        var rotate = tool("st.rotate", ROTATE, actions.onRotate());
         camera.disableProperty().bind(controls.disableProperty());
         rotate.disableProperty().bind(controls.disableProperty());
         var bar = new HBox(4, connection, left, controls, right, camera, rotate, more);
@@ -108,7 +109,7 @@ final class ScreenMoorMirror extends VBox {
         menu.getScene().getStylesheets().add(STYLE);
         statistics.getStyleClass().add("readout");
         setDark(dark);
-        waiting("连接中", "正在连接手机", "请保持手机解锁");
+        waiting("mirror.connecting");
     }
 
     void setDark(boolean dark) {
@@ -119,17 +120,23 @@ final class ScreenMoorMirror extends VBox {
         if (asset != null) mark.setImage(new Image(asset.toExternalForm()));
     }
 
-    private Button tool(String name, String path, Runnable action) {
+    private Button tool(String key, String path, Runnable action) {
         var glyph = new SVGPath();
         glyph.setContent(path);
         glyph.getStyleClass().add("glyph");
         var button = new Button("", glyph);
         button.getStyleClass().add("mirror-tool");
-        button.setAccessibleText(name);
         button.setFocusTraversable(false);
         String shortcut = entries.stream().filter(e -> e.action() == action && e.shortcutText() != null)
                 .map(e -> "   " + e.shortcutText()).findFirst().orElse("");
-        button.setTooltip(new Tooltip(name + shortcut));
+        var tip = new Tooltip();
+        button.setTooltip(tip);
+        Runnable refresh = () -> {
+            button.setAccessibleText(t(key));
+            tip.setText(t(key) + shortcut);
+        };
+        refresh.run();
+        toolLabels.add(refresh);
         button.setOnAction(e -> action.run());
         return button;
     }
@@ -137,16 +144,16 @@ final class ScreenMoorMirror extends VBox {
     private void toggleMenu() {
         if (menu.isShowing()) { menu.hide(); return; }
         menu.getItems().clear();
-        item(actions.onToggleTop(), actions.topState().getAsBoolean() ? "取消置顶" : "窗口置顶");
-        item(actions.onPaste(), "粘贴到手机");
-        item(actions.onTextInput(), "输入文字…");
+        item(actions.onToggleTop(), actions.topState().getAsBoolean() ? t("mirror.unpin") : t("mirror.pin"));
+        item(actions.onPaste(), t("mirror.paste"));
+        item(actions.onTextInput(), t("mirror.type"));
         menu.getItems().add(new SeparatorMenuItem());
-        item(actions.onVolumeUp(), "调高音量");
-        item(actions.onVolumeDown(), "调低音量");
-        item(actions.onPower(), "电源键");
+        item(actions.onVolumeUp(), t("mirror.volumeUp"));
+        item(actions.onVolumeDown(), t("mirror.volumeDown"));
+        item(actions.onPower(), t("mirror.power"));
         menu.getItems().add(new SeparatorMenuItem());
-        item(actions.onAbout(), "关于 ScreenMoor");
-        item(actions.onClose(), "结束投屏");
+        item(actions.onAbout(), t("mirror.about"));
+        item(actions.onClose(), t("mirror.stop"));
         var footer = new CustomMenuItem(statistics, false);
         footer.setDisable(true);
         menu.getItems().addAll(new SeparatorMenuItem(), footer);
@@ -169,8 +176,29 @@ final class ScreenMoorMirror extends VBox {
         stateTip.setText(text);
     }
 
-    private void waiting(String state, String heading, String explanation) {
-        state(state);
+    private String waitingKey;
+    private String latestStats;
+
+    void refreshLanguage() {
+        menu.hide();
+        toolLabels.forEach(Runnable::run);
+        if (placeholder.isVisible()) waiting(waitingKey);
+        else {
+            state(t("mirror.live"));
+            statistics.setText(latestStats == null ? t("mirror.measuring") : formatStats(latestStats));
+        }
+    }
+
+    private static String formatStats(String text) {
+        return text.replace(" | ", "   ·   ").replace("解码", t("mirror.decoded")).replace("丢帧", t("mirror.dropped"));
+    }
+
+    private void waiting(String key) {
+        waitingKey = key;
+        latestStats = null;
+        String heading = t(key + ".title");
+        String explanation = t(key + ".hint");
+        state(t(key));
         controls.setDisable(true);
         title.setText(heading);
         hint.setText(explanation);
@@ -180,8 +208,8 @@ final class ScreenMoorMirror extends VBox {
     }
 
     void videoReady() {
-        state("投屏中");
-        if (placeholder.isVisible()) statistics.setText("正在统计…");
+        state(t("mirror.live"));
+        if (placeholder.isVisible()) statistics.setText(t("mirror.measuring"));
         controls.setDisable(false);
         placeholder.setVisible(false);
         connection.pseudoClassStateChanged(PseudoClass.getPseudoClass("live"), true);
@@ -189,20 +217,23 @@ final class ScreenMoorMirror extends VBox {
 
     void sessionMessage(String text) {
         if (text.startsWith("FPS ")) {
-            if (!placeholder.isVisible()) statistics.setText(text.replace(" | ", "   ·   "));
+            if (!placeholder.isVisible()) {
+                latestStats = text;
+                statistics.setText(formatStats(text));
+            }
         } else if (text.startsWith("连接中断")) {
-            waiting("重连中", "连接已中断", "正在重新连接手机…");
+            waiting("mirror.retry");
         } else if (text.contains("设备侧无画面输出")) {
-            waiting("等待中", "暂未收到画面", "请解锁手机，或切换到其他应用");
+            waiting("mirror.pending");
         } else if (text.startsWith("连接失败") || text.equals("已断开")) {
-            waiting("已断开", "无法连接手机", "请检查 USB 连接后重新投屏");
+            waiting("mirror.failed");
         }
     }
 
     void feedback(String key, String message) {
         switch (key) {
             case "mw.init" -> { }
-            case "mw.startFail" -> waiting("已断开", "无法开始投屏", "请检查手机授权后重新投屏");
+            case "mw.startFail" -> waiting("mirror.start");
             default -> {
                 toast.setText(message);
                 toast.setVisible(true);
@@ -211,7 +242,7 @@ final class ScreenMoorMirror extends VBox {
         }
     }
 
-    void about() { feedback("about", "ScreenMoor  ·  基于 uniscrcpy 开发"); }
+    void about() { feedback("about", t("mirror.credit")); }
 
     // Conserve the video long edge across rotations. Window decoration and footer are never swapped.
     static double[] videoSize(double ratio, double longEdge, double maxWidth, double maxHeight) {

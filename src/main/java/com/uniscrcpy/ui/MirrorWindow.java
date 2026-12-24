@@ -133,6 +133,10 @@ public final class MirrorWindow {
         stage.setOnHidden(e -> closeSession());
         // 语言跟随控制中心：只刷状态栏/工具条文字层，不触碰视频管线（零花屏风险）
         langListener = lang -> {
+            if (mirror != null && !windowClosed) {
+                mirror.refreshLanguage();
+                return;
+            }
             if (lastStatusKey != null && !windowClosed) {
                 statusBar.setText(t(lastStatusKey, lastStatusArgs));
             }
