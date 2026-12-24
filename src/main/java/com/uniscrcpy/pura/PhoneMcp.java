@@ -15,7 +15,7 @@ import java.util.*;
 import java.util.concurrent.CountDownLatch;
 
 
-/** Local Codex tools. No shell passthrough, app-private paths, UI dumps, screen capture or delete tool. */
+/** Local Codex tools. No shell passthrough, app-private paths, UI dumps or screen capture. */
 public final class PhoneMcp {
     private static final JacksonMcpJsonMapper JSON = new JacksonMcpJsonMapper(JsonMapper.builder().build());
     private static final Path EXCHANGE = Path.of(System.getProperty("user.home"), "Downloads", "PuraLink");
@@ -43,7 +43,7 @@ public final class PhoneMcp {
             }
         };
         var transport = new StdioServerTransportProvider(JSON, input, System.out);
-        var server = McpServer.sync(transport).serverInfo("screenmoor", "1.3.3")
+        var server = McpServer.sync(transport).serverInfo("screenmoor", "1.3.4")
                 .capabilities(ServerCapabilities.builder().tools(false).build())
                 .requestTimeout(Duration.ofMinutes(12))
                 .tools(
@@ -57,6 +57,13 @@ public final class PhoneMcp {
                     tool("pura_receive", "按用户要求，从手机公共文件夹下载一个文件到 Mac 下载/PuraLink，不覆盖。", false,
                             Map.of("folder",FOLDER,"name",NAME),"folder","name"),
                     tool("pura_send", "按用户要求，把 Mac 下载/PuraLink 中指定文件发送到手机公共文件夹，拒绝同名。", false,
+                            Map.of("folder",FOLDER,"name",NAME),"folder","name"),
+                    tool("pura_create_folder", "在手机公共文件夹中创建一个空文件夹。", false,
+                            Map.of("folder",FOLDER,"name",NAME),"folder","name"),
+                    tool("pura_move", "在手机公共文件目录中移动一个文件或文件夹，拒绝覆盖同名目标。", false,
+                            Map.of("sourceFolder",FOLDER,"sourceName",NAME,"destinationFolder",FOLDER,"destinationName",NAME),
+                            "sourceFolder","sourceName","destinationFolder","destinationName"),
+                    tool("pura_delete", "永久删除手机公共文件目录中的一个普通文件；不允许删除文件夹或批量文件。", false,
                             Map.of("folder",FOLDER,"name",NAME),"folder","name"),
                     tool("pura_export", "按用户要求，按相册和文件名将单个原件导出到 Mac 下载/PuraLink，不覆盖。", false,
                             Map.of("album",ALBUM,"name",NAME),"album","name"))
@@ -75,7 +82,8 @@ public final class PhoneMcp {
         var schema = Map.<String,Object>of("type","object","properties",props,
                 "required",List.of(required),"additionalProperties",false);
         var definition = Tool.builder().name(name).description(description).inputSchema(schema)
-                .annotations(ToolAnnotations.builder().readOnlyHint(readOnly).destructiveHint(false)
+                .annotations(ToolAnnotations.builder().readOnlyHint(readOnly)
+                        .destructiveHint(name.equals("pura_delete") || name.equals("pura_move"))
                         .openWorldHint(false).idempotentHint(readOnly).build()).build();
         return SyncToolSpecification.builder().tool(definition).callHandler((exchange,request) -> {
             try {
@@ -162,7 +170,23 @@ public final class PhoneMcp {
             String album = args.containsKey("album") ? component(args.get("album")) : null;
             return page(gallery.list().stream().filter(a -> album == null || album.equals(a.album())).toList(),pageNo);
         }
+        if (op.equals("pura_move")) {
+            String sourceFolder = folder(args.get("sourceFolder"));
+            String sourceName = component(args.get("sourceName"));
+            String destinationFolder = folder(args.get("destinationFolder"));
+            String destinationName = component(args.get("destinationName"));
+            docs.move(sourceFolder + "/" + sourceName, destinationFolder + "/" + destinationName);
+            return Map.of("source", sourceName, "destination", destinationName, "result", "moved");
+        }
         var name = component(args.get("name"));
+        if (op.equals("pura_create_folder")) {
+            docs.createDirectory(dir,name);
+            return Map.of("folder",dir + "/" + name,"result","created");
+        }
+        if (op.equals("pura_delete")) {
+            docs.deleteFile(dir + "/" + name);
+            return Map.of("file",name,"result","deleted");
+        }
         Path path = exchange(name);
         switch (op) {
             case "pura_send" -> docs.upload(path,dir);

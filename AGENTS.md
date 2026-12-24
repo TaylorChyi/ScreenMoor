@@ -126,16 +126,17 @@ python3 scripts/check-puralink-mcp.py
 | `pura_status`, `pura_window` | Connection and import status. Show the window, start or stop mirroring. |
 | `pura_gallery`, `pura_export` | List media metadata and export one original. |
 | `pura_files`, `pura_receive`, `pura_send` | List public files and transfer one file in either direction. |
+| `pura_create_folder`, `pura_move`, `pura_delete` | Create an empty folder, move one public file or folder without overwriting, or delete one regular file. |
 
-`pura_status` 返回的 `activity` 包含本次接入的状态。MCP 不传送投屏画面，也没有任意命令执行、删除或解锁工具。MCP 文件交换目录为 `~/Downloads/PuraLink`。只授权可信客户端。列表可能包含私人文件名。检查 `mirrorTrigger=connection`、`firstFrameAt` 和正数 `decodedFrames` 可判断自动投屏是否出画。`connectionScanFinishedAt` 只表示扫描结束，新增数量请看工作台。
+`pura_status` 返回的 `activity` 包含本次接入的状态。MCP 不传送投屏画面，也没有任意命令执行或解锁工具。文件整理操作只限手机公共 `Docs` 目录：移动拒绝覆盖目标，永久删除只接受单个普通文件，不删除文件夹。MCP 文件交换目录为 `~/Downloads/PuraLink`。只授权可信客户端。列表可能包含私人文件名。检查 `mirrorTrigger=connection`、`firstFrameAt` 和正数 `decodedFrames` 可判断自动投屏是否出画。`connectionScanFinishedAt` 只表示扫描结束，新增数量请看工作台。
 
-The `activity` object in `pura_status` describes this connection. No tool streams mirror frames, executes arbitrary commands, deletes files or unlocks the device. MCP transfers use `~/Downloads/PuraLink`. Authorize trusted clients only. Listings can include private filenames. To verify automatic mirroring, check for a connection trigger, first-frame time and positive decoded frame count. A scan completion timestamp alone does not prove new Photos imports.
+The `activity` object in `pura_status` describes this connection. No tool streams mirror frames, executes arbitrary commands, or unlocks the device. File management is limited to public Docs. Moves cannot overwrite existing items. Deletion permanently removes one regular file and excludes folders. MCP transfers use `~/Downloads/PuraLink`. Authorize trusted clients only. Listings can include private filenames. To verify automatic mirroring, check for a connection trigger, first-frame time and positive decoded frame count. A scan completion timestamp alone does not prove new Photos imports.
 
 ### 调用示例 / Example calls
 
-下表给出 MCP 工具名和参数。只查状态时用第一行即可。其余示例会列出文件名或复制文件，请按需使用。
+下表给出 MCP 工具名和参数。只查状态时用第一行即可。其余示例会列出文件名、复制或整理文件，请按需使用。
 
-Each row pairs an MCP tool with its arguments. Only the first call is needed to check status. The others list filenames or copy a file.
+Each row pairs an MCP tool with its arguments. Only the first call is needed to check status. The others list, copy or organise files.
 
 | 工具 / Tool | 参数 / Arguments | 结果 / Result |
 | --- | --- | --- |
@@ -143,6 +144,9 @@ Each row pairs an MCP tool with its arguments. Only the first call is needed to 
 | `pura_files` | `{"folder":"Download","page":1}` | 浏览手机的下载目录 / List the first page of the phone’s downloads |
 | `pura_receive` | `{"folder":"Download","name":"example.pdf"}` | 从手机下载到 Mac / Copy from the phone to the Mac |
 | `pura_send` | `{"folder":"Download","name":"draft.pdf"}` | 从 Mac 发送到手机 / Copy from the Mac to the phone |
+| `pura_create_folder` | `{"folder":"Download","name":"资料"}` | 新建空文件夹 / Create an empty folder |
+| `pura_move` | `{"sourceFolder":"Download","sourceName":"draft.pdf","destinationFolder":"Documents","destinationName":"draft.pdf"}` | 在手机内移动 / Move within the phone |
+| `pura_delete` | `{"folder":"Download","name":"old.apk"}` | 删除一个普通文件 / Delete one regular file |
 
 `folder` 相对于手机公共 `Docs` 目录，根目录用空字符串。`name` 只填文件名，遇到同名文件会停止。列表每页最多 40 项。
 

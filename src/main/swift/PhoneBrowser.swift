@@ -2,9 +2,9 @@ import AVKit
 import AppKit
 import PhotosUI
 import ImageIO
-import UniformTypeIdentifiers
 import SwiftUI
 import QuickLook
+import UniformTypeIdentifiers
 
 struct MediaAsset: Codable, Hashable, Identifiable {
     let album: String
@@ -17,6 +17,26 @@ struct MediaAsset: Codable, Hashable, Identifiable {
     var date: Date { Date(timeIntervalSince1970: TimeInterval(modified)) }
     var canPreview: Bool { size <= 64 * 1024 * 1024 }
     var id: String { "\(album)\u{0}\(name)\u{0}\(modified)\u{0}\(size)" }
+}
+
+struct GalleryAlbum: Hashable, Identifiable {
+    let name: String
+    let photos: Int
+    let videos: Int
+
+    var id: String { name }
+    var items: Int { photos + videos }
+    var detail: String {
+        ui("\(photos) 张照片 · \(videos) 个视频", "Photos: \(photos) · Videos: \(videos)")
+    }
+
+    static func grouped(_ assets: [MediaAsset]) -> [GalleryAlbum] {
+        Dictionary(grouping: assets, by: \.album).map { name, assets in
+            GalleryAlbum(name: name,
+                         photos: assets.reduce(into: 0) { if !$1.video { $0 += 1 } },
+                         videos: assets.reduce(into: 0) { if $1.video { $0 += 1 } })
+        }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
 }
 
 struct PhoneFile: Codable, Hashable, Identifiable {
@@ -272,6 +292,7 @@ private struct GalleryWaterfall: View {
     let reveal: Int?
     let click: (Int, NSEvent.ModifierFlags, Int) -> Void
     let deselect: () -> Void
+    let drag: (MediaAsset) -> NSItemProvider
     @State private var ratios: [Int: CGFloat] = [:]
 
     var body: some View {
@@ -284,7 +305,7 @@ private struct GalleryWaterfall: View {
                     guard size.width > 0, size.height > 0 else { return }
                     let ratio = size.height / size.width
                     if ratios[index] != ratio { ratios[index] = ratio }
-                })
+                }, drag: { drag(assets[index]) })
             }
         }
     }
@@ -436,6 +457,7 @@ private struct GalleryTile: View {
     let selected: Bool
     let click: (NSEvent.ModifierFlags, Int) -> Void
     let measured: (CGSize) -> Void
+    let drag: () -> NSItemProvider
     @State private var image: NSImage?
     @State private var readingTile = false
 
@@ -479,6 +501,7 @@ private struct GalleryTile: View {
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction { click([], 1) }
         .accessibilityAction(named: ui("打开", "Open")) { click([], 2) }
+        .onDrag(drag)
         .task(id: asset.id) {
             guard asset.canPreview else { return }
             readingTile = image == nil
@@ -555,6 +578,7 @@ struct GalleryPage: View {
     @State private var pickedPhotos: [PhotosPickerItem] = []
     @State private var photoTarget: (session: UUID, album: String)?
     @State private var preparing = false
+    @State private var dropTargeted = false
 
     private var ink: Ink { Ink(dark: scheme == .dark) }
     private var filtered: [MediaAsset] {
@@ -562,7 +586,8 @@ struct GalleryPage: View {
         return assets.filter { (album == "全部相册" || $0.album == album) &&
             (kind == "全部类型" || ($0.video ? "视频" : "照片") == kind) }
     }
-    private var albums: [String] { ["全部相册"] + Set(assets.map(\.album)).sorted() }
+    private var albumSummaries: [GalleryAlbum] { GalleryAlbum.grouped(assets) }
+    private var albums: [String] { ["全部相册"] + albumSummaries.map(\.name) }
 
     private var albumMenu: some View {
         Button(action: showAlbums) {
@@ -749,7 +774,13 @@ struct GalleryPage: View {
                 } else {
                     GalleryWaterfall(model: model, animatePreviews: model.workspaceVisible && preview == nil,
                                      assets: items, zoom: zoom, selection: selection,
-                                     reveal: reveal, click: click, deselect: { selection = GallerySelection() })
+                                     reveal: reveal, click: click, deselect: { selection = GallerySelection() },
+                                     drag: { asset in
+                                         let session = model.cacheID
+                                         return MediaFilePromise(asset) { url in
+                                             try await model.copyAsset(asset, to: url, session: session)
+                                         }.provider()
+                                     })
                         .id(galleryID)
                         .opacity(preview == nil ? 1 : 0)
                         .allowsHitTesting(preview == nil)
@@ -764,6 +795,7 @@ struct GalleryPage: View {
                         .padding(.horizontal, 24).padding(.top, 6)
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            .onDrop(of: [UTType.fileURL.identifier], isTargeted: $dropTargeted, perform: acceptDrop)
         }
         .photosPicker(isPresented: $showingPhotos, selection: $pickedPhotos,
                       matching: .images, preferredItemEncoding: .current)
@@ -957,6 +989,28 @@ struct GalleryPage: View {
         }
         await model.uploadGallery(urls, to: target)
         if session == model.cacheID { await refresh() }
+    }
+
+    private func acceptDrop(_ providers: [NSItemProvider]) -> Bool {
+        guard !loading, error == nil, !model.transferring else { return false }
+        let target = GalleryImport.destination(album)
+        let session = model.cacheID
+        Task { @MainActor in
+            var urls: [URL] = []
+            for provider in providers {
+                guard session == model.cacheID else { return }
+                let url: URL? = await withCheckedContinuation { continuation in
+                    provider.loadObject(ofClass: NSURL.self) { object, _ in
+                        let url = (object as? NSURL)?.filePathURL
+                        let values = url.flatMap { try? $0.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]) }
+                        continuation.resume(returning: values?.isRegularFile == true && values?.isSymbolicLink == false ? url : nil)
+                    }
+                }
+                if let url { urls.append(url) }
+            }
+            await importImages(urls, to: target, session: session)
+        }
+        return true
     }
 }
 

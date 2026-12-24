@@ -337,6 +337,15 @@ enum DesktopTest {
         precondition(!m.status.online && m.page == .overview)
         // Page order also determines the existing ⌘1, ⌘2 and ⌘3 menu shortcuts.
         precondition(Page.allCases == [.overview, .gallery, .files, .mirror])
+        let albumSummary = GalleryAlbum.grouped([
+            MediaAsset(album: "相机", name: "one.heic", video: false, size: 1, modified: 3),
+            MediaAsset(album: "相机", name: "two.mp4", video: true, size: 2, modified: 2),
+            MediaAsset(album: "截图", name: "screen.png", video: false, size: 3, modified: 1)
+        ])
+        precondition(Set(albumSummary.map(\.name)) == ["相机", "截图"])
+        let camera = albumSummary.first { $0.name == "相机" }
+        precondition(camera?.photos == 1 && camera?.videos == 1)
+        precondition(camera?.detail == "1 张照片 · 1 个视频")
         precondition(!m.status.canProject)
         let usb = USBEvents()
         var counts: [Int] = []
@@ -648,6 +657,10 @@ enum DesktopTest {
         precondition(!PhoneFile(name: "Notes.pdf.command", directory: false, size: 1).canOpenOnMac)
         let first = pdf.openDestination(in: directory)
         try Data([1]).write(to: first)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        precondition(board.writeObjects([directory as NSURL, first as NSURL]))
+        precondition(BrowserTable.fileURLs(board)?.map(\.path) == [directory.path, first.path])
         precondition(pdf.openDestination(in: directory).lastPathComponent == "Notes 2.PDF")
 
         var opened: [PhoneFile] = [], previews: [PhoneFile] = []

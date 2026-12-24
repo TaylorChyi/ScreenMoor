@@ -999,7 +999,7 @@ final class DesktopModel: ObservableObject {
 
     private func validateFile(_ file: PhoneFile, in folder: String, session: UUID) throws {
         guard session == cacheID, status.online else { throw DesktopError(ui("手机连接已改变", "Phone connection changed")) }
-        guard !file.directory, Self.validFileComponent(file.name),
+        guard Self.validFileComponent(file.name),
               folder.isEmpty || folder.split(separator: "/", omittingEmptySubsequences: false)
                 .allSatisfy({ Self.validFileComponent(String($0)) })
         else { throw DesktopError(ui("文件或文件夹名称无效", "Invalid file or folder name")) }
@@ -1008,7 +1008,8 @@ final class DesktopModel: ObservableObject {
 
     func copyFile(_ file: PhoneFile, from folder: String, to url: URL, session: UUID, opening: Bool = false) async throws {
         try validateFile(file, in: folder, session: session)
-        guard url.isFileURL, url.path.hasPrefix("/"), !url.hasDirectoryPath,
+        guard url.isFileURL, url.path.hasPrefix("/"),
+              file.directory || !url.hasDirectoryPath,
               !url.lastPathComponent.isEmpty else { throw DesktopError(ui("目标文件路径无效", "Invalid destination path")) }
         let progress = ui("正在存到 Mac…", "Saving to Mac…")
         activeFileCopies += 1
@@ -1025,6 +1026,9 @@ final class DesktopModel: ObservableObject {
             try await Task.detached(priority: .userInitiated) {
                 try FileManager.default.copyItem(at: copy.url, to: url)
             }.value
+        } else if file.directory {
+            let _: Bool = try await query(Request(op: "download-one", folder: folder,
+                                                  paths: [file.name], destination: url.path))
         } else {
             let _: String = try await query(Request(op: "file-open",
                                             folder: folder, paths: [file.name], destination: url.path))

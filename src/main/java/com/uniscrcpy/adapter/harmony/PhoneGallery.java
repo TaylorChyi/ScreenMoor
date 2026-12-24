@@ -129,6 +129,7 @@ public final class PhoneGallery {
             Files.deleteIfExists(staging);
         }
     }
+
     public void upload(Path localFile, String album) throws IOException {
         if (album == null || !valid(album)) throw new IOException("相册名称无效");
         Path local = localFile.toAbsolutePath().normalize();

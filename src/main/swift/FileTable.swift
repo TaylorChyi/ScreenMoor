@@ -77,7 +77,7 @@ final class PhoneFilePromise: NSObject, NSFilePromiseProviderDelegate {
 
     func provider() -> NSFilePromiseProvider {
         let type = file.contentType
-        let provider = NSFilePromiseProvider(fileType: type.conforms(to: .data) ? type.identifier : UTType.data.identifier,
+        let provider = NSFilePromiseProvider(fileType: file.directory || type.conforms(to: .data) ? type.identifier : UTType.data.identifier,
                                              delegate: self)
         provider.userInfo = self
         return provider
@@ -556,8 +556,8 @@ final class BrowserTable: NSTableView, NSTableViewDataSource, NSTableViewDelegat
     static func fileURLs(_ board: NSPasteboard) -> [URL]? {
         guard let urls = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
               !urls.isEmpty, urls.allSatisfy({ url in
-                  let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
-                  return values?.isRegularFile == true && values?.isSymbolicLink == false
+                  let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey])
+                  return (values?.isRegularFile == true || values?.isDirectory == true) && values?.isSymbolicLink == false
               }) else { return nil }
         return urls
     }

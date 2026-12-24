@@ -6,7 +6,8 @@ import signal
 import sys
 import subprocess
 
-TOOLS = {"pura_status", "pura_window", "pura_gallery", "pura_files", "pura_receive", "pura_send", "pura_export"}
+TOOLS = {"pura_status", "pura_window", "pura_gallery", "pura_files", "pura_receive", "pura_send",
+         "pura_create_folder", "pura_move", "pura_delete", "pura_export"}
 ACTIVITY_FIELDS = ("connectedAt", "mirrorTrigger", "firstFrameAt", "decodedFrames",
                    "connectionScanFinishedAt", "syncTrigger", "syncStartedAt", "syncFinishedAt")
 
@@ -49,6 +50,11 @@ def verify(exe, show_activity=False):
         tools = rpc(proc, 2, "tools/list", {})["tools"]
         if {tool["name"] for tool in tools} != TOOLS:
             raise RuntimeError("Unexpected tool set")
+        for tool in tools:
+            if tool["name"] in {"pura_move", "pura_delete"}:
+                hints = tool.get("annotations", {})
+                if hints.get("destructiveHint") is not True or hints.get("readOnlyHint") is not False:
+                    raise RuntimeError("Unsafe file operation annotations")
         status = rpc(proc, 3, "tools/call", {"name": "pura_status", "arguments": {}})
         if status.get("isError"):
             raise RuntimeError("pura_status failed")

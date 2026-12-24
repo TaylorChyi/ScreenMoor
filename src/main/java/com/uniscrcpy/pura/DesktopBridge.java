@@ -163,7 +163,7 @@ final class DesktopBridge {
             }
             case "download" -> each(q.paths(),name -> {
                 var component = PhoneMcp.component(name);
-                files.download(dir+"/"+component,Path.of(q.destination()).resolve(component));
+                files.downloadTree(dir+"/"+component,Path.of(q.destination()).resolve(component));
             });
             case "file-version", "file-preview", "file-open", "file-range" -> {
                 if (q.paths() == null || q.paths().size() != 1) throw new IOException("文件参数无效");
@@ -185,10 +185,10 @@ final class DesktopBridge {
                 var component = PhoneMcp.component(q.paths().getFirst());
                 // The host supplies the complete target path. PhoneFiles verifies the
                 // remote file, writes beside the target, and refuses to replace it.
-                files.download(dir+"/"+component,Path.of(q.destination()));
+                files.downloadTree(dir+"/"+component,Path.of(q.destination()));
                 yield true;
             }
-            case "upload" -> each(q.paths(),file -> files.upload(Path.of(file),dir));
+            case "upload" -> each(q.paths(),file -> files.uploadTree(Path.of(file),dir));
             case "upload-gallery" -> each(q.paths(),file -> gallery.upload(Path.of(file),q.folder()));
             default -> throw new IOException("未知操作");
         };

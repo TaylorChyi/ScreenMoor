@@ -63,7 +63,7 @@ Choose Import → Sync all new items to Apple Photos to check the entire phone g
 
 ## Transfer files
 
-Drag a PDF from Finder into Phone files, or drag a document back to Finder to save it on your Mac. **Both devices keep their originals. Existing files are never overwritten.**
+Drag a file or folder from Finder into Phone files. Drop it on a folder or in the empty space; folder copies skip entries whose names start with a dot. To copy items back, select a file or folder and drag it to Finder. Both sides keep the originals and existing files stay intact. Images can also be dragged into Phone gallery: they go to the selected album, or to the ScreenMoor album when All albums is selected.
 
 ![Send Trip.pdf to the phone, select it in Phone files and save a copy on your Mac.](docs/media/demo-files-en.gif)
 

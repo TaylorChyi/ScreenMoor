@@ -260,6 +260,30 @@ public final class PhoneFiles {
             throw new IOException("上传文件大小校验失败");
     }
 
+    public void uploadTree(Path local, String absoluteRemoteFolder) throws IOException {
+        uploadTree(local.toAbsolutePath().normalize(), absoluteRemoteFolder, 0);
+    }
+
+    private void uploadTree(Path local, String absoluteRemoteFolder, int depth) throws IOException {
+        if (depth > 128 || local.getFileName() == null) throw new IOException("本地目录层级无效");
+        if (Files.isSymbolicLink(local) || (!Files.isRegularFile(local, LinkOption.NOFOLLOW_LINKS)
+                && !Files.isDirectory(local, LinkOption.NOFOLLOW_LINKS))) throw new IOException("本地文件无效");
+        if (Files.isRegularFile(local, LinkOption.NOFOLLOW_LINKS)) { upload(local, absoluteRemoteFolder); return; }
+        String name = local.getFileName().toString();
+        if (name.isEmpty() || name.equals(".") || name.equals("..") || name.contains("/") || name.contains("\\")
+                || name.indexOf('\n') >= 0 || name.indexOf('\r') >= 0) throw new IOException("文件夹名称无效");
+        String target = path(absoluteRemoteFolder) + "/" + name;
+        String state = info(target);
+        if (state.equals("X")) {
+            createDirectory(absoluteRemoteFolder, name);
+        } else if (!state.equals("D")) throw new IOException("手机上已有同名文件");
+        try (var stream = Files.newDirectoryStream(local)) {
+            for (Path child : stream) {
+                if (!child.getFileName().toString().startsWith(".")) uploadTree(child, target, depth + 1);
+            }
+        }
+    }
+
     public void createDirectory(String absoluteParent, String name) throws IOException {
         String parent = path(absoluteParent);
         if (!info(parent).equals("D")) throw new IOException("文档文件夹不存在");
@@ -290,5 +314,23 @@ public final class PhoneFiles {
         if (!info(file).equals("F")) throw new IOException("只允许删除普通文件");
         run(60, "shell", "rm " + quote(file));
         if (!info(file).equals("X")) throw new IOException("删除文件失败");
+    }
+
+    public void downloadTree(String absoluteRemote, Path local) throws IOException {
+        downloadTree(absoluteRemote, local, 0);
+    }
+
+    private void downloadTree(String absoluteRemote, Path local, int depth) throws IOException {
+        if (depth > 128) throw new IOException("手机目录层级过深");
+        String remote = path(absoluteRemote);
+        String type = info(remote);
+        if (type.equals("F")) { download(remote, local); return; }
+        if (!type.equals("D")) throw new IOException("手机文件不存在");
+        Path target = local.toAbsolutePath().normalize();
+        if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
+            if (!Files.isDirectory(target, LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(target))
+                throw new IOException("本地已有同名文件");
+        } else Files.createDirectory(target);
+        for (Entry entry : list(remote)) downloadTree(remote + "/" + entry.name(), target.resolve(entry.name()), depth + 1);
     }
 }

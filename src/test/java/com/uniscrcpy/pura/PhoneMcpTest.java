@@ -31,4 +31,10 @@ class PhoneMcpTest {
         for (var n : List.of(-1, 0, 1.1, 100001, "1"))
             assertThrows(IOException.class, () -> PhoneMcp.page(items,n));
     }
+
+    @Test void mutatingFileOperationsHaveExplicitArguments() throws Exception {
+        assertEquals("Download", PhoneMcp.component("Download"));
+        assertThrows(IOException.class, () -> PhoneMcp.component("old/apk"));
+        assertThrows(IOException.class, () -> PhoneMcp.folder("Download/../other"));
+    }
 }
