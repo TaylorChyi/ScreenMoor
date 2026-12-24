@@ -507,23 +507,77 @@ struct WorkspaceView: View {
         .accessibilityElement(children: .combine)
     }
 
+    private var mirrorHint: String {
+        switch phone.mirror {
+        case "streaming": "在投屏窗口中，用 Mac 的键盘和鼠标操作手机。"
+        case "connecting": "正在等待手机传回第一帧画面。"
+        case "stopping": "断开后可以重新开始投屏。"
+        case "failed", "no_video": "检查 USB 连接，解锁手机后结束投屏再试。"
+        default: "解锁手机并回到桌面，即可在 Mac 上操作手机。"
+        }
+    }
+
     private var mirrorPage: some View {
         devicePage {
-            if phone.inSession {
-                Button { model.action("stop") } label: {
-                    Label("结束投屏", systemImage: "stop")
-                }.buttonStyle(WorkspaceAction())
-            }
-            Button { model.action("start") } label: {
-                Label(phone.inSession ? "查看投屏" : "开始投屏", systemImage: Page.mirror.symbol)
-            }.buttonStyle(WorkspaceAction(primary: true)).disabled(!phone.canProject)
+            Label(connection, systemImage: "cable.connector")
+                .foregroundStyle(phone.online ? ink.green : ink.muted).fixedSize()
         } content: {
-            section("手机投屏") {
-                status(Page.mirror.symbol, "投屏状态", phone.projection,
-                       color: phone.mirror == "streaming" ? ink.blue : nil)
-                status("moon", "自动息屏", "沿用手机设置")
+            HStack(spacing: 18) {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 9) {
+                        if phone.inSession {
+                            Circle().fill(phone.mirror == "streaming" ? ink.green : Color.orange)
+                                .frame(width: 9, height: 9)
+                        }
+                        Text(phone.projection).font(.system(size: 23, weight: .semibold))
+                    }
+                    Text(mirrorHint).foregroundStyle(ink.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 8) {
+                        Button { model.action("start") } label: {
+                            Label(phone.inSession ? "查看投屏" : "开始投屏", systemImage: Page.mirror.symbol)
+                        }.buttonStyle(WorkspaceAction(primary: true)).disabled(!phone.canProject)
+                        if phone.inSession {
+                            Button { model.action("stop") } label: {
+                                Label("结束投屏", systemImage: "stop")
+                            }.buttonStyle(WorkspaceAction())
+                        }
+                    }.padding(.top, 10)
+                }.frame(maxWidth: .infinity, alignment: .leading)
+                Sketch(ink: ink)
+                    .scaleEffect(1.45)
+                    .frame(width: 188, height: 116)
             }
+            .padding(26)
+            .background(ink.side, in: RoundedRectangle(cornerRadius: 18))
+
+            section("投屏窗口快捷键") {
+                HStack(spacing: 38) {
+                    VStack(spacing: 0) {
+                        shortcut("chevron.left", "返回上一页", "⌘⌫")
+                        shortcut("house", "回到桌面", "⇧⌘H")
+                        shortcut("square.on.square", "最近任务", "⇧⌘O")
+                    }
+                    VStack(spacing: 0) {
+                        shortcut("camera", "截取画面", "⇧⌘S")
+                        shortcut("rotate.right", "旋转画面", "⌘R")
+                        shortcut("pin", "窗口置顶", "⌘T")
+                    }
+                }.padding(.horizontal, 6)
+            }
+            Label("投屏时，手机仍按原来的设置自动息屏。", systemImage: "moon")
+                .foregroundStyle(ink.muted).padding(.leading, 6)
         }
+    }
+
+    private func shortcut(_ symbol: String, _ name: String, _ keys: String) -> some View {
+        HStack {
+            rowTitle(symbol, name)
+            Spacer()
+            Text(keys).font(.system(size: 13, weight: .medium)).tracking(2)
+                .padding(.horizontal, 8).frame(height: 25)
+                .background(ink.side, in: RoundedRectangle(cornerRadius: 6))
+        }.frame(minHeight: 44).accessibilityElement(children: .combine)
     }
 
     private func section<Content: View>(_ name: String, @ViewBuilder content: () -> Content) -> some View {
