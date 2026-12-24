@@ -33,6 +33,7 @@ struct HoverRow: ButtonStyle {
 struct MenuChoice {
     let title: String
     var icon: String? = nil
+    var destructive = false
     var busy = false
     var selected = false
     var count: Int? = nil
@@ -207,7 +208,7 @@ private struct MenuPanel: View {
                 if item.busy {
                     ActivityDots().frame(width: 18).foregroundStyle(ink.muted)
                 } else if let icon = item.icon {
-                    Image(systemName: icon).frame(width: 18).foregroundStyle(ink.muted)
+                    Image(systemName: icon).frame(width: 18).foregroundStyle(item.destructive ? Color.red : ink.muted)
                 }
                 Text(verbatim: item.title).font(.system(size: 14, weight: item.selected ? .semibold : .regular))
                     .lineLimit(1).truncationMode(.middle)
@@ -221,7 +222,7 @@ private struct MenuPanel: View {
                         .frame(width: 14).opacity(item.selected ? 1 : 0).accessibilityHidden(true)
                 }
             }
-            .foregroundStyle(ink.text)
+            .foregroundStyle(item.destructive ? Color.red : ink.text)
             .padding(.leading, 8).padding(.trailing, 12).frame(height: 32)
         }
         .buttonStyle(HoverRow(selected: (cursor ?? selected) == index))

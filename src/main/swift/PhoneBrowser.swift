@@ -1000,6 +1000,7 @@ struct FilesPage: View {
     @Environment(\.colorScheme) private var scheme
     @State private var folderName = ""
     @State private var creatingFolder = false
+    @State private var fileMenu: WorkspaceMenu?
     @State private var deleting: [PhoneFile] = []
     @State private var promptSession = UUID()
     @State private var promptFolder = ""
@@ -1037,7 +1038,12 @@ struct FilesPage: View {
                               promptFolder = source
                               deleting = files
                           } else { apply(edit) }
-                      }, newFolder: newFolder, quickLook: quickLook)
+                      }, newFolder: newFolder, quickLook: quickLook, showMenu: { fileMenu = $0 })
+                .workspaceMenu(fileMenu) { fileMenu = nil }
+                .onChange(of: loading) { fileMenu = nil }
+                .onChange(of: session) { fileMenu = nil }
+                .onChange(of: source) { fileMenu = nil }
+                .onDisappear { fileMenu = nil }
                 .disabled(loading || error != nil)
                 .padding(.horizontal, 14)
                 .overlay { placeholder(listing).allowsHitTesting(false) }

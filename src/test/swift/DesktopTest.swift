@@ -462,10 +462,12 @@ enum DesktopTest {
         precondition(pdf.openDestination(in: directory).lastPathComponent == "Notes 2.PDF")
 
         var opened: [PhoneFile] = [], previews: [PhoneFile] = []
+        var presented: WorkspaceMenu?
         let page = FileTable(files: [pdf, folder], selection: .constant([]), location: "",
                              activate: { opened.append($0) }, save: { _ in }, receive: { _, _ in },
                              send: { _, _ in }, cancel: {}, up: {}, session: UUID(), folder: "",
-                             edit: { _ in }, newFolder: {}, quickLook: { previews.append($0) })
+                             edit: { _ in }, newFolder: {}, quickLook: { previews.append($0) },
+                             showMenu: { presented = $0 })
         let table = BrowserTable(frame: NSRect(x: 0, y: 0, width: 450, height: 240))
         table.addTableColumn(NSTableColumn(identifier: .init(FileColumn.name.rawValue)))
         table.allowsMultipleSelection = true
@@ -473,25 +475,33 @@ enum DesktopTest {
         table.delegate = table
         table.update(page)
         func event(_ row: Int, double: Bool = false) -> NSEvent {
-            let point = NSPoint(x: 20, y: table.rect(ofRow: row).midY)
+            let point = NSPoint(x: 20, y: row >= table.numberOfRows ? 200 : table.rect(ofRow: row).midY)
             return NSEvent.mouseEvent(with: double ? .leftMouseDown : .rightMouseDown,
                 location: table.convert(point, to: nil), modifierFlags: [], timestamp: 0, windowNumber: 0,
                 context: nil, eventNumber: 0, clickCount: double ? 2 : 1, pressure: 1)!
         }
-        let menu = table.menu(for: event(1))!
+        table.rightMouseDown(with: event(1))
+        let menu = presented!
+        precondition(menu.point?.x == 20 && menu.items.allSatisfy { $0.icon != nil })
+        precondition(menu.pinnedCount == 6 && menu.items.last?.destructive == true)
+        precondition(menu.items.map(\.title) == ["打开", "快速查看", "存到 Mac…", "重命名", "剪切", "新建文件夹", "从手机删除…"])
         precondition(table.selectedRow == 1 && menu.items.prefix(2).map(\.title) == ["打开", "快速查看"])
-        menu.performActionForItem(at: 0)
-        menu.performActionForItem(at: 1)
+        menu.items[0].perform()
+        menu.items[1].perform()
         precondition(opened == [pdf] && previews == [pdf])
         table.mouseDown(with: event(0, double: true))
-        menu.performActionForItem(at: 0)
+        menu.items[0].perform()
         table.mouseDown(with: event(1, double: true))
         precondition(opened == [pdf, folder, pdf] && previews == [pdf])
         table.selectRowIndexes([0, 1], byExtendingSelection: false)
-        let multiple = table.menu(for: event(0))!
-        precondition(table.numberOfSelectedRows == 2 && multiple.item(withTitle: "打开") == nil)
+        table.rightMouseDown(with: event(0))
+        precondition(table.numberOfSelectedRows == 2 && presented?.items.map(\.title) == ["剪切", "新建文件夹"])
+        table.rightMouseDown(with: event(8))
+        precondition(table.numberOfSelectedRows == 0 && presented?.items.map(\.title) == ["新建文件夹"])
+        presented = nil
         table.isEnabled = false
-        precondition(table.menu(for: event(1)) == nil)
+        table.rightMouseDown(with: event(1))
+        precondition(presented == nil)
         print("File context menu, double-click, Quick Look and local copy naming PASS")
     }
 
