@@ -1,17 +1,13 @@
 import SwiftUI
 
 struct AppHelp: View {
-    let origin: Page
-    let back: () -> Void
     @State private var page: Page
     @State private var expanded = Set<Int>()
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var ink: Ink { Ink(dark: scheme == .dark) }
 
-    init(origin: Page, back: @escaping () -> Void) {
-        self.origin = origin
-        self.back = back
+    init(origin: Page) {
         _page = State(initialValue: origin)
     }
 
@@ -21,9 +17,6 @@ struct AppHelp: View {
                 Text(ui("帮助", "Help")).font(.system(size: 24, weight: .semibold))
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
-                Button(action: back) {
-                    Label(ui("返回", "Back to ") + origin.title, systemImage: "chevron.left")
-                }.buttonStyle(WorkspaceAction())
             }
             HStack(spacing: 4) {
                 ForEach(Page.allCases, id: \.self) { item in

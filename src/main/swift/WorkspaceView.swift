@@ -579,7 +579,7 @@ struct WorkspaceView: View {
             VStack(spacing: 0) {
                 Group {
                     if model.showingHelp {
-                        AppHelp(origin: model.page) { model.showingHelp = false }
+                        AppHelp(origin: model.page)
                     } else {
                         switch model.page {
                         case .overview: overview
