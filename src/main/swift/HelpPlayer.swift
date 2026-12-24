@@ -312,7 +312,6 @@ private struct HelpScene: View {
             let paper = GraphicsContext.Shading.color(ink.side)
             var path = Path()
             func move(_ x: CGFloat, _ y: CGFloat) { path.move(to: .init(x: x, y: y)) }
-            func line(_ x: CGFloat, _ y: CGFloat) { path.addLine(to: .init(x: x, y: y)) }
             func bend(_ ax: CGFloat, _ ay: CGFloat, _ bx: CGFloat, _ by: CGFloat, _ x: CGFloat, _ y: CGFloat) {
                 path.addCurve(to: .init(x: x, y: y), control1: .init(x: ax, y: ay), control2: .init(x: bx, y: by))
             }
@@ -325,43 +324,68 @@ private struct HelpScene: View {
                 g.fill(path, with: light ? paper : pen)
                 path = Path()
             }
+            func oval(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat, light: Bool = false) {
+                g.fill(Path(ellipseIn: CGRect(x: x, y: y, width: w, height: h)), with: light ? paper : pen)
+            }
+            func eye(_ x: CGFloat, _ y: CGFloat, size: CGFloat) {
+                oval(x, y, size, size * 1.22, light: true)
+                oval(x + size * 0.12, y + size * 0.28, size * 0.44, size * 0.61)
+            }
             switch index {
             case 0:
-                // Snow caps, a low sun and two strokes of reflected light.
-                g.fill(Path(ellipseIn: CGRect(x: 61, y: 15, width: 18, height: 18)), with: pen)
-                move(7,74); bend(12,64,28,32,35,21); bend(38,16,41,16,44,22)
-                line(58,47); line(68,36); bend(71,32,74,34,77,40)
-                bend(82,49,90,64,94,71); bend(97,78,90,78,84,78)
-                line(12,80); bend(6,81,4,79,7,74); fill()
-                move(25,48); line(39,24); line(54,52); line(42,42); line(36,51); line(33,43); fill(true)
-                move(58,57); line(72,40); line(84,61); line(72,51); line(68,57); line(66,52); fill(true)
-                move(13,73); bend(21,69,25,59,31,58); line(24,73); fill(true)
-                move(23,87); bend(38,86,64,85,78,85); stroke(3)
-                move(9,32); bend(13,30,16,31,19,34); bend(21,30,23,28,27,28); stroke(3)
+                // Peeking over a ledge, with one paw just higher than the other.
+                move(20,73); bend(12,64,12,52,17,44)
+                bend(10,17,13,12,34,26); bend(40,23,45,22,50,22)
+                bend(63,1,70,5,73,30); bend(88,41,91,64,77,74)
+                bend(64,82,33,83,20,73); fill()
+                eye(31,43,size:15); eye(52,38,size:14)
+                move(14,64); bend(20,61,25,61,32,61)
+                move(17,71); bend(24,67,29,66,34,66)
+                move(68,54); bend(73,51,78,49,86,48)
+                move(69,59); bend(75,57,80,56,87,56)
+                g.stroke(path, with: paper, style: .init(lineWidth: 2, lineCap: .round))
+                path = Path()
+                move(8,82); bend(34,82,68,81,92,81); stroke(3)
+                oval(21,69,21,24,light: true); oval(23,71,17,20)
+                oval(60,66,21,24,light: true); oval(62,68,17,20)
             case 2:
-                // Bowed sails with a narrow strip of sky between the mast and jib.
-                move(47,14); bend(47,10,50,9,53,13); bend(66,24,78,42,82,56)
-                bend(72,53,61,55,49,59); bend(50,42,49,29,47,14); fill()
-                move(54,22); bend(62,32,68,41,71,48); bend(65,45,63,47,61,46); fill(true)
-                move(42,23); bend(33,32,23,48,17,61); bend(26,57,33,57,44,60)
-                bend(43,46,43,34,42,23); stroke(4)
-                move(9,65); bend(29,67,61,65,90,59); bend(84,68,79,77,68,79)
-                line(25,80); bend(18,78,12,70,9,65); fill()
-                move(7,86); bend(20,82,27,92,43,86); bend(59,80,70,90,89,82); stroke(4)
-                move(12,25); bend(18,24,21,25,24,29); bend(26,24,30,21,35,20); stroke(3)
+                // A sleeping kitten with its tail curled around its nose.
+                move(18,68); bend(9,46,28,21,58,23)
+                bend(92,23,105,65,81,78); bend(66,88,26,84,18,68); fill()
+                move(15,69); bend(9,64,8,57,11,51)
+                bend(6,31,10,29,23,40); bend(27,38,33,38,36,39)
+                bend(49,26,52,31,49,48); bend(57,57,54,66,51,71)
+                g.stroke(path, with: paper, style: .init(lineWidth: 4, lineJoin: .round))
+                bend(34,80,21,77,15,69); fill()
+                move(17,57); bend(19,61,22,61,25,58)
+                move(33,59); bend(36,63,40,63,43,59)
+                move(76,49); bend(80,65,66,74,47,71)
+                bend(25,67,21,77,27,83)
+                g.stroke(path, with: paper, style: .init(lineWidth: 2.7, lineCap: .round))
+                path = Path()
+                for (x, y, w) in [(CGFloat(28), CGFloat(22), CGFloat(7)), (39, 9, 10)] {
+                    move(x,y)
+                    path.addLine(to: .init(x: x+w, y: y-2))
+                    path.addLine(to: .init(x: x+1, y: y+w))
+                    path.addLine(to: .init(x: x+w+1, y: y+w-2))
+                }
+                stroke(2.6)
             default:
-                // A gust curls around a single leaf.
-                move(10,44); bend(27,45,55,43,65,37)
-                bend(81,28,70,7,57,15); bend(50,19,49,26,54,29); stroke(5)
-                move(20,55); bend(34,54,63,54,80,48)
-                bend(90,44,91,35,86,30); stroke(4)
-                move(8,66); bend(30,64,44,62,50,71)
-                bend(57,82,43,92,34,84); stroke(4)
-                move(59,86); bend(60,66,72,59,92,58)
-                bend(88,79,80,90,59,86); fill()
-                move(59,86); bend(66,78,75,71,84,66)
-                bend(79,72,71,81,65,87); fill(true)
-                move(14,26); bend(24,22,36,22,41,34); bend(29,38,21,34,14,26); fill()
+                // Front paws stretched forwards, hindquarters high, tail hooked.
+                move(70,44); bend(93,43,96,12,80,13)
+                bend(71,13,71,25,78,23); stroke(8)
+                move(34,62); bend(50,57,49,31,66,32)
+                bend(79,32,82,49,79,62); bend(78,74,89,75,85,81)
+                bend(82,85,75,84,73,80); bend(69,72,69,63,66,61)
+                bend(66,70,74,76,70,81); bend(65,85,60,82,59,77)
+                bend(56,68,59,63,57,61); bend(53,71,45,78,35,78)
+                bend(24,78,8,82,8,76); bend(8,70,15,71,22,70); fill()
+                move(42,76); bend(38,85,14,89,15,83)
+                bend(15,79,27,80,32,78); fill()
+                move(15,61); bend(10,40,13,38,25,47)
+                bend(29,46,32,46,35,47); bend(49,37,51,42,47,58)
+                bend(53,78,13,81,15,61); fill()
+                eye(21,56,size:7); eye(32,56,size:7)
             }
         }
         .background(ink.side, in: RoundedRectangle(cornerRadius: 7))
@@ -574,7 +598,7 @@ private struct HelpScene: View {
         default:
             VStack(spacing: 8) {
                 HStack {
-                    Text(demo == .sync ? ui("全部相册", "All albums") : ui("旅行", "Travel")).bold()
+                    Text(demo == .sync ? ui("全部相册", "All albums") : ui("小猫", "Cats")).bold()
                     if demo == .sync { key("⌘R") }
                     else { command(ui("导入", "Import"), icon: "square.and.arrow.up", pointing: frame == 0) }
                 }
@@ -597,7 +621,7 @@ private struct HelpScene: View {
         let preview = browsing && (2...3).contains(frame)
         return VStack(spacing: 7) {
             HStack(spacing: 10) {
-                Text(frame == 0 && browsing ? ui("全部相册", "All albums") : ui("旅行", "Travel")).bold()
+                Text(frame == 0 && browsing ? ui("全部相册", "All albums") : ui("小猫", "Cats")).bold()
                 Image(systemName: "chevron.down").font(.caption)
                 if browsing { key(["⌘2", ui("空格", "Space"), "←  →", "→", "Esc"][frame]) }
                 else { command(ui("保存原件", "Save originals"), icon: "square.and.arrow.down", pointing: frame == 3) }
