@@ -2,6 +2,39 @@ import SwiftUI
 
 enum HelpDemo: CaseIterable {
     case authorise, usb, status, browse, save, add, upload, download, edit, start, control, capture
+
+    var keyFrame: Int {
+        switch self {
+        case .status: 4
+        case .browse, .control, .capture, .upload, .download: 2
+        default: 3
+        }
+    }
+}
+
+struct HelpCarousel: Equatable {
+    static let frames = 0...4
+    private(set) var selection = 0
+    private(set) var frame = 0
+    private(set) var stopped = false
+
+    mutating func hold(_ index: Int, at position: Int) {
+        selection = index
+        frame = position
+        stopped = true
+    }
+
+    mutating func resume() { stopped = false }
+
+    mutating func advance(count: Int) {
+        guard !stopped else { return }
+        if frame == Self.frames.upperBound {
+            selection = (selection + 1) % count
+            frame = 0
+        } else {
+            frame += 1
+        }
+    }
 }
 
 struct HelpPlayer: View {
@@ -10,102 +43,90 @@ struct HelpPlayer: View {
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.appearsActive) private var active
     @State private var visible = false
-    @State private var selection = 0
-    @State private var frame = 0
-    @State private var paused = false
-    @State private var details = false
-    private struct Playback: Equatable {
-        let demo: HelpDemo
-        let frame: Int
-    }
-    private static let last = 4
-    private var playing: Bool { !paused && frame < Self.last }
-    private var step: HelpArticle.Step { article.steps[selection] }
+    @State private var carousel = HelpCarousel()
+    private var step: HelpArticle.Step { article.steps[carousel.selection] }
+    private var running: Bool { visible && active && !carousel.stopped }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 18) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(article.title).font(.system(size: 18, weight: .semibold))
-                        .accessibilityAddTraits(.isHeader).padding(.leading, 8).padding(.bottom, 8)
-                    ForEach(article.steps.indices, id: \.self) { index in
-                        let item = article.steps[index]
-                        let selected = selection == index
-                        Button {
-                            selection = index
-                            frame = 0
-                            paused = reduced
-                        } label: {
-                            HStack(spacing: 8) {
-                                Image(systemName: item.symbol).frame(width: 18)
-                                Text(item.label).multilineTextAlignment(.leading)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                Spacer(minLength: 0)
-                            }
-                            .font(.system(size: 14)).padding(9).foregroundStyle(selected ? ink.text : ink.muted)
-                            .fontWeight(selected ? .medium : .regular).contentShape(Rectangle())
+        HStack(spacing: 18) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(article.title).font(.system(size: 18, weight: .semibold))
+                    .accessibilityAddTraits(.isHeader).padding(.leading, 8).padding(.bottom, 8)
+                ForEach(article.steps.indices, id: \.self) { index in
+                    let item = article.steps[index]
+                    let selected = carousel.selection == index
+                    Button {
+                        carousel.hold(index, at: selected ? carousel.frame : item.demo.keyFrame)
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: item.symbol).frame(width: 18)
+                            Text(item.label).multilineTextAlignment(.leading)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 0)
                         }
-                        .buttonStyle(HoverRow(selected: selected))
-                        .accessibilityAddTraits(selected ? .isSelected : [])
-                        .accessibilityHint(item.detail)
+                        .font(.system(size: 14)).padding(9).foregroundStyle(selected ? ink.text : ink.muted)
+                        .fontWeight(selected ? .medium : .regular).contentShape(Rectangle())
                     }
+                    .buttonStyle(HoverRow(selected: selected))
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                    .accessibilityHint(item.detail)
                 }
-                .containerRelativeFrame(.horizontal) { width, _ in min(255, width * 0.33) }
-                VStack(spacing: 6) {
-                    HelpScene(demo: step.demo, frame: frame, ink: ink)
-                        .id(step.demo)
-                        .frame(maxWidth: .infinity, minHeight: 152)
-                        .allowsHitTesting(false).accessibilityHidden(true)
-                    controls
-                }.frame(minWidth: 304)
             }
-            if details || reduced {
-                Text(step.detail).foregroundStyle(ink.muted).lineSpacing(2)
-                    .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-            }
+            .containerRelativeFrame(.horizontal) { width, _ in min(255, width * 0.33) }
+            VStack(spacing: 6) {
+                HelpScene(demo: step.demo, frame: carousel.frame, ink: ink)
+                    .id(step.demo)
+                    .frame(maxWidth: .infinity, minHeight: 166)
+                    .allowsHitTesting(false).accessibilityHidden(true)
+                    .overlay {
+                        Color.clear.contentShape(Rectangle()).onTapGesture {
+                            carousel.hold(carousel.selection, at: carousel.frame)
+                        }
+                    }
+                controls
+            }.frame(minWidth: 304)
         }
         .padding(16).background(ink.side, in: RoundedRectangle(cornerRadius: 16))
         .onScrollVisibilityChange(threshold: 0.6) { visible = $0 }
-        .onChange(of: reduced, initial: true) { _, value in paused = value }
-        .task(id: visible && active && playing ? Playback(demo: step.demo, frame: frame) : nil) {
-            guard visible && active && playing else { return }
-            do { try await Task.sleep(for: .milliseconds(1650)) } catch { return }
-            guard !Task.isCancelled && playing else { return }
-            withAnimation(reduced ? nil : .smooth(duration: 0.42)) { frame += 1 }
+        .onChange(of: reduced, initial: true) { _, value in
+            if value { carousel.hold(carousel.selection, at: step.demo.keyFrame) }
+        }
+        .task(id: running ? carousel : nil) {
+            guard running else { return }
+            let position = carousel
+            do { try await Task.sleep(for: .milliseconds(1750)) } catch { return }
+            guard !Task.isCancelled && position == carousel && running else { return }
+            withAnimation(reduced ? nil : .smooth(duration: 0.46)) {
+                carousel.advance(count: article.steps.count)
+            }
         }
     }
 
     private var controls: some View {
         HStack(spacing: 0) {
-            let finished = frame == Self.last
-            let playbackLabel = finished ? ui("重播", "Replay") : playing ? ui("暂停", "Pause") : ui("播放", "Play")
-            Button {
-                if finished { frame = 0; paused = false } else { paused.toggle() }
-            } label: {
-                Image(systemName: finished ? "arrow.counterclockwise" : playing ? "pause.fill" : "play.fill")
-                    .frame(width: 26, height: 26).contentShape(Rectangle())
-            }
-            .accessibilityLabel(playbackLabel).help(playbackLabel)
-            ForEach(0...Self.last, id: \.self) { index in
+            ForEach(HelpCarousel.frames, id: \.self) { index in
                 Button {
-                    paused = true
-                    frame = index
+                    carousel.hold(carousel.selection, at: index)
                 } label: {
-                    Circle().fill(index == frame ? ink.text : ink.text.opacity(0.2)).frame(width: 6, height: 6)
-                        .frame(width: 18, height: 24).contentShape(Rectangle())
+                    Circle().fill(index == carousel.frame ? ink.text : ink.text.opacity(0.2))
+                        .frame(width: 6, height: 6)
+                        .frame(width: 22, height: 26).contentShape(Rectangle())
                 }
                 .accessibilityLabel(ui("第 \(index + 1) 步", "Step \(index + 1)"))
-                .accessibilityAddTraits(frame == index ? .isSelected : [])
+                .accessibilityAddTraits(carousel.frame == index ? .isSelected : [])
             }
-            if !reduced {
-                let detailLabel = details ? ui("收起步骤", "Hide instructions") : ui("查看步骤", "Show instructions")
-                Button { details.toggle() } label: {
-                    Image(systemName: "text.alignleft").frame(width: 26, height: 26).contentShape(Rectangle())
+        }
+        .padding(.horizontal, 32)
+        .overlay(alignment: .trailing) {
+            if carousel.stopped {
+                let label = ui("继续轮播", "Resume slideshow")
+                Button { carousel.resume() } label: {
+                    Image(systemName: "play.fill").frame(width: 26, height: 26).contentShape(Rectangle())
                 }
-                .accessibilityLabel(detailLabel).help(detailLabel)
-                .accessibilityAddTraits(details ? .isSelected : [])
+                .accessibilityLabel(label).help(label)
             }
-        }.buttonStyle(HoverRow()).font(.system(size: 12)).foregroundStyle(ink.muted)
+        }
+        .buttonStyle(HoverRow()).font(.system(size: 12)).foregroundStyle(ink.muted)
     }
 }
 
@@ -136,19 +157,57 @@ private struct HelpScene: View {
             }
     }
 
+    // Keep the same landscape recognisable in the grid, preview and destination.
     private func photo(_ index: Int, selected: Bool = false) -> some View {
-        ZStack {
-            ink.paper
-            Image(systemName: ["mountain.2", "sun.max", "moon.stars", "camera.macro"][index])
-                .resizable().scaledToFit().padding(14)
-                .fontWeight(.light).foregroundStyle(ink.text)
+        Canvas { context, size in
+            let w = size.width, h = size.height
+            let colour = ink.text
+            func ridge(_ points: [(CGFloat, CGFloat)], _ opacity: Double) {
+                var p = Path()
+                p.move(to: .init(x: 0, y: h))
+                for (x, y) in points { p.addLine(to: .init(x: x * w, y: y * h)) }
+                p.addLine(to: .init(x: w, y: h))
+                p.closeSubpath()
+                context.fill(p, with: .color(colour.opacity(opacity)))
+            }
+            let sun = min(w, h) * 0.21
+            let x: CGFloat = [0.72, 0.32, 0.64, 0.42][index] * w
+            context.fill(Path(ellipseIn: CGRect(x: x - sun/2, y: h * 0.18, width: sun, height: sun)),
+                         with: .color(colour.opacity(0.72)))
+            if index == 2 {
+                context.fill(Path(ellipseIn: CGRect(x: x - sun/5, y: h * 0.14, width: sun, height: sun)), with: .color(ink.paper))
+            }
+            ridge([(0,0.55),(0.22,0.43),(0.5,0.62),(0.8,0.46),(1,0.54)], 0.14)
+            switch index {
+            case 0:
+                ridge([(0,0.72),(0.36,0.28),(0.67,0.71),(0.8,0.57),(1,0.8)], 0.55)
+                ridge([(0,0.84),(0.35,0.74),(0.58,0.82),(1,0.64)], 0.8)
+            case 1:
+                ridge([(0,0.66),(1,0.66)], 0.36)
+                ridge([(0,0.86),(0.32,0.91),(0.74,0.81),(1,0.84)], 0.65)
+                var sail = Path()
+                sail.move(to: .init(x: w*0.48, y: h*0.64))
+                sail.addLine(to: .init(x: w*0.65, y: h*0.33))
+                sail.addLine(to: .init(x: w*0.65, y: h*0.64))
+                sail.closeSubpath()
+                context.fill(sail, with: .color(colour))
+            case 2:
+                ridge([(0,0.77),(0.18,0.4),(0.3,0.72),(0.43,0.51),(0.56,0.8),(0.81,0.37),(1,0.75)], 0.76)
+            default:
+                ridge([(0,0.7),(0.32,0.58),(0.68,0.76),(1,0.44)], 0.56)
+                ridge([(0,0.64),(0.52,0.8),(1,0.68)], 0.78)
+            }
         }
+        .background(ink.paper)
         .clipShape(galleryMediaShape)
-        .overlay {
-            if selected { GallerySelectionBorder(ink: ink) }
-        }
+        .overlay { if selected { GallerySelectionBorder(ink: ink) } }
     }
 
+    private var pointer: some View {
+        Image(systemName: "cursorarrow").font(.system(size: 15, weight: .medium))
+            .foregroundStyle(ink.text).shadow(color: ink.paper, radius: 1)
+            .shadow(color: ink.paper, radius: 1)
+    }
     private func action(_ title: String, icon: String, primary: Bool, pointing: Bool) -> some View {
         Button {} label: {
             HStack(spacing: 9) {
@@ -170,103 +229,150 @@ private struct HelpScene: View {
     }
 
     private var gallery: some View {
-        let preview = demo == .browse && (2...3).contains(frame)
-        let adding = demo == .add && (2...3).contains(frame)
+        let browsing = demo == .browse
         return VStack(spacing: 10) {
-            HStack(spacing: 12) {
+            HStack(spacing: 14) {
                 HStack(spacing: 5) {
                     Text(frame == 0 && demo != .save ? ui("全部相册", "All albums") : ui("旅行", "Travel"))
                         .font(.system(size: 16, weight: .semibold))
                     Image(systemName: "chevron.down").font(.caption).foregroundStyle(ink.muted)
                 }.overlay(alignment: .bottomTrailing) {
-                    if demo != .save && frame == 0 { Image(systemName: "cursorarrow").offset(x: 4, y: 10) }
+                    if demo != .save && frame == 0 { pointer.offset(x: 4, y: 10) }
                 }
                 if demo == .save {
                     action(ui("保存原件", "Save originals"), icon: "square.and.arrow.down", primary: true, pointing: frame == 3)
-                }
-                if demo == .add {
+                } else if demo == .add {
                     action(ui("导入", "Import"), icon: "square.and.arrow.up", primary: false, pointing: frame == 1)
+                } else {
+                    chip(["⌘2", ui("空格", "Space"), "←  →", "→", "Esc"][frame])
                 }
+            }.frame(height: 34)
+            if demo == .add {
+                importScene
+            } else {
+                ZStack {
+                    let preview = browsing && (2...3).contains(frame)
+                    HStack(spacing: 10) {
+                        ForEach(0..<4) { index in
+                            let chosen = browsing ? index == (frame == 4 ? 2 : 1) && frame != 0
+                                : index == 2 || (frame >= 1 && index == 0) || frame >= 2
+                            photo(index, selected: chosen).frame(width: 58, height: 58)
+                        }
+                    }
+                    .scaleEffect(preview ? 0.82 : 1).opacity(preview ? 0 : 1)
+                    if preview {
+                        HStack(spacing: 20) {
+                            Image(systemName: "chevron.left")
+                            photo(frame - 1).frame(width: 134, height: 86).id(frame)
+                                .transition(.asymmetric(insertion: .offset(x: 46), removal: .offset(x: -46)).combined(with: .opacity))
+                            Image(systemName: "chevron.right")
+                        }.transition(.scale(scale: 0.55).combined(with: .opacity))
+                    }
+                    if browsing && frame == 1 { pointer.offset(x: -19, y: 20) }
+                    if !browsing && frame <= 2 {
+                        pointer.offset(x: [50, -86, 117][frame], y: 18)
+                    }
+                }.frame(width: 286, height: 88)
+                HStack(spacing: 8) {
+                    if browsing {
+                        ForEach(0..<4) { index in
+                            photo(index, selected: index == (frame >= 3 ? 2 : 1)).frame(width: 36, height: 30)
+                        }
+                    } else if frame < 3 {
+                        if frame > 0 { chip(frame == 1 ? "⌘" : "⇧") }
+                        let count = frame == 0 ? 1 : frame == 1 ? 2 : 4
+                        Text(ui("已选 \(count) 项", "\(count) selected")).foregroundStyle(ink.muted)
+                    } else {
+                        Image(systemName: "arrow.down")
+                        Label(ui("下载/ScreenMoor", "Downloads/ScreenMoor"), systemImage: "folder")
+                        if frame == 4 { Image(systemName: "checkmark.circle.fill").foregroundStyle(ink.green) }
+                    }
+                }.frame(height: 30).opacity(browsing && !(2...3).contains(frame) ? 0 : 1)
+            }
+        }
+    }
+
+    private var importScene: some View {
+        VStack(spacing: 12) {
+            HStack(spacing: 8) {
+                Label("Finder", systemImage: "laptopcomputer").frame(width: 102)
+                Image(systemName: "arrow.right")
+                Label(ui("旅行", "Travel"), systemImage: "iphone").frame(width: 102)
             }
             ZStack {
-                HStack(spacing: 10) {
-                    ForEach(0..<(demo == .add && frame < 4 ? 3 : 4), id: \.self) { index in
-                        let chosen = demo == .save ? index == 0 || (index == 2 && frame >= 1) || frame >= 2
-                            : demo == .browse && index == 1 && frame == 1
-                        photo(index, selected: chosen).frame(width: 54, height: 54)
-                            .transition(.scale.combined(with: .opacity))
-                    }
-                }.opacity(preview || adding ? 0 : 1)
-                if preview {
-                    photo(frame - 1).frame(width: 116, height: 64).id(frame)
-                        .transition(.asymmetric(insertion: .move(edge: .trailing), removal: .move(edge: .leading)).combined(with: .opacity))
+                HStack(spacing: 8) {
+                    photo(3, selected: frame == 2).opacity(frame >= 3 ? 0.25 : 1)
+                    Spacer().frame(width: 48)
+                    photo(0)
+                    galleryMediaShape.strokeBorder(ink.muted, style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
+                        .opacity(frame < 3 ? 1 : 0)
+                }.frame(width: 252, height: 60)
+                if frame >= 2 {
+                    photo(3, selected: frame == 2).frame(width: 60, height: 60)
+                        .offset(x: frame == 2 ? -96 : 96)
+                        .overlay { if frame == 2 { pointer.offset(x: -80, y: 18) } }
                 }
-                if adding {
-                    HStack {
-                        Label(ui("照片", "Photos"), systemImage: "photo.on.rectangle")
-                        chip("Finder", pressed: frame == 2)
-                        if frame == 3 { photo(3, selected: true).frame(width: 48, height: 48) }
-                    }
-                }
-            }.frame(width: 276, height: 64).clipped()
-            HStack {
-                switch demo {
-                case .browse:
-                    if frame == 0 { chip("⌘2") }
-                    else if frame == 1 { chip(ui("空格", "Space")) }
-                    else if frame == 2 || frame == 3 { chip("←"); chip("→").fontWeight(frame == 3 ? .heavy : .regular) }
-                    else if frame == 4 { chip("Esc") }
-                case .save:
-                    if frame == 4 { Label(ui("下载/ScreenMoor", "Downloads/ScreenMoor"), systemImage: "folder").foregroundStyle(ink.muted) }
-                    else if frame < 3 { chip(frame == 2 ? "⇧" : "⌘"); Image(systemName: "cursorarrow.click") }
-                default:
-                    if frame == 4 { Image(systemName: "checkmark.circle.fill").foregroundStyle(ink.green) }
-                    else { Image(systemName: "laptopcomputer"); Image(systemName: "arrow.right"); Image(systemName: "iphone") }
-                }
-            }.frame(height: 24)
-        }
+                if frame == 4 { Image(systemName: "checkmark.circle.fill").foregroundStyle(ink.green).offset(x: 122, y: 24) }
+            }
+            chip(ui("从 Finder 选取…", "Choose from Finder…"))
+                .opacity(frame == 1 || frame == 2 ? 1 : 0)
+        }.frame(height: 128)
     }
 
     private var transfer: some View {
         let upload = demo == .upload
         let direction: CGFloat = upload ? 1 : -1
-        return VStack(spacing: 9) {
+        return VStack(spacing: 12) {
             HStack {
                 if upload && frame == 0 { chip("⌘3") }
                 action(upload ? ui("发到手机", "Send to phone") : ui("存到 Mac", "Save to Mac"),
                        icon: upload ? "square.and.arrow.up" : "square.and.arrow.down", primary: true, pointing: frame == 1)
-            }
+            }.frame(height: 34)
             ZStack {
-                HStack(spacing: 24) {
-                    ForEach(["laptopcomputer", "iphone"], id: \.self) { icon in
-                        VStack {
-                            Image(systemName: icon).font(.system(size: 23))
-                            Image(systemName: "folder.fill").font(.system(size: 36)).foregroundStyle(ink.muted)
-                        }.frame(width: 112)
+                HStack(spacing: 64) {
+                    ForEach([true, false], id: \.self) { mac in
+                        VStack(spacing: 10) {
+                            Label(mac ? "Finder" : "Download", systemImage: mac ? "laptopcomputer" : "iphone")
+                            Image(systemName: "folder").font(.system(size: 32, weight: .light))
+                                .foregroundStyle(ink.muted).opacity(mac == upload || frame >= 3 ? 0 : 1)
+                                .frame(height: 40)
+                            Text("Trip.pdf").opacity(mac == upload || frame >= 3 ? 1 : 0)
+                        }.frame(width: 116).padding(.vertical, 10)
+                            .background(ink.paper, in: RoundedRectangle(cornerRadius: 12))
                     }
                 }
-                Image(systemName: upload ? "arrow.right" : "arrow.left").foregroundStyle(ink.muted)
-                Image(systemName: "doc.fill").font(.system(size: 26))
-                    .foregroundStyle(ink.text).shadow(color: ink.paper, radius: 2)
-                    .overlay(alignment: .bottomTrailing) {
-                        if frame < 4 { Image(systemName: "cursorarrow").offset(x: 7, y: 6) }
-                    }
-                    .offset(x: direction * (frame < 2 ? -68 : frame == 2 ? -20 : 68), y: frame == 2 ? -16 : 15)
-            }
-            HStack(spacing: 24) {
-                Text("Finder").frame(width: 112)
-                Text("Download").frame(width: 112)
-            }.overlay {
-                if frame == 4 { Image(systemName: "checkmark.circle.fill").foregroundStyle(ink.green) }
+                Image(systemName: upload ? "arrow.right" : "arrow.left").font(.title3).offset(y: -24)
+                Image(systemName: "doc.text").font(.system(size: 31, weight: .light)).offset(x: -90 * direction)
+                if frame >= 1 {
+                    Image(systemName: "doc.text.fill").font(.system(size: 31))
+                        .overlay(alignment: .bottomTrailing) {
+                            if frame == 2 { pointer.offset(x: 7, y: 6) }
+                            if frame == 4 { Image(systemName: "checkmark.circle.fill").foregroundStyle(ink.green).offset(x: 8, y: 4) }
+                        }
+                        .offset(x: direction * (frame == 1 ? -90 : frame == 2 ? 0 : 90), y: frame == 2 ? 12 : 0)
+                }
             }
         }
     }
 
     private var document: some View {
         VStack(spacing: 10) {
-            Image(systemName: frame == 4 ? "square.and.pencil" : "doc.text.fill")
-                .font(.system(size: 40)).foregroundStyle(ink.muted)
-                .scaleEffect(frame == 1 ? 1.45 : 1).frame(height: 64)
+            HStack(spacing: 10) {
+                Image(systemName: frame == 4 ? "laptopcomputer" : "iphone")
+                Text("Trip.txt")
+            }
+            VStack(alignment: .leading, spacing: 5) {
+                ForEach(0..<4) { line in
+                    Capsule().fill(ink.muted).frame(width: line == 3 ? 24 : 48, height: 3)
+                }
+                Capsule().fill(ink.text).frame(width: frame == 4 ? 38 : 0, height: 3)
+            }
+            .padding(10).background(ink.paper, in: RoundedRectangle(cornerRadius: 6))
+            .overlay(alignment: .bottomTrailing) {
+                if frame == 2 { pointer.offset(x: -6, y: -6) }
+                if frame == 4 { Image(systemName: "pencil").font(.title2).offset(x: -4, y: -9) }
+            }
+            .scaleEffect(frame == 1 ? 1.25 : 1).frame(height: 84)
             switch frame {
             case 0: chip(ui("空格", "Space"))
             case 1: Label(ui("快速查看", "Quick Look"), systemImage: "eye")
@@ -285,7 +391,8 @@ private struct HelpScene: View {
                     if demo == .usb {
                         Image(systemName: "arrow.down").offset(y: frame == 0 ? -16 : 8)
                     } else if demo == .authorise && frame >= 2 {
-                        Image(systemName: frame == 2 ? "lock.open.fill" : "checkmark").foregroundStyle(ink.green)
+                        Image(systemName: frame == 2 ? "lock.open.fill" : frame == 3 ? "questionmark" : "checkmark")
+                            .foregroundStyle(frame == 4 ? ink.green : ink.text)
                     }
                 }
             VStack(alignment: .leading, spacing: 10) {
@@ -311,10 +418,16 @@ private struct HelpScene: View {
                 case .usb:
                     chip(ui("USB 连接方式", "USB connection"), pressed: frame == 1)
                     if frame >= 2 {
-                        Text(ui("仅充电", "Charge only")).foregroundStyle(ink.muted)
-                        HStack {
-                            chip(ui("传输文件", "File transfer"), pressed: frame == 3)
-                            if frame == 4 { Image(systemName: "checkmark").foregroundStyle(ink.green) }
+                        ForEach([false, true], id: \.self) { transfer in
+                            let checked = transfer == (frame >= 3)
+                            HStack {
+                                Image(systemName: checked ? "checkmark.circle.fill" : "circle")
+                                    .foregroundStyle(checked ? ink.green : ink.muted)
+                                Text(transfer ? ui("传输文件", "File transfer") : ui("仅充电", "Charge only"))
+                            }
+                            .overlay(alignment: .leading) {
+                                if transfer && frame == 3 { pointer.offset(x: 7, y: 10) }
+                            }
                         }
                     }
                 default:
@@ -363,8 +476,19 @@ private struct HelpScene: View {
             }
             .frame(width: landscape ? 128 : 74, height: landscape ? 74 : 128)
             .overlay(alignment: .top) {
-                if demo == .capture && frame > 0 && frame < 4 {
-                    Image(systemName: "ellipsis.circle.fill").font(.title3).offset(y: -4)
+                if demo == .capture && frame < 4 {
+                    HStack(spacing: 8) {
+                        Image(systemName: "ellipsis.circle")
+                        Image(systemName: "camera")
+                        Image(systemName: "rotate.right")
+                    }.padding(6).background(ink.paper, in: Capsule())
+                        .offset(y: -9)
+                }
+                if demo == .control && frame == 1 { pointer.offset(x: 10, y: 22) }
+            }
+            .overlay {
+                if demo == .capture && frame == 2 {
+                    Image(systemName: "viewfinder").resizable().frame(width: 60, height: 90)
                 }
             }
             .frame(width: 130, height: 130)
@@ -386,8 +510,8 @@ private struct HelpScene: View {
                     }
                 default:
                     if frame < 2 { chip(ui("更多", "More"), pressed: frame == 1) }
-                    else if frame == 2 { chip("⇧⌘S"); Image(systemName: "camera.fill") }
-                    else { chip("⌘R"); Image(systemName: "rotate.right") }
+                    else if frame == 2 { chip("⇧⌘S"); Label(ui("截图", "Screenshot"), systemImage: "camera") }
+                    else { chip("⌘R"); Label(ui("旋转", "Rotate"), systemImage: "rotate.right") }
                 }
             }.frame(width: 145)
         }

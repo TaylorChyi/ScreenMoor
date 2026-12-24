@@ -244,6 +244,24 @@ enum DesktopTest {
                 precondition(!model.showingHelp && model.page == page)
                 let article = HelpArticle.content(page)
                 precondition(!article.title.isEmpty && !article.steps.isEmpty && !article.questions.isEmpty)
+                var carousel = HelpCarousel()
+                for index in article.steps.indices {
+                    let key = article.steps[index].demo.keyFrame
+                    precondition(HelpCarousel.frames.contains(key))
+                    for frame in HelpCarousel.frames {
+                        precondition(carousel.selection == index && carousel.frame == frame)
+                        carousel.hold(index, at: frame)
+                        let held = carousel
+                        for _ in 0..<40 { carousel.advance(count: article.steps.count) }
+                        precondition(carousel == held && carousel.stopped)
+                        carousel.resume()
+                        carousel.advance(count: article.steps.count)
+                    }
+                }
+                precondition(carousel == HelpCarousel())
+                carousel.hold(2, at: 3)
+                carousel.hold(1, at: 2)
+                precondition(carousel.stopped && carousel.selection == 1 && carousel.frame == 2)
                 precondition(Set(article.questions.map(\.title)).count == article.questions.count)
                 for step in article.steps {
                     precondition(!step.label.isEmpty && !step.detail.isEmpty)
