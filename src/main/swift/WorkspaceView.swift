@@ -341,6 +341,8 @@ private struct SidebarPreferences: View {
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
+        let language = settings.effectiveLanguage
+        let theme: InterfaceTheme = scheme == .dark ? .dark : .light
         VStack(spacing: 2) {
             if model.developerMode {
                 Button(action: model.exitDeveloperMode) {
@@ -354,9 +356,9 @@ private struct SidebarPreferences: View {
                     }
                 }
             } label: {
-                row("globe", settings.language.title, menu: true)
+                row("globe", language.title, menu: true)
             }
-            .accessibilityValue(settings.language.title)
+            .accessibilityValue(language.title)
             MenuTrigger(title: ui("主题", "Theme"), width: 188) {
                 InterfaceTheme.allCases.map { option in
                     MenuChoice(title: option.title, icon: option.icon, selected: settings.theme == option) {
@@ -364,9 +366,9 @@ private struct SidebarPreferences: View {
                     }
                 }
             } label: {
-                row(settings.theme.icon, settings.theme.title, menu: true)
+                row(theme.icon, theme.title, menu: true)
             }
-            .accessibilityValue(settings.theme.title)
+            .accessibilityValue(theme.title)
         }
         .buttonStyle(HoverRow())
         .foregroundStyle(Ink(dark: scheme == .dark).muted)
