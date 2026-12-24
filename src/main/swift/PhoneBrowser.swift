@@ -708,8 +708,9 @@ struct GalleryPage: View {
                 await importPhotos(photos, to: target.album, session: target.session)
             }
         }
-        .onGeometryChange(for: Bool.self) {
-            $0.size.width < (InterfaceSettings.shared.effectiveLanguage == .en ? 880 : 780)
+        .onGeometryChange(for: Bool.self) { [sidebar = model.sidebar] in
+            let breakpoint: CGFloat = InterfaceSettings.shared.effectiveLanguage == .en ? 880 : 780
+            return $0.size.width < breakpoint + (sidebar ? 0 : SidebarToggle.extraInset)
         } action: { compact = $0 }
         .focusable().focusEffectDisabled().focused($focused)
         .onReceive(model.galleryCopy) { copyOriginals(items) }

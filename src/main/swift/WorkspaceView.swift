@@ -233,13 +233,46 @@ private struct MenuPanel: View {
     }
 }
 
+struct SidebarToggle: View {
+    // Keep the window controls clear and reserve one toolbar gap after the button.
+    static let leading: CGFloat = 92
+    static let width: CGFloat = 30
+    static let extraInset = leading + width + 10 - 24
+
+    @Binding var visible: Bool
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        Button { visible.toggle() } label: {
+            Image(systemName: "sidebar.left").font(.system(size: 15, weight: .medium))
+                .foregroundStyle(Ink(dark: scheme == .dark).muted).frame(width: Self.width, height: 28)
+        }.buttonStyle(HoverRow()).help(ui("切换侧栏  ⌃⌘S", "Toggle sidebar  ⌃⌘S")).accessibilityLabel(ui("切换侧栏", "Toggle sidebar"))
+    }
+}
+
+private extension EnvironmentValues {
+    @Entry var collapsedSidebar: Binding<Bool>?
+    @Entry var toolbarLoading = false
+}
+
 struct WorkspaceToolbar<Content: View>: View {
+    @Environment(\.collapsedSidebar) private var collapsedSidebar
+    @Environment(\.toolbarLoading) private var loading
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        HStack(spacing: 10, content: content)
-            .frame(minHeight: 34)
-            .padding(.horizontal, 24).padding(.top, 16).padding(.bottom, 12)
+        HStack(spacing: 10) {
+            if let collapsedSidebar {
+                SidebarToggle(visible: collapsedSidebar)
+                    .overlay(alignment: .bottom) {
+                        if loading { ActivityDots().foregroundStyle(.secondary).offset(y: 10) }
+                    }
+            }
+            content()
+        }
+        .frame(minHeight: 34)
+        .padding(.leading, collapsedSidebar == nil ? 24 : SidebarToggle.leading)
+        .padding(.trailing, 24).padding(.top, 16).padding(.bottom, 12)
     }
 }
 
@@ -566,9 +599,6 @@ struct WorkspaceView: View {
                 ink.line.frame(width: 1)
             }
             VStack(spacing: 0) {
-                if !model.sidebar {
-                    titleBar
-                }
                 Group {
                     switch model.page {
                     case .overview: overview
@@ -577,6 +607,8 @@ struct WorkspaceView: View {
                     case .files: FilesPage(model: model, refreshID: refreshID)
                     }
                 }.id(model.cacheID).frame(maxWidth: .infinity, maxHeight: .infinity)
+                .environment(\.collapsedSidebar, model.sidebar ? nil : $model.sidebar)
+                .environment(\.toolbarLoading, loadingBrowser != nil || (model.page == .overview && model.refreshingMetrics))
                 .onPreferenceChange(LoadingBrowser.self) { loadingBrowser = $0 }
                 if !model.notice.isEmpty || model.transferring {
                     HStack {
@@ -606,16 +638,9 @@ struct WorkspaceView: View {
         .ignoresSafeArea()
     }
 
-    private var toggle: some View {
-        Button { model.sidebar.toggle() } label: {
-            Image(systemName: "sidebar.left").font(.system(size: 15, weight: .medium))
-                .foregroundStyle(ink.muted).frame(width: 30, height: 28)
-        }.buttonStyle(HoverRow()).help(ui("切换侧栏  ⌃⌘S", "Toggle sidebar  ⌃⌘S")).accessibilityLabel(ui("切换侧栏", "Toggle sidebar"))
-    }
-
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 2) {
-            HStack { Spacer(); toggle }.frame(height: 46).padding(.trailing, 6)
+            HStack { Spacer(); SidebarToggle(visible: $model.sidebar) }.frame(height: 46).padding(.trailing, 6)
             WorkspaceBrand().padding(.leading, 6).padding(.top, 12).padding(.bottom, 23)
             Text(ui("工作区", "Workspace")).font(.system(size: 12, weight: .medium)).foregroundStyle(ink.muted)
                 .padding(.leading, 12).padding(.bottom, 6)
@@ -639,17 +664,6 @@ struct WorkspaceView: View {
             Spacer(minLength: 8)
             SidebarPreferences(model: model).padding(.bottom, 14)
         }.padding(.horizontal, 11)
-    }
-
-    private var titleBar: some View {
-        HStack {
-            toggle.padding(.leading, 92)
-            if loadingBrowser != nil || (model.page == .overview && model.refreshingMetrics) {
-                ActivityDots().foregroundStyle(ink.muted)
-            }
-            Spacer()
-        }
-        .frame(height: 46)
     }
 
     private func devicePage<Actions: View, Content: View>(
