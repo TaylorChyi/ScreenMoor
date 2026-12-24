@@ -304,6 +304,8 @@ private struct GalleryClick: NSViewRepresentable {
     func updateNSView(_ view: HitArea, context: Context) { view.click = click }
 }
 
+private let galleryMediaShape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+
 private struct GalleryTile: View {
     let model: DesktopModel
     let asset: MediaAsset
@@ -313,7 +315,6 @@ private struct GalleryTile: View {
     @State private var image: NSImage?
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 4)
         ZStack {
             Color.primary.opacity(0.055)
             if let image {
@@ -329,7 +330,7 @@ private struct GalleryTile: View {
                 }.foregroundStyle(.secondary)
             }
         }
-        .clipShape(shape)
+        .clipShape(galleryMediaShape)
         .overlay(alignment: .bottomLeading) {
             if asset.video && image != nil {
                 Image(systemName: "play.fill").font(.caption).foregroundStyle(.white)
@@ -339,8 +340,8 @@ private struct GalleryTile: View {
         }
         .overlay {
             if selected {
-                shape.strokeBorder(.white, lineWidth: 4)
-                shape.strokeBorder(Color.accentColor, lineWidth: 3)
+                galleryMediaShape.strokeBorder(.white, lineWidth: 4)
+                galleryMediaShape.strokeBorder(Color.accentColor, lineWidth: 3)
             }
             GalleryClick(click: click)
         }
@@ -760,16 +761,19 @@ struct GalleryPage: View {
 private struct GalleryPreview: View {
     let model: DesktopModel
     let asset: MediaAsset
-    @State private var playback: (file: FilePreview, player: AVPlayer)?
+    @State private var playback: (file: FilePreview, player: AVPlayer, ratio: CGFloat?)?
     @State private var unavailable = false
     @State private var image: NSImage?
     var body: some View {
         ZStack {
             if let playback {
                 VideoPlayer(player: playback.player)
+                    .aspectRatio(playback.ratio, contentMode: .fit)
+                    .clipShape(galleryMediaShape)
                     .onDisappear { playback.player.pause() }
             } else if let image {
                 Image(nsImage: image).resizable().scaledToFit()
+                    .clipShape(galleryMediaShape)
             } else if unavailable || !asset.canPreview {
                 ContentUnavailableView(ui("请保存原件后查看", "Save the original to view it"), systemImage: asset.video ? "video" : "photo")
             } else {
@@ -787,9 +791,16 @@ private struct GalleryPreview: View {
                     let file = try await model.movie(asset)
                     let source = AVURLAsset(url: file.url)
                     let playable = try await source.load(.isPlayable)
+                    // Fit the clip to the visible frame, including portrait recordings.
+                    var ratio: CGFloat?
+                    if let track = try? await source.loadTracks(withMediaType: .video).first,
+                       let (size, transform) = try? await track.load(.naturalSize, .preferredTransform) {
+                        let frame = CGRect(origin: .zero, size: size).applying(transform)
+                        if frame.width > 0, frame.height > 0 { ratio = frame.width / frame.height }
+                    }
                     guard !Task.isCancelled, session == model.cacheID else { return }
                     guard playable else { unavailable = true; return }
-                    playback = (file, AVPlayer(playerItem: AVPlayerItem(asset: source)))
+                    playback = (file, AVPlayer(playerItem: AVPlayerItem(asset: source)), ratio)
                 } catch { unavailable = true }
                 return
             }

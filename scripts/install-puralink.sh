@@ -23,7 +23,7 @@ case "${1:-install}" in
     mkdir -p target
     /usr/bin/xcrun swiftc src/main/swift/SizeIndex.swift src/test/swift/SizeIndexTest.swift -o target/check-size-index
     target/check-size-index
-    /usr/bin/xcrun swiftc -D DESKTOP -D DESKTOP_TEST src/main/swift/{USBWatch,SizeIndex,ImportedPreviews,DesktopModel,PhoneBrowser,FileTable,ScreenMoorMark,WorkspaceView,ScreenMoor}.swift src/test/swift/DesktopTest.swift -o target/check-desktop
+    /usr/bin/xcrun swiftc -D DESKTOP -Xlinker -needed_framework -Xlinker AVKit -D DESKTOP_TEST src/main/swift/{USBWatch,SizeIndex,ImportedPreviews,DesktopModel,PhoneBrowser,FileTable,ScreenMoorMark,WorkspaceView,ScreenMoor}.swift src/test/swift/DesktopTest.swift -o target/check-desktop
     target/check-desktop
     mvn -B -ntp -Pscreenmoor-headless test
     exit 0 ;;
