@@ -1,0 +1,12 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mkdir -p target/workspace-frames
+for lang in zh en; do
+    python3 scripts/workspace-demo.py "$lang"
+    xcrun swiftc -D DESKTOP -parse-as-library -O \
+        target/workspace-demo/"$lang"/{DesktopModel,WorkspaceView,PhoneBrowser,FileTable,DemoData}.swift \
+        src/main/swift/{USBWatch,ScreenMoorMark}.swift \
+        scripts/WorkspaceCapture.swift -o target/workspace-demo/"$lang"/capture
+    target/workspace-demo/"$lang"/capture "$lang"
+done

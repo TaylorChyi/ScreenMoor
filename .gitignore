@@ -1,0 +1,60 @@
+# Build output
+target/
+**/target/
+
+# IDE
+.idea/
+*.iml
+.vscode/
+.classpath
+.project
+.settings/
+
+# OS
+.DS_Store
+
+# Logs
+logs/
+*.log
+
+# Runtime state
+hn_build/
+*.pid
+.workbuddy/
+
+# 本地参考资料（不入库）
+/功能需求.txt
+/pairing.c
+
+
+# Keep local notes out of public documentation.
+/docs/*
+!/docs/RELEASE_NOTES_*.md
+!/docs/BUILD.md
+!/docs/media/
+# Proprietary build inputs supplied locally in the source-only distribution.
+/src/main/resources/hdc/
+/src/main/resources/lib/hosScrcpy-*.jar
+/src/main/resources/adb/
+/src/main/resources/ddi/
+/src/main/resources/go-ios/
+/src/main/resources/iphone-control/
+/src/main/resources/scrcpy-server.jar
+
+# Local PuraLink build tools and private device verification
+/toolchain/
+/verification/
+/PURALINK.md
+/marketing/
+
+# Local signing credentials and device build output
+*.p12
+*.p7b
+*.keystore
+*.jks
+local.properties
+.hvigor/
+oh_modules/
+/harmony/**/build/
+*.hap
+*.app/

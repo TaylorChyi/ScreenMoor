@@ -1,0 +1,164 @@
+# ScreenMoor · Project guide / 项目指南
+
+[中文介绍](README.md) · [English overview](README.en.md) · [第三方组件与许可](THIRD-PARTY-NOTICES.md)
+
+## Project boundaries / 项目边界
+
+- Use `origin/main` at [TaylorChyi/ScreenMoor](https://github.com/TaylorChyi/ScreenMoor) for development. Treat `taxiao213/uniscrcpy` as read-only. The original checkout includes local files and vendor binaries. Keep its Git history separate from this source repository. 日常提交和推送使用自有仓库，上游仅供参考。原开发历史、真机资料和厂商组件仅留在本机。
+- This is an independent open source Mac app derived from taxiao213/uniscrcpy [revision 850da23](https://github.com/taxiao213/uniscrcpy/tree/850da232bde10332403071f3490d6f0f25acb160). Keep `LICENSE` and `THIRD-PARTY-NOTICES.md` with distributions. 本项目独立维护，保留上游许可和第三方声明。
+- The native SwiftUI/AppKit workspace and IOKit watcher coordinate a JavaFX mirror and Java/HDC device backend. PhotoKit writes to the macOS System Photo Library. The stdio MCP server is in `PhoneMcp.java`. 主要入口见 `src/main/swift/`、`src/main/java/com/uniscrcpy/pura/`、`scripts/`。
+- Keep changes within the requested scope. Preserve user media, import receipts, unrelated working files and staged changes. Do not publish bundled Huawei components. 修改前核对仓库状态、相关源码和脚本，只提交自己验证的文件。
+- Distinguish source review, isolated tests, a successful build, local installation, the first USB frame, a new Photos import and user acceptance. A finished scan is not proof of a new import. 源码、测试、构建、真机和用户验收分别报告。
+- A connected phone can expose private filenames, media metadata and selected originals. Use one authorized USB target and keep private identifiers and contents out of logs. 真机和照片检查应遵守用户授权范围。
+- Keep both READMEs focused on everyday use. Document build steps, tools and technical limits here. 中英文 README 同步调整，保留示例标注和上游署名。技术说明集中在此文件。
+
+<a name="setup"></a>
+
+## 1　准备环境 / Prerequisites
+
+当前构建目标为 Apple Silicon、macOS 27。使用 Xcode 27 的 macOS SDK 和 Swift 编译器、JDK 26（含 jpackage）、Maven 3.9 和 Python 3。在源码根目录运行命令。首次编译需要下载 Maven 依赖。
+
+Use an Apple Silicon Mac running macOS 27, the Xcode 27 macOS SDK and Swift toolchain, a full JDK 26, Maven 3.9 and Python 3. Run commands from the source root. The first build resolves Maven dependencies.
+
+```sh
+export JAVA_HOME="$(/usr/libexec/java_home -v 26)"
+export PATH="$JAVA_HOME/bin:$PATH"
+xcrun --sdk macosx --show-sdk-version
+java -version
+mvn -version
+scripts/install-puralink.sh check
+```
+
+`check` 检查 USB 监听器、Swift 模型和 Java 代码。JavaFX 测试通过 Monocle 离屏运行。未提供华为组件时仍可运行检查。这一步不安装应用，也不能证明真机连接成功。
+
+The checks cover the USB watcher, Swift models and Java tests. JavaFX runs headlessly via Monocle. Checks can run before the Huawei components are present. They do not install the app or verify a physical connection.
+
+<a name="components"></a>
+
+## 2　补齐设备依赖 / Device components
+
+请从你有权使用的工具链取得匹配版本，把以下三个文件放到指定位置。组件来源和许可见[第三方说明](THIRD-PARTY-NOTICES.md)。本项目不提供这些文件或含这些组件的应用下载。
+
+Supply these files from a compatible toolchain you are authorized to use. They are excluded from the source package. Consult the [component notices](THIRD-PARTY-NOTICES.md) before building or distributing anything.
+
+| Component | Exact path |
+| --- | --- |
+| HarmonyOS Device Connector for macOS arm64 | `src/main/resources/hdc/mac-arm64/hdc` |
+| Matching libusb | `src/main/resources/hdc/mac-arm64/libusb_shared.dylib` |
+| hosScrcpy 1.0.20-beta | `src/main/resources/lib/hosScrcpy-1.0.20-beta.jar` |
+
+## 3　安装与接入 / Install and connect
+
+结束传输并退出旧版后执行安装。脚本创建本机临时签名，验证签名和安装副本，更新到 `~/Applications/ScreenMoor.app` 并静默启动。安装完成后打开 ScreenMoor 或重新插入手机。脚本名和本地配置沿用早期项目标识 PuraLink。
+
+Finish transfers and quit any previous instance. The installer builds an ad hoc signed local app, verifies it, installs to `~/Applications/ScreenMoor.app` and starts it quietly. Open ScreenMoor or reconnect the phone to begin. Scripts and data paths retain the original PuraLink identifier.
+
+```sh
+scripts/install-puralink.sh
+```
+
+在一台华为鸿蒙手机上开启开发者选项和 USB 调试，用数据线连接并允许这台 Mac 调试。解锁手机，停留在普通桌面等待首帧。如果只支持 Android ADB，或只有无线调试连接，自动接入不会触发。
+
+Enable developer options and USB debugging on one Huawei HarmonyOS phone. Use a USB data cable, approve this Mac, unlock and wait on the home screen. Automatic detection requires a physical HDC connection. ADB-only and wireless connections are excluded.
+
+测试插线自动投屏时，先在手机桌面等待。启动前会检查锁屏状态和前台应用。手机锁定、微信在前台或前台应用未知时会等待。模拟器不会触发自动接入。手动结束投屏后，按 ⌘P 重开。
+
+To test automatic mirroring, start on the phone’s home screen. ScreenMoor waits if the phone is locked, WeChat is in the foreground or the foreground app is unknown. Emulators do not trigger automatic connection. After manually closing the mirror, press ⌘P to reopen it.
+
+<a name="watcher"></a>
+
+### USB 登录监听 / Optional login watcher
+
+应用运行时可自动接入。若要在退出后插线唤起，请安装下面的登录监听器。
+
+A running app handles new connections. Install the watcher below to launch ScreenMoor on USB attachment after quitting.
+
+| Optional user LaunchAgent | Command |
+| --- | --- |
+| 登录后监听 USB / Enable detection at login | `scripts/install-puralink-watch.sh install` |
+| 查看状态 / Inspect | `scripts/install-puralink-watch.sh status` |
+| 移除监听 / Disable | `scripts/install-puralink-watch.sh uninstall` |
+
+<a name="photos"></a>
+
+## 4　自动导入 / Apple Photos
+
+在「照片」设置中确认当前系统照片图库及实际位置。把该图库的完整绝对路径单独写入 `~/.puralink/photos-library.path`，不加引号，不用缩写路径。以下示例只适用于默认目录、文件名完全相同的情况。已有配置不会被覆盖。
+
+Check the System Photo Library in Photos settings. Put its absolute path, one line without quotes or abbreviations, in `~/.puralink/photos-library.path`. The example assumes the exact default location and preserves an existing configuration. Change the library variable first if yours differs.
+
+```sh
+library="$HOME/Pictures/Photos Library.photoslibrary"
+config="$HOME/.puralink/photos-library.path"
+if [ -d "$library" ] && [ ! -L "$library" ] && [ ! -e "$config" ] && [ ! -L "$config" ]; then
+  (umask 077 && mkdir -p "$HOME/.puralink" && printf '%s\n' "$library" > "$config")
+fi
+```
+
+首次导入允许 ScreenMoor 完整访问「照片」。未配置、路径无效或硬盘离线时不会开始导入。**PhotoKit 始终使用系统照片图库**。配置只检查路径是否存在，不能指定 PhotoKit 的写入目标，也无法自动确认两者相同。更换系统图库前先暂停同步并核对导入记录。
+
+Grant full Photos access for original comparison and album creation. A missing or unavailable path prevents import. **PhotoKit uses the System Photo Library.** The file checks availability only. It cannot redirect PhotoKit or confirm that the path matches. Pause imports and review receipts before switching libraries.
+
+用一张新照片验证。首次扫描结束后，在手机拍照，按 ⌘R。对照工作台新增数量与「华为手机」相簿，重连后核对是否重复。连接期间约每五分钟检查一次。导入记录会保留，删除不跨设备传播。
+
+After the initial scan, take a new photo and press ⌘R. Compare the new import count with the “华为手机” album and reconnect to check for duplicates. ScreenMoor checks about every five minutes while connected. It keeps import records and never propagates deletions.
+
+<a name="mcp"></a>
+
+## 5　本地 MCP / Optional local tools
+
+以 stdio 启动 `$HOME/Applications/ScreenMoor.app/Contents/MacOS/ScreenMoor`，参数为 `--mcp`。Codex 中的注册名为 `screenmoor`。如已用旧名 `puralink` 注册该应用，将 `~/.codex/config.toml` 中对应的表头改为 `[mcp_servers.screenmoor]`，保留原参数，跳过添加命令。以下检查仅核对工具和连接状态。
+
+Use the executable below with the single argument `--mcp` over stdio. Register it as `screenmoor` in Codex only once. If this app is already registered as `puralink`, change its table header in `~/.codex/config.toml` to `[mcp_servers.screenmoor]`, keep the existing settings and skip the add command. The check queries tools and connection status.
+
+```sh
+codex mcp add screenmoor -- "$HOME/Applications/ScreenMoor.app/Contents/MacOS/ScreenMoor" --mcp
+python3 scripts/check-puralink-mcp.py
+```
+
+| Tools | Scope |
+| --- | --- |
+| `pura_status`, `pura_window` | Connection and import status. Show the window, start or stop mirroring. |
+| `pura_gallery`, `pura_export` | List media metadata and export one original. |
+| `pura_files`, `pura_receive`, `pura_send` | List public files and transfer one file in either direction. |
+
+`pura_status` 返回的 `activity` 包含本次接入的状态。MCP 不传送投屏画面，也没有任意命令执行、删除或解锁工具。MCP 文件交换目录为 `~/Downloads/PuraLink`。只授权可信客户端。列表可能包含私人文件名。检查 `mirrorTrigger=connection`、`firstFrameAt` 和正数 `decodedFrames` 可判断自动投屏是否出画。`connectionScanFinishedAt` 只表示扫描结束，新增数量请看工作台。
+
+The `activity` object in `pura_status` describes this connection. No tool streams mirror frames, executes arbitrary commands, deletes files or unlocks the device. MCP transfers use `~/Downloads/PuraLink`. Authorize trusted clients only. Listings can include private filenames. To verify automatic mirroring, check for a connection trigger, first-frame time and positive decoded frame count. A scan completion timestamp alone does not prove new Photos imports.
+
+### 调用示例 / Example calls
+
+下表给出 MCP 工具名和参数。只查状态时用第一行即可。其余示例会列出文件名或复制文件，请按需使用。
+
+Each row pairs an MCP tool with its arguments. Only the first call is needed to check status. The others list filenames or copy a file.
+
+| 工具 / Tool | 参数 / Arguments | 结果 / Result |
+| --- | --- | --- |
+| `pura_status` | `{}` | 查询 USB 和投屏状态 / Check USB and mirroring status |
+| `pura_files` | `{"folder":"Download","page":1}` | 浏览手机的下载目录 / List the first page of the phone’s downloads |
+| `pura_receive` | `{"folder":"Download","name":"example.pdf"}` | 从手机下载到 Mac / Copy from the phone to the Mac |
+| `pura_send` | `{"folder":"Download","name":"draft.pdf"}` | 从 Mac 发送到手机 / Copy from the Mac to the phone |
+
+`folder` 相对于手机公共 `Docs` 目录，根目录用空字符串。`name` 只填文件名，遇到同名文件会停止。列表每页最多 40 项。
+
+Use a folder relative to the phone’s public `Docs` directory, or an empty string for its root. Pass just the filename in `name`. Transfers stop on a name conflict. A page contains up to 40 entries.
+
+### 连接排查 / Connection checks
+
+- **`usbCount`**　应为 1。若为 0，检查数据线和手机上的 USB 调试授权。若大于 1，只保留一台待用手机。
+  Expect one device. For zero, check the cable and USB debugging authorization. For more than one, disconnect the extra phones.
+- **`activity.firstFrameAt`**　若为空，确认 ScreenMoor 正在运行，把手机解锁到桌面后重新插线。手动按 ⌘P 可以检查投屏功能，但无法验证自动启动。
+  If missing, ensure ScreenMoor is running, unlock to the home screen and reconnect. Pressing ⌘P tests manual mirroring only.
+- **`activity.connectionScanFinishedAt`**　若已有时间但新增为零，先在手机拍一张新照片，等当前任务结束后按 ⌘R，再看工作台的新增和已有数量。
+  If the scan finished with no imports, take a new photo. Once the current job finishes, press ⌘R and compare the new and existing item counts in the workspace.
+
+## 6　复现演示 / Reproduce the demo
+
+准备好前文的构建环境和支持 libx264、prores_ks 的 FFmpeg，运行 `scripts/render-media.sh`。脚本离屏渲染 SwiftUI 工作台和 JavaFX 投屏控件，使用示例手机画面和数据。英文界面只用于演示。脚本不读取用户桌面、手机或照片图库。
+
+With the build tools above and FFmpeg including libx264 and prores_ks, run `scripts/render-media.sh`. It renders the SwiftUI workspace and JavaFX mirror offscreen with sample data. English labels are confined to the demo. The script does not capture your desktop, phone or photo library.
+
+- **中英文演示 / Chinese and English demos**　`docs/media/` 包含截图、12 秒概览和每种语言各六段分章 GIF。两版无声视频分别为 `marketing/ScreenMoor-X.mp4` 和 `marketing/ScreenMoor-X-en.mp4`。只修改合成时可加 `--compose-only` 复用上次的离屏画面。
+  Stills, overview GIFs and six chapter GIFs per language go to `docs/media/`. The 12-second silent videos go to `marketing/`. Use `--compose-only` to reuse the last captures after changing the composition.
+- **黑猫动画 / USB Cat**　用 `--cat-only` 单独导出三秒循环动画。编辑 `scripts/USBCat.swift` 后检查首尾姿态，实际编码时省略重复的末帧。
+  Run with `--cat-only` for the three-second loop in `docs/media/usb-cat-loop.gif`, `target/ScreenMoor-Cat.mp4` and `target/ScreenMoor-Cat-Alpha.mov`. The renderer compares the boundary poses and omits the duplicate end frame.

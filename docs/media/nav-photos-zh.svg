@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="72" height="34" viewBox="0 0 72 34" role="img">
+  <title>照片</title>
+  <rect x=".5" y=".5" width="71" height="33" rx="16.5" fill="#f5f4ef" stroke="#d9d7cf"/>
+  <g transform="translate(11 8)" stroke="#242421" stroke-width="1.55" stroke-linejoin="round" stroke-linecap="round" fill="none"><rect x="2" y="2" width="14" height="14" rx="2.6"/><circle cx="6.5" cy="6.5" r="1.25"/><path d="m2.5 13 3.5-3.5 2.5 2.25 3.5-4 4 4"/></g>
+  <text x="48" y="21.8" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, PingFang SC, Noto Sans CJK SC, Helvetica, Arial, sans-serif" font-weight="600" font-size="13.5" fill="#242421">照片</text>
+</svg>

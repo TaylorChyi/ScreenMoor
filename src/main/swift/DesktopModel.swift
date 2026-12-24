@@ -1,0 +1,528 @@
+import AppKit
+import Combine
+import ImageIO
+
+struct DeviceMetrics: Decodable, Equatable {
+    struct Diagnostics: Decodable, Equatable {
+        var architecture, kernel: String?
+        var apiVersion: Int?
+        var hardware, abi: String?
+        var processors: Int?
+        var securityPatch, hdcVersion: String?
+        var health: Int?
+        var technology: String?
+        var microvolts, virtualWidth, virtualHeight, physicalWidth, physicalHeight: Int?
+        var swapTotalKiB, swapFreeKiB: Int?
+
+        var batteryHealth: String? {
+            switch health {
+            case 1: "正常"
+            case 2: "过热"
+            case 3: "电压过高"
+            case 4: "温度过低"
+            case 5: "失效"
+            default: nil
+            }
+        }
+    }
+
+    var batteryPercent, chargingStatus, temperatureTenths: Int?
+    var storageTotalKiB, storageUsedKiB, storageFreeKiB: Int?
+    var memoryTotalKiB, memoryAvailableKiB: Int?
+    var width, height, refreshRate: Int?
+    var foldStatus, systemVersion: String?
+    var uptimeMinutes: Int?
+    var diagnostics: Diagnostics?
+
+    var uptime: String? {
+        guard let minutes = uptimeMinutes else { return nil }
+        let days = minutes / 1440
+        let hours = (minutes / 60) % 24
+        return (days > 0 ? "\(days) 天 " : "") + (hours > 0 ? "\(hours) 小时 " : "") + "\(minutes % 60) 分钟"
+    }
+
+    var batteryDetail: String {
+        let state: String? = switch chargingStatus {
+        case 0, 2: "未充电"
+        case 1: "充电中"
+        case 3: "已充满"
+        default: nil
+        }
+        let temperature = temperatureTenths.map { String(format: "%.1f °C", Double($0) / 10) }
+        return [state, temperature].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    var foldDescription: String? {
+        switch foldStatus {
+        case "EXPAND": "已展开"
+        case "FOLD": "已折叠"
+        case "HALF_FOLD": "半折叠"
+        default: nil
+        }
+    }
+
+    var hasDisplay: Bool { (width != nil && height != nil) || refreshRate != nil || foldDescription != nil }
+    var hasResources: Bool { batteryPercent != nil || storageFreeKiB != nil || memoryAvailableKiB != nil }
+
+    static func capacity(_ kib: Int) -> String {
+        let bytes = Double(kib) * 1024
+        return bytes >= 1_000_000_000 ? String(format: "%.1f GB", bytes / 1_000_000_000)
+            : String(format: "%.0f MB", bytes / 1_000_000)
+    }
+}
+
+struct PhoneStatus: Codable, Equatable {
+    struct Details: Codable, Equatable {
+        let brand, modelNumber, system, osVersion: String
+    }
+
+    var session = 0
+    var model = ""
+    var online = false
+    var supported = false
+    var multiple = false
+    var waiting = false
+    var mirror = "idle"
+    var photos = "连接手机后，自动导入新照片和视频"
+    var syncing = false
+    var checked = ""
+    var details: Details?
+
+    var name: String { online ? (model.isEmpty ? "HarmonyOS" : model) : "连接华为手机" }
+    var inSession: Bool { mirror != "idle" && mirror != "stopping" }
+    var canProject: Bool { online && mirror != "stopping" }
+    var galleryRefreshHint: String {
+        guard supported else { return "刷新" }
+        let title = syncing ? "刷新手机图库" : "刷新图库并同步到 Apple 照片"
+        return [title, photos, checked.isEmpty ? "" : "上次检查  \(checked)"]
+            .filter { !$0.isEmpty }.joined(separator: "\n")
+    }
+    var projection: String {
+        switch mirror {
+        case "streaming": "投屏中"
+        case "failed": "连接失败"
+        case "no_video": "暂未收到画面"
+        case "connecting": "正在连接…"
+        case "stopping": "正在断开…"
+        default: waiting ? "等待解锁或切换应用" : "未投屏"
+        }
+    }
+}
+
+enum Page: String, CaseIterable {
+    case overview = "设备概览", gallery = "手机图库", files = "手机文件"
+    case mirror = "手机投屏"
+    var symbol: String {
+        switch self {
+        case .overview: "house"
+        case .gallery: "photo.on.rectangle"
+        case .files: "folder"
+        case .mirror: "rectangle.on.rectangle"
+        }
+    }
+}
+
+struct DesktopError: LocalizedError {
+    let errorDescription: String?
+    init(_ text: String) { errorDescription = text }
+}
+
+private struct Request: Encodable {
+    struct Original: Encodable {
+        var album, name: String
+        var modified, size: Int64
+        init(_ item: MediaAsset) {
+            album = item.album; name = item.name; modified = item.modified; size = item.size
+        }
+    }
+    var op: String
+    var folder: String?
+    var paths: [String]?
+    var items: [Original]?
+    var destination: String?
+    var id: Int = 0
+    var session: Int = 0
+}
+
+private struct Event: Decodable {
+    var id: Int?
+    var error: String?
+    var show: Bool?
+    var notice: String?
+}
+private struct Reply<T: Decodable>: Decodable { let value: T }
+
+@MainActor
+final class DesktopModel: ObservableObject {
+    @Published private(set) var status = PhoneStatus()
+    @Published private(set) var metrics: DeviceMetrics?
+    @Published private(set) var refreshingMetrics = false
+    @Published var page = Page.overview {
+        didSet { if page != .overview { versionTaps = 0 } }
+    }
+    @Published private(set) var developerMode: Bool
+    @Published private(set) var versionTaps = 0
+    private let preferences: UserDefaults
+    private var lastTap = -Double.infinity
+    static let tapsRequired = 7
+    static let tapTimeout: TimeInterval = 3
+
+    init(preferences: UserDefaults = .standard) {
+        self.preferences = preferences
+        developerMode = preferences.bool(forKey: "developerMode")
+    }
+
+    func tapSystemVersion(at time: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        guard page == .overview, status.online, !developerMode else { return }
+        versionTaps = time - lastTap < Self.tapTimeout ? versionTaps + 1 : 1
+        lastTap = time
+        if versionTaps == Self.tapsRequired {
+            versionTaps = 0
+            developerMode = true
+            preferences.set(true, forKey: "developerMode")
+        }
+    }
+
+    func exitDeveloperMode() {
+        developerMode = false
+        preferences.removeObject(forKey: "developerMode")
+        metrics?.diagnostics = nil
+    }
+
+    func clearVersionTaps() { versionTaps = 0 }
+    @Published var sidebar = true
+    @Published var transferring = false
+    private var activeFileCopies = 0
+    private var batchTransferActive = false
+    @Published var notice = ""
+    @Published var detecting = false
+    @Published var failed = false
+    private(set) var cacheID = UUID()
+    var show: (() -> Void)?
+    private let events = USBEvents()
+    private var nativeUSB = true
+    private var requested = false
+    private(set) var backgroundUpdatePending = false
+    private var closing = false
+    private var awaitingExit: (() -> Void)?
+    private var process: Process?
+    private var input: FileHandle?
+    private let writes = DispatchQueue(label: "ScreenMoor.Host")
+    private var lastID = 0
+    private var requests: [Int: CheckedContinuation<Data, Error>] = [:]
+
+    static var core: URL {
+        Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/ScreenMoorCore")
+    }
+
+    func start(backgroundUpdate: Bool = false) {
+        backgroundUpdatePending = backgroundUpdate
+        var first = true
+        let ok = events.start { [weak self] count in
+            guard let self else { return }
+            if first {
+                first = false
+                if self.backgroundUpdatePending { return }
+            }
+            self.backgroundUpdatePending = false
+            self.attachment(count)
+        }
+        if !ok {
+            nativeUSB = false
+            if !backgroundUpdate { attachment(1) }
+        }
+    }
+
+    func resumeInitialConnection() {
+        guard backgroundUpdatePending else { return }
+        backgroundUpdatePending = false
+        attachment(nativeUSB ? events.sessions.count : 1)
+    }
+
+    func attachment(_ count: Int) {
+        guard !closing else { return }
+        requested = count > 0
+        reset()
+        detecting = requested
+        failed = false
+        if process != nil { finishCore() }
+        else if requested { launch() }
+    }
+
+    private func reset() {
+        let old = requests
+        requests.removeAll()
+        for call in old.values { call.resume(throwing: DesktopError("手机连接已改变")) }
+        cacheID = UUID()
+        versionTaps = 0
+        metrics = nil
+        refreshingMetrics = false
+        status = PhoneStatus()
+        page = .overview
+        notice = ""
+    }
+
+    private func launch() {
+        guard process == nil, requested, !closing else { return }
+        failed = false
+        detecting = true
+        let task = Process(), stdin = Pipe(), stdout = Pipe()
+        task.environment = ProcessInfo.processInfo.environment.merging(
+            ["SCREENMOOR_THEME": Self.theme]) { _, current in current }
+        task.executableURL = Self.core
+        task.arguments = [nativeUSB ? "--desktop" : "--desktop-fallback"]
+        task.standardInput = stdin
+        task.standardOutput = stdout
+        task.standardError = FileHandle.nullDevice
+        task.terminationHandler = { [weak self] task in
+            DispatchQueue.main.async { self?.exited(task) }
+        }
+        do { try task.run() }
+        catch {
+            detecting = false
+            failed = true
+            notice = "未能启动手机连接服务"
+            return
+        }
+        process = task
+        input = stdin.fileHandleForWriting
+        // Read and frame newline-delimited messages away from the UI thread.
+        let stream = stdout.fileHandleForReading
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            Self.readEvents(stream) { [weak self] data in
+                DispatchQueue.main.async { [weak self] in
+                    guard self?.process === task, self?.input != nil else { return }
+                    self?.receive(data)
+                }
+            }
+        }
+    }
+
+    // FileHandle.read(upToCount:) can wait for a full buffer on Darwin pipes.
+    // Deliver small status lines immediately, even while the peer keeps its pipe open.
+    nonisolated static func readEvents(_ stream: FileHandle, deliver: (Data) -> Void) {
+        var buffer = Data()
+        while true {
+            let chunk = stream.availableData
+            guard !chunk.isEmpty else { return }
+            buffer.append(chunk)
+            while let end = buffer.firstIndex(of: 10) {
+                let line = buffer[..<end]
+                if line.starts(with: [83, 77, 32]) { deliver(Data(line.dropFirst(3))) }
+                buffer.removeSubrange(...end)
+            }
+        }
+    }
+
+    private static var theme: String {
+        NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? "dark" : "light"
+    }
+
+    func appearanceChanged() {
+        guard let pipe = input else { return }
+        let data = Data("{\"op\":\"theme-\(Self.theme)\"}\n".utf8)
+        writes.async { try? pipe.write(contentsOf: data) }
+    }
+
+    func retry() {
+        if process == nil { launch() }
+        else { attachment(1) }
+    }
+
+    func receive(_ data: Data) {
+        let decoder = JSONDecoder()
+        guard let event = try? decoder.decode(Event.self, from: data) else { return }
+        if let id = event.id {
+            let continuation = requests.removeValue(forKey: id)
+            if let error = event.error {
+                if let continuation { continuation.resume(throwing: DesktopError(error)) }
+                else { notice = error }
+            } else { continuation?.resume(returning: data) }
+        } else if event.show == true { show?() }
+        else if let note = event.notice { notice = note }
+        else if let state = try? decoder.decode(PhoneStatus.self, from: data) {
+            if status.session != state.session { reset() }
+            status = state
+            detecting = requested && !state.online && !state.multiple && nativeUSB
+            if state.mirror == "streaming" && notice.hasPrefix("请解锁手机") { notice = "" }
+        }
+    }
+
+    private func exited(_ task: Process) {
+        guard process === task else { return }
+        let unexpected = input != nil
+        input = nil
+        process = nil
+        if closing {
+            awaitingExit?()
+            awaitingExit = nil
+        } else if unexpected {
+            reset()
+            detecting = false
+            failed = true
+            notice = "连接服务已退出，可重新连接"
+        } else if requested { launch() }
+    }
+
+    private func finishCore() {
+        guard let pipe = input else { return }
+        input = nil
+        writes.async { try? pipe.close() }
+    }
+
+    func shutdown(_ completion: @escaping () -> Void) -> Bool {
+        closing = true
+        guard process != nil else { return true }
+        awaitingExit = completion
+        finishCore()
+        return false
+    }
+
+    private func send(_ command: Request) throws {
+        guard let pipe = input, status.online else { throw DesktopError("请先连接手机") }
+        var request = command
+        request.session = status.session
+        var packet = try JSONEncoder().encode(request)
+        packet.append(10)
+        let data = packet
+        writes.async { try? pipe.write(contentsOf: data) }
+    }
+
+    func action(_ op: String) {
+        notice = ""
+        do { try send(Request(op: op)) }
+        catch { notice = error.localizedDescription }
+    }
+
+    private func query<T: Decodable>(_ command: Request) async throws -> T {
+        try Task.checkCancellation()
+        lastID += 1
+        var req = command
+        req.id = lastID
+        let bytes = try await withCheckedThrowingContinuation { (reply: CheckedContinuation<Data, Error>) in
+            do {
+                try send(req)
+                requests[req.id] = reply
+            } catch { reply.resume(throwing: error) }
+        }
+        try Task.checkCancellation()
+        return try await Task.detached(priority: .userInitiated) {
+            try JSONDecoder().decode(Reply<T>.self, from: bytes).value
+        }.value
+    }
+
+    func refreshMetrics() async {
+        guard status.online, status.supported, page == .overview, !transferring, !refreshingMetrics else { return }
+        let session = cacheID
+        refreshingMetrics = true
+        let developer = developerMode
+        let snapshot: DeviceMetrics? = try? await query(Request(op: developer ? "developer-metrics" : "metrics"))
+        guard session == cacheID else { return }
+        refreshingMetrics = false
+        guard !Task.isCancelled, developer == developerMode else { return }
+        metrics = snapshot
+    }
+
+    func gallery() async throws -> [MediaAsset] { try await query(Request(op: "gallery")) }
+    func files(_ folder: String) async throws -> [PhoneFile] { try await query(Request(op: "files", folder: folder)) }
+
+    nonisolated static func thumbnail(_ source: URL, edge: Int) throws -> CGImage {
+        let options: [CFString:Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: edge,
+            kCGImageSourceShouldCacheImmediately: true
+        ]
+        guard let data = CGImageSourceCreateWithURL(source as CFURL, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(data, 0, options as CFDictionary)
+        else { throw DesktopError("此格式暂时无法预览，请保存原件") }
+        return image
+    }
+
+    func preview(_ asset: MediaAsset, edge: Int) async throws -> NSImage {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ScreenMoor-\(UUID())")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("original")
+        let _: Bool = try await query(Request(op: "preview", items: [.init(asset)], destination: file.path))
+        let cg = try await Task.detached(priority: .utility) { try Self.thumbnail(file, edge: edge) }.value
+        return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+    }
+
+    private func transfer(_ req: Request) async {
+        guard !transferring else { return }
+        batchTransferActive = true
+        transferring = true
+        defer {
+            batchTransferActive = false
+            transferring = activeFileCopies > 0
+        }
+        notice = "正在传输 \(req.items?.count ?? req.paths?.count ?? 0) 项…"
+        do { notice = try await query(req) }
+        catch { notice = error.localizedDescription }
+    }
+
+    private static func validFileComponent(_ value: String) -> Bool {
+        !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !value.hasPrefix(".") && !value.contains("/") &&
+        !value.contains("\\") && !value.contains(":") &&
+        !value.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
+    }
+
+    private func copyFileRequest(_ file: PhoneFile, from folder: String, to url: URL,
+                                 session: UUID, privatePreview: Bool) async throws {
+        guard session == cacheID, status.online else { throw DesktopError("手机连接已改变") }
+        guard !file.directory, Self.validFileComponent(file.name),
+              folder.isEmpty || folder.split(separator: "/", omittingEmptySubsequences: false)
+                .allSatisfy({ Self.validFileComponent(String($0)) })
+        else { throw DesktopError("文件或文件夹名称无效") }
+        guard url.isFileURL, url.path.hasPrefix("/"), !url.hasDirectoryPath,
+              !url.lastPathComponent.isEmpty else { throw DesktopError("目标文件路径无效") }
+        if privatePreview {
+            let parent = url.deletingLastPathComponent().standardizedFileURL
+            let temporary = FileManager.default.temporaryDirectory.standardizedFileURL
+            guard parent.deletingLastPathComponent() == temporary,
+                  !FileManager.default.isReadableFile(atPath: url.path),
+                  let attributes = try? FileManager.default.attributesOfItem(atPath: parent.path),
+                  attributes[.type] as? FileAttributeType == .typeDirectory,
+                  let permissions = attributes[.posixPermissions] as? NSNumber,
+                  permissions.intValue & 0o077 == 0
+            else { throw DesktopError("预览目录必须是私有临时文件夹") }
+        }
+        guard !batchTransferActive else { throw DesktopError("请等待传输完成") }
+        let progress = "正在存到 Mac…"
+        if !privatePreview {
+            activeFileCopies += 1
+            transferring = true
+            if activeFileCopies == 1 { notice = progress }
+        }
+        defer {
+            if !privatePreview {
+                activeFileCopies -= 1
+                transferring = batchTransferActive || activeFileCopies > 0
+                if !transferring && notice == progress { notice = "" }
+            }
+        }
+        let _: Bool = try await query(Request(op: "download-one", folder: folder,
+                                              paths: [file.name], destination: url.path))
+        guard session == cacheID else { throw DesktopError("手机连接已改变") }
+    }
+
+    func copyFile(_ file: PhoneFile, from folder: String, to url: URL, session: UUID) async throws {
+        try await copyFileRequest(file, from: folder, to: url, session: session, privatePreview: false)
+    }
+
+    func previewFile(_ file: PhoneFile, from folder: String, to url: URL, session: UUID) async throws {
+        try await copyFileRequest(file, from: folder, to: url, session: session, privatePreview: true)
+    }
+
+    func export(_ selection: [MediaAsset], to folder: URL) async {
+        await transfer(Request(op: "export", items: selection.map(Request.Original.init), destination: folder.path))
+    }
+    func upload(_ urls: [URL], to folder: String) async {
+        await transfer(Request(op: "upload", folder: folder, paths: urls.map(\.path)))
+    }
+    func download(_ selection: [PhoneFile], from folder: String, to destination: URL) async {
+        await transfer(Request(op: "download", folder: folder, paths: selection.map(\.name), destination: destination.path))
+    }
+}

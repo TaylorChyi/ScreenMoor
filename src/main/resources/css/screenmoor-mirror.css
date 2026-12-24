@@ -1,0 +1,82 @@
+/* ScreenMoor controls share the SwiftUI workspace's paper and graphite surfaces. */
+.mirror, .mirror-menu {
+    -paper: #fafaf8;
+    -video: #efefec;
+    -ink: #292927;
+    -muted: #676764;
+    -rule: #e2e2df;
+    -hover: #ebebe7;
+    -pressed: #ddddd8;
+    -live: #27825e;
+    -pending: #a56525;
+    -fx-font-family: "PingFang SC Regular";
+    -fx-font-size: 13px;
+    -fx-background-color: -paper;
+}
+.mirror:dark, .mirror-menu.night {
+    -paper: #252525;
+    -video: #1c1c1c;
+    -ink: #f2f2ef;
+    -muted: #b0b0ab;
+    -rule: #3b3b39;
+    -hover: #393937;
+    -pressed: #494947;
+    -live: #64c398;
+    -pending: #dcaa61;
+}
+.mirror .video, .mirror .waiting { -fx-background-color: -video; }
+.mirror .heading { -fx-text-fill: -ink; -fx-font-family: "PingFang SC Semibold"; -fx-font-size: 18px; }
+.mirror .hint, .mirror .connection, .mirror-menu .readout { -fx-text-fill: -muted; -fx-font-size: 12px; }
+.mirror .notice {
+    -fx-text-fill: -ink;
+    -fx-background-color: -paper;
+    -fx-background-radius: 10;
+    -fx-padding: 8 12;
+    -fx-effect: dropshadow(gaussian, rgba(0,0,0,0.18), 12, 0, 0, 2);
+}
+.mirror .mirror-bar {
+    -fx-padding: 0 10 0 16;
+    -fx-background-color: -paper;
+    -fx-border-color: -rule transparent transparent transparent;
+    -fx-border-width: 1 0 0 0;
+}
+.mirror .connection Circle { -fx-fill: -pending; }
+.mirror .connection:live Circle { -fx-fill: -live; }
+.mirror .mirror-tool {
+    -fx-background-color: transparent;
+    -fx-background-radius: 8;
+    -fx-background-insets: 0;
+    -fx-padding: 0;
+    -fx-min-width: 32;
+    -fx-pref-width: 32;
+    -fx-max-width: 32;
+    -fx-pref-height: 32;
+    -fx-content-display: graphic-only;
+    -fx-cursor: hand;
+}
+.mirror .mirror-tool:hover { -fx-background-color: -hover; }
+.mirror .mirror-tool:armed { -fx-background-color: -pressed; }
+.mirror .mirror-tool:focus-visible { -fx-border-color: -muted; -fx-border-radius: 8; }
+.mirror .mirror-tool:disabled { -fx-opacity: 0.33; }
+.mirror .glyph {
+    -fx-stroke: -ink;
+    -fx-stroke-width: 1.65;
+    -fx-stroke-line-cap: round;
+    -fx-stroke-line-join: round;
+    -fx-fill: transparent;
+}
+.mirror #more .glyph { -fx-stroke-width: 3.25; }
+.mirror-menu {
+    -fx-background-radius: 12;
+    -fx-padding: 6;
+    -fx-border-color: -rule;
+    -fx-border-radius: 12;
+}
+.mirror-menu .menu-item { -fx-background-radius: 6; -fx-padding: 6 10; }
+.mirror-menu .menu-item:focused { -fx-background-color: -hover; }
+.mirror-menu .menu-item .label { -fx-text-fill: -ink; }
+.mirror-menu .menu-item .accelerator-text, .mirror-menu .menu-item .readout { -fx-text-fill: -muted; }
+.mirror-menu .custom-menu-item:disabled { -fx-opacity: 1; }
+.mirror-menu .separator .line { -fx-border-color: -rule transparent transparent transparent; }
+.mirror .text-area { -fx-text-fill: -ink; -fx-control-inner-background: -video; -fx-prompt-text-fill: -muted; }
+.mirror .text-area .content { -fx-background-color: -video; }

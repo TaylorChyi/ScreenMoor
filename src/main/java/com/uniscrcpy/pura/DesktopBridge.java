@@ -1,0 +1,120 @@
+package com.uniscrcpy.pura;
+
+import com.uniscrcpy.adapter.harmony.*;
+import com.uniscrcpy.adapter.harmony.PhoneGallery.Asset;
+import javafx.application.Platform;
+import tools.jackson.databind.json.JsonMapper;
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.*;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.function.Consumer;
+
+/** Private stdio pipe from the signed Swift host. Never exposed via MCP or the command socket. */
+final class DesktopBridge {
+    record Request(long id, String op, long session, String folder, List<String> paths,
+                   List<Asset> items, String destination) {}
+    // Only send display fields to the desktop. DeviceInfo also contains the USB serial.
+    record Details(String brand, String modelNumber, String system, String osVersion) {
+        static Details from(AutoConnect.Identity phone) {
+            var device = phone.device();
+            return new Details(phone.brand(),phone.modelNumber(),device.platform().displayName(),device.osVersion());
+        }
+    }
+    record State(long session, String model, boolean online, boolean supported, boolean multiple,
+                 boolean waiting, String mirror, String photos, boolean syncing, String checked, Details details) {}
+    record Reply(long id, Object value, String error) {}
+    record Media(String album, String name, long size, long modified, boolean video) {
+        Media(Asset a) { this(a.album(),a.name(),a.size(),a.modified(),a.video()); }
+    }
+    static final JsonMapper JSON = JsonMapper.builder().build();
+    private final PrintStream pipe = System.out;
+    private final ExecutorService tasks = Executors.newSingleThreadExecutor(Thread.ofVirtual().factory());
+    private final ExecutorService images = Executors.newFixedThreadPool(3,Thread.ofVirtual().factory());
+    private final ExecutorService output = Executors.newSingleThreadExecutor(Thread.ofVirtual().factory());
+
+    void start(Consumer<Request> handle) {
+        Thread.startVirtualThread(() -> {
+            try (var reader = new BufferedReader(new InputStreamReader(System.in,StandardCharsets.UTF_8))) {
+                for (String line; (line = reader.readLine()) != null;) {
+                    var command = JSON.readValue(line,Request.class);
+                    Platform.runLater(() -> handle.accept(command));
+                }
+            } catch (Exception ignored) {
+                // A lost host must never leave a phone session or an import running.
+            } finally { Platform.runLater(Platform::exit); }
+        });
+    }
+    void send(Object value) {
+        if (!output.isShutdown()) output.execute(() -> pipe.println("SM "+JSON.writeValueAsString(value)));
+    }
+    void fail(Request q, String message) { send(new Reply(q.id(),null,message)); }
+    static boolean transfer(Request q) {
+        return Set.of("export","upload","download").contains(q.op());
+    }
+    void submit(Request q, HdcClient hdc, String serial, Runnable done) {
+        var worker = "preview".equals(q.op()) ? images : tasks;
+        worker.submit(() -> {
+            try {
+                var result = DeviceMetrics.isQuery(q.op()) ? DeviceMetrics.read(hdc,serial,"developer-metrics".equals(q.op()))
+                        : perform(q,new PhoneGallery(hdc,serial),new PhoneFiles(hdc,serial));
+                send(new Reply(q.id(),result,null));
+            } catch (Exception e) {
+                fail(q,reason(e));
+            } finally { Platform.runLater(done); }
+        });
+    }
+
+    private static String reason(Exception e) {
+        return e instanceof IOException && !(e instanceof FileSystemException) && e.getMessage()!=null
+                ? e.getMessage() : "操作未完成，请检查设备连接和文件权限";
+    }
+    static Object perform(Request q, PhoneGallery gallery, PhoneFiles files) throws IOException {
+        String dir = PhoneMcp.folder(q.folder()==null ? "" : q.folder());
+        return switch (q.op()) {
+            case "gallery" -> gallery.list().stream().map(Media::new).toList();
+            case "files" -> files.list(dir).stream().sorted(Comparator.comparing(PhoneFiles.Entry::directory)
+                    .reversed().thenComparing(PhoneFiles.Entry::name,String.CASE_INSENSITIVE_ORDER)).toList();
+            case "preview" -> {
+                Asset a = q.items().getFirst();
+                if (a.video() || a.size()>64L*1024*1024) throw new IOException("视频或大图请保存原件");
+                gallery.download(a,Path.of(q.destination()));
+                yield true;
+            }
+            case "export" -> each(q.items(),item ->
+                    gallery.download(item,Path.of(q.destination()).resolve(item.name())));
+            case "download" -> each(q.paths(),name -> {
+                var component = PhoneMcp.component(name);
+                files.download(dir+"/"+component,Path.of(q.destination()).resolve(component));
+            });
+            case "download-one" -> {
+                if (q.paths()==null || q.paths().size()!=1 || q.destination()==null)
+                    throw new IOException("下载参数无效");
+                var component = PhoneMcp.component(q.paths().getFirst());
+                // The host supplies the complete target path. PhoneFiles verifies the
+                // remote file, writes beside the target, and refuses to replace it.
+                files.download(dir+"/"+component,Path.of(q.destination()));
+                yield true;
+            }
+            case "upload" -> each(q.paths(),file -> files.upload(Path.of(file),dir));
+            default -> throw new IOException("未知操作");
+        };
+    }
+    interface Copy<T> { void accept(T item) throws IOException; }
+    static <T> String each(List<T> list, Copy<T> copy) {
+        int count=0;
+        String last="";
+        for (var entry:list) {
+            if (Thread.currentThread().isInterrupted()) break;
+            try { copy.accept(entry); count++; }
+            catch (IOException ex) { last=reason(ex); }
+        }
+        return count+" / "+list.size()+" 项传输成功"+(last.isEmpty() ? "" : " · "+last);
+    }
+    void close() { images.shutdownNow(); tasks.shutdownNow(); output.shutdownNow(); }
+    void await() throws InterruptedException {
+        images.awaitTermination(10,TimeUnit.SECONDS);
+        tasks.awaitTermination(10,TimeUnit.SECONDS);
+    }
+}

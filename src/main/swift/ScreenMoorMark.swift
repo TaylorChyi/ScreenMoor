@@ -1,0 +1,96 @@
+import CoreGraphics
+
+/// ScreenMoor's pair of screens. Render the same artwork at each point size
+/// so the sidebar and mirror can use transparent, appearance-aware variants.
+enum ScreenMoorMark {
+    enum Surface { case app, lightSidebar, darkSidebar }
+
+    static func image(pixels: Int, surface: Surface) -> CGImage {
+        let g = CGContext(data: nil, width: pixels, height: pixels, bitsPerComponent: 8,
+                          bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        let scale = CGFloat(pixels) / 100
+        g.translateBy(x: 0, y: CGFloat(pixels))
+        g.scaleBy(x: scale, y: -scale)
+        g.setLineJoin(.round)
+        g.setLineCap(.round)
+        let dark = surface == .darkSidebar
+        let ink = CGColor(gray: dark ? 0.985 : 0.083, alpha: 1)
+        let paper = CGColor(gray: dark ? 0.083 : 0.985, alpha: 1)
+        func box(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat, _ radius: CGFloat) -> CGPath {
+            CGPath(roundedRect: CGRect(x: x, y: y, width: w, height: h),
+                   cornerWidth: radius, cornerHeight: radius, transform: nil)
+        }
+        if surface == .app {
+            g.setFillColor(paper)
+            g.addPath(box(9.8, 9.8, 80.4, 80.4, 18))
+            g.fillPath()
+            g.translateBy(x: 50, y: 50)
+            let fit: CGFloat = pixels <= 32 ? 0.75 : 0.70
+            g.scaleBy(x: fit, y: fit)
+            g.translateBy(x: -50, y: -50)
+        }
+        g.setStrokeColor(ink)
+        func tilt(_ x: CGFloat, _ y: CGFloat, _ degrees: CGFloat, draw: () -> Void) {
+            g.saveGState()
+            g.translateBy(x: x, y: y)
+            g.rotate(by: degrees * .pi / 180)
+            g.translateBy(x: -x, y: -y)
+            draw()
+            g.restoreGState()
+        }
+        func screen(_ outline: CGPath, foreground: Bool = false) {
+            if foreground {
+                g.saveGState()
+                if surface != .app { g.setBlendMode(.clear) }
+                g.setLineWidth(12)
+                g.setStrokeColor(paper)
+                g.addPath(outline)
+                g.strokePath()
+                g.restoreGState()
+            }
+            g.setFillColor(paper)
+            g.setLineWidth(pixels <= 16 ? 7 : 5.5)
+            g.addPath(outline)
+            g.drawPath(using: .fillStroke)
+            g.setFillColor(ink)
+        }
+        func eye(_ x: CGFloat, _ y: CGFloat, _ rx: CGFloat, _ ry: CGFloat) {
+            g.fillEllipse(in: CGRect(x: x-rx, y: y-ry, width: 2*rx, height: 2*ry))
+        }
+        func smile(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ depth: CGFloat, _ weight: CGFloat) {
+            g.move(to: CGPoint(x: x, y: y))
+            g.addQuadCurve(to: CGPoint(x: x+w, y: y), control: CGPoint(x: x+w/2, y: y+depth))
+            g.setLineWidth(weight)
+            g.strokePath()
+        }
+        tilt(39, 50, -5) {
+            screen(box(10, 22, 61, 45, 8))
+            eye(30, 41, 3.3, 5.1)
+            eye(48, 41, 3.3, 5.1)
+            smile(32, 52, 14, 8, 4.1)
+            g.move(to: CGPoint(x: 4, y: 75))
+            g.addQuadCurve(to: CGPoint(x: 15, y: 82), control: CGPoint(x: 6, y: 82))
+            g.addLine(to: CGPoint(x: 67, y: 82))
+            g.addLine(to: CGPoint(x: 67, y: 75))
+            g.closePath()
+            g.setLineWidth(3.5)
+            g.drawPath(using: .fillStroke)
+        }
+        tilt(75, 64, 7) {
+            screen(box(59, 40, 31, 47, 7), foreground: true)
+            if pixels > 16 {
+                eye(68, 59, 2.55, 3.7)
+                eye(79, 59, 2.55, 3.7)
+                smile(70, 71, 9, 5, 3.7)
+            }
+        }
+        g.move(to: CGPoint(x: 78, y: 25))
+        g.addLine(to: CGPoint(x: 84, y: 15))
+        g.move(to: CGPoint(x: 84, y: 33))
+        g.addLine(to: CGPoint(x: 94, y: 30))
+        g.setLineWidth(4.5)
+        g.strokePath()
+        return g.makeImage()!
+    }
+}

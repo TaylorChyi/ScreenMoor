@@ -1,0 +1,240 @@
+package com.uniscrcpy.ui;
+
+import javafx.animation.PauseTransition;
+import javafx.css.PseudoClass;
+import javafx.geometry.Pos;
+import javafx.geometry.Side;
+import javafx.scene.control.*;
+import javafx.scene.image.Image;
+import javafx.scene.image.ImageView;
+import javafx.scene.layout.*;
+import javafx.scene.shape.Circle;
+import javafx.scene.shape.SVGPath;
+import javafx.stage.Screen;
+import javafx.stage.Stage;
+import javafx.util.Duration;
+
+import java.util.List;
+
+import static com.uniscrcpy.util.I18n.t;
+
+/** ScreenMoor's USB viewer. All pointer coordinates stay local to the unpadded image. */
+final class ScreenMoorMirror extends VBox {
+    static final int BAR_HEIGHT = 50;
+    private static final PseudoClass DARK = PseudoClass.getPseudoClass("dark");
+    static final String STYLE = ScreenMoorMirror.class.getResource("/css/screenmoor-mirror.css").toExternalForm();
+    private static final String BACK = "M13 3 L6 10 L13 17";
+    private static final String HOME = "M2 9 L10 2 L18 9 V16 Q18 18 16 18 H12 V12 H8 V18 H4 Q2 18 2 16 Z";
+    private static final String RECENT = "M3 12 V4 Q3 2 5 2 H14 M8 6 H17 Q19 6 19 8 V16 Q19 18 17 18 H8 Q6 18 6 16 V8 Q6 6 8 6Z";
+    private static final String CAMERA = "M4 6 H6 L8 3 H12 L14 6 H16 Q19 6 19 9 V15 Q19 17 16 17 H4 Q1 17 1 15 V9 Q1 6 4 6Z M13.5 11 A3.5 3.5 0 1 1 6.5 11 A3.5 3.5 0 1 1 13.5 11Z";
+    private static final String ROTATE = "M3 8 A7.5 7.5 0 1 1 5 16 M3 2 V8 H9";
+    private static final String MORE = "M3 10 h0.1 M10 10 h0.1 M17 10 h0.1";
+
+    final StackPane display = new StackPane();
+    private final Label connection = new Label();
+    private final Label title = new Label();
+    private final Label hint = new Label();
+    private final ImageView mark = new ImageView();
+    private final VBox placeholder = new VBox(8, mark, title, hint);
+    private final Label toast = new Label();
+    private final PauseTransition timeout = new PauseTransition(Duration.seconds(3));
+    private final ContextMenu menu = new ContextMenu();
+    private final Label statistics = new Label("等待画面");
+    private final Tooltip stateTip = new Tooltip();
+    private final HBox controls = new HBox(4);
+    private final Button more;
+    private final SideToolbar.Actions actions;
+    private final List<SideToolbar.MenuEntry> entries;
+
+    ScreenMoorMirror(ImageView image, SideToolbar.Actions actions, List<SideToolbar.MenuEntry> entries, boolean dark) {
+        this.actions = actions;
+        this.entries = entries;
+        getStylesheets().add(STYLE);
+        getStyleClass().add("mirror");
+        display.getStyleClass().add("video");
+        display.setMinSize(0, 0);
+        display.setPrefSize(0, 0);
+        setVgrow(display, Priority.ALWAYS);
+        image.setPreserveRatio(true);
+        image.fitWidthProperty().bind(display.widthProperty());
+        image.fitHeightProperty().bind(display.heightProperty());
+        image.imageProperty().addListener((o, old, frame) -> {
+            if (frame != null) videoReady();
+        });
+        mark.setFitWidth(72);
+        mark.setPreserveRatio(true);
+        VBox.setMargin(mark, new javafx.geometry.Insets(0, 0, 10, 0));
+        placeholder.setAlignment(Pos.CENTER);
+        placeholder.getStyleClass().add("waiting");
+        title.getStyleClass().add("heading");
+        hint.getStyleClass().add("hint");
+        toast.getStyleClass().add("notice");
+        toast.setVisible(false);
+        toast.setMouseTransparent(true);
+        toast.maxWidthProperty().bind(display.widthProperty().subtract(24));
+        toast.setWrapText(true);
+        StackPane.setAlignment(toast, Pos.BOTTOM_CENTER);
+        StackPane.setMargin(toast, new javafx.geometry.Insets(0, 0, 14, 0));
+        timeout.setOnFinished(e -> toast.setVisible(false));
+        display.getChildren().addAll(image, placeholder, toast);
+
+        connection.setGraphic(new Circle(3.5));
+        connection.setGraphicTextGap(7);
+        connection.setTooltip(stateTip);
+        connection.getStyleClass().add("connection");
+        connection.contentDisplayProperty().bind(javafx.beans.binding.Bindings.when(widthProperty().lessThan(332))
+                .then(ContentDisplay.GRAPHIC_ONLY).otherwise(ContentDisplay.LEFT));
+        var left = new Region();
+        var right = new Region();
+        HBox.setHgrow(left, Priority.ALWAYS);
+        HBox.setHgrow(right, Priority.ALWAYS);
+        more = tool("更多", MORE, this::toggleMenu);
+        more.setId("more");
+        controls.setAlignment(Pos.CENTER);
+        controls.getChildren().addAll(tool(t("st.back"), BACK, actions.onBack()),
+                tool(t("st.home"), HOME, actions.onHome()), tool(t("st.recent"), RECENT, actions.onRecent()));
+        var camera = tool(t("st.shot"), CAMERA, actions.onScreenshot());
+        var rotate = tool(t("st.rotate"), ROTATE, actions.onRotate());
+        camera.disableProperty().bind(controls.disableProperty());
+        rotate.disableProperty().bind(controls.disableProperty());
+        var bar = new HBox(4, connection, left, controls, right, camera, rotate, more);
+        bar.setAlignment(Pos.CENTER_LEFT);
+        bar.getStyleClass().add("mirror-bar");
+        bar.setMinHeight(BAR_HEIGHT);
+        bar.setMaxHeight(BAR_HEIGHT);
+        bar.setPrefHeight(BAR_HEIGHT);
+        getChildren().addAll(display, bar);
+        menu.getStyleClass().add("mirror-menu");
+        menu.getScene().getStylesheets().add(STYLE);
+        statistics.getStyleClass().add("readout");
+        setDark(dark);
+        waiting("连接中", "正在连接手机", "请保持手机解锁");
+    }
+
+    void setDark(boolean dark) {
+        pseudoClassStateChanged(DARK, dark);
+        menu.getStyleClass().remove("night");
+        if (dark) menu.getStyleClass().add("night");
+        var asset = getClass().getResource(dark ? "/brand/dark.png" : "/brand/light.png");
+        if (asset != null) mark.setImage(new Image(asset.toExternalForm()));
+    }
+
+    private Button tool(String name, String path, Runnable action) {
+        var glyph = new SVGPath();
+        glyph.setContent(path);
+        glyph.getStyleClass().add("glyph");
+        var button = new Button("", glyph);
+        button.getStyleClass().add("mirror-tool");
+        button.setAccessibleText(name);
+        button.setFocusTraversable(false);
+        String shortcut = entries.stream().filter(e -> e.action() == action && e.shortcutText() != null)
+                .map(e -> "   " + e.shortcutText()).findFirst().orElse("");
+        button.setTooltip(new Tooltip(name + shortcut));
+        button.setOnAction(e -> action.run());
+        return button;
+    }
+
+    private void toggleMenu() {
+        if (menu.isShowing()) { menu.hide(); return; }
+        menu.getItems().clear();
+        item(actions.onToggleTop(), actions.topState().getAsBoolean() ? "取消置顶" : "窗口置顶");
+        item(actions.onPaste(), "粘贴到手机");
+        item(actions.onTextInput(), "输入文字…");
+        menu.getItems().add(new SeparatorMenuItem());
+        item(actions.onVolumeUp(), "调高音量");
+        item(actions.onVolumeDown(), "调低音量");
+        item(actions.onPower(), "电源键");
+        menu.getItems().add(new SeparatorMenuItem());
+        item(actions.onAbout(), "关于 ScreenMoor");
+        item(actions.onClose(), "结束投屏");
+        var footer = new CustomMenuItem(statistics, false);
+        footer.setDisable(true);
+        menu.getItems().addAll(new SeparatorMenuItem(), footer);
+        menu.show(more, Side.TOP, 0, -4);
+    }
+
+    private void item(Runnable action, String label) {
+        var item = new MenuItem(label);
+        if (action != actions.onAbout() && action != actions.onClose() && action != actions.onToggleTop())
+            item.setDisable(controls.isDisabled());
+        item.setOnAction(e -> action.run());
+        entries.stream().filter(e -> e.action() == action && e.shortcut() != null).findFirst()
+                .ifPresent(e -> item.setAccelerator(e.shortcut()));
+        menu.getItems().add(item);
+    }
+
+    private void state(String text) {
+        connection.setText(text);
+        connection.setAccessibleText(text);
+        stateTip.setText(text);
+    }
+
+    private void waiting(String state, String heading, String explanation) {
+        state(state);
+        controls.setDisable(true);
+        title.setText(heading);
+        hint.setText(explanation);
+        placeholder.setVisible(true);
+        connection.pseudoClassStateChanged(PseudoClass.getPseudoClass("live"), false);
+        statistics.setText(heading);
+    }
+
+    void videoReady() {
+        state("投屏中");
+        if (placeholder.isVisible()) statistics.setText("正在统计…");
+        controls.setDisable(false);
+        placeholder.setVisible(false);
+        connection.pseudoClassStateChanged(PseudoClass.getPseudoClass("live"), true);
+    }
+
+    void sessionMessage(String text) {
+        if (text.startsWith("FPS ")) {
+            if (!placeholder.isVisible()) statistics.setText(text.replace(" | ", "   ·   "));
+        } else if (text.startsWith("连接中断")) {
+            waiting("重连中", "连接已中断", "正在重新连接手机…");
+        } else if (text.contains("设备侧无画面输出")) {
+            waiting("等待中", "暂未收到画面", "请解锁手机，或切换到其他应用");
+        } else if (text.startsWith("连接失败") || text.equals("已断开")) {
+            waiting("已断开", "无法连接手机", "请检查 USB 连接后重新投屏");
+        }
+    }
+
+    void feedback(String key, String message) {
+        switch (key) {
+            case "mw.init" -> { }
+            case "mw.startFail" -> waiting("已断开", "无法开始投屏", "请检查手机授权后重新投屏");
+            default -> {
+                toast.setText(message);
+                toast.setVisible(true);
+                timeout.playFromStart();
+            }
+        }
+    }
+
+    void about() { feedback("about", "ScreenMoor  ·  基于 uniscrcpy 开发"); }
+
+    // Conserve the video long edge across rotations. Window decoration and footer are never swapped.
+    static double[] videoSize(double ratio, double longEdge, double maxWidth, double maxHeight) {
+        double h = Math.min(Math.min(maxWidth / ratio, maxHeight), longEdge / Math.max(1, ratio));
+        return new double[]{Math.round(h * ratio), Math.round(h)};
+    }
+
+    void fit(Stage window, double ratio) {
+        if (window.isMaximized() || window.isFullScreen()) return;
+        var screens = Screen.getScreensForRectangle(window.getX(), window.getY(), window.getWidth(), window.getHeight());
+        var bounds = (screens.isEmpty() ? Screen.getPrimary() : screens.getFirst()).getVisualBounds();
+        double border = window.getWidth() - getScene().getWidth();
+        double header = window.getHeight() - getScene().getHeight();
+        double edge = Math.max(getScene().getWidth(), getScene().getHeight() - BAR_HEIGHT);
+        double[] size = videoSize(ratio, Math.max(edge, 280), bounds.getWidth() - 24 - border,
+                bounds.getHeight() - 24 - header - BAR_HEIGHT);
+        window.setWidth(Math.max(window.getMinWidth(), size[0] + border));
+        window.setHeight(Math.max(window.getMinHeight(), size[1] + header + BAR_HEIGHT));
+        MirrorWindow.clampIntoVisualBounds(window);
+    }
+
+    void dispose() {
+        timeout.stop();
+        menu.hide();
+    }
+}

@@ -1,0 +1,54 @@
+package com.uniscrcpy.pura;
+
+import com.uniscrcpy.adapter.harmony.PhoneGallery.Asset;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import static org.junit.jupiter.api.Assertions.*;
+
+class PhotoSyncTest {
+    @Test void libraryConfigRequiresOneAbsoluteAvailableBundle(@TempDir Path tmp) throws Exception {
+        var config = tmp.resolve("photos-library.path");
+        var library = Files.createDirectory(tmp.resolve("My Photos.photoslibrary"));
+        assertNull(PhotoSync.configuredLibrary(config));
+        Files.writeString(config, library + "\n");
+        assertEquals(library, PhotoSync.configuredLibrary(config));
+        Files.writeString(config, library + "\n" + library + "\n");
+        assertNull(PhotoSync.configuredLibrary(config));
+        Files.writeString(config, "relative.photoslibrary\n");
+        assertNull(PhotoSync.configuredLibrary(config));
+        Files.writeString(config, tmp.resolve("missing.photoslibrary") + "\n");
+        assertNull(PhotoSync.configuredLibrary(config));
+        Files.writeString(config, tmp + "\n");
+        assertNull(PhotoSync.configuredLibrary(config));
+        Files.writeString(config, library + " \n");
+        assertNull(PhotoSync.configuredLibrary(config));
+    }
+
+    @Test void focusMustBelongToAnUnlockedApp() {
+        String prefix = "Focus window: 14\n";
+        assertTrue(AutoConnect.safeFocus(prefix + "Clock a b 14 d 0 g 1"));
+        for (String app : new String[]{"SCBScreenLock14", "WeChat", "com.tencent.mm", "KeyGuard"})
+            assertFalse(AutoConnect.safeFocus(prefix + app + " a b 14 d 0 g 1"));
+        assertFalse(AutoConnect.safeFocus(prefix+"Clock a b 19 d 0 g 1"));
+        assertFalse(AutoConnect.safeFocus(""));
+    }
+
+    @Test void confirmedReceiptsPersistAcrossConnections(@TempDir Path tmp) throws Exception {
+        var file = tmp.resolve("receipts");
+        var a = new Asset("旅行","海边.jpg",3,123);
+        var id = PhotoSync.key("phone-one",a);
+        var hash = com.uniscrcpy.adapter.harmony.PhoneGallery.digest(Files.writeString(tmp.resolve("original"),"abc"));
+        var one = new PhotoSync.Receipts(file);
+        assertFalse(one.known(id));
+        one.record(id,hash);
+        var two = new PhotoSync.Receipts(file);
+        assertTrue(two.known(id));
+        assertFalse(two.known(PhotoSync.key("phone-one",new Asset(a.album(),a.name(),3,124))));
+        assertFalse(two.known(PhotoSync.key("phone-two",a)));
+        assertTrue(two.confirmed(hash));
+        assertFalse(Files.readString(file).contains(a.name()));
+        assertFalse(Files.readString(file).contains("phone-one"));
+    }
+}

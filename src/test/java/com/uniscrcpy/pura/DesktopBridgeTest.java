@@ -1,0 +1,72 @@
+package com.uniscrcpy.pura;
+
+import com.uniscrcpy.adapter.harmony.HdcClient;
+import com.uniscrcpy.adapter.harmony.PhoneFiles;
+import com.uniscrcpy.adapter.harmony.PhoneGallery.Asset;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import static org.junit.jupiter.api.Assertions.*;
+
+class DesktopBridgeTest {
+    @Test void wireFormatSupportsNativeGalleryAndRejectsMisplacedPaths() {
+        var media = new Asset("相机","IMG_42.mp4",948,12345);
+        assertTrue(new DesktopBridge.Media(media).video());
+        var q = DesktopBridge.JSON.readValue("""
+                {"id":81,"session":1,"op":"export","items":[{"album":"相机","name":"IMG_42.mp4","size":948,"modified":12345}],"destination":"/tmp"}
+                """, DesktopBridge.Request.class);
+        assertEquals(List.of(media),q.items());
+        assertTrue(DesktopBridge.transfer(q));
+        var bad = new DesktopBridge.Request(1,"files",1,"Download/../other",null,null,null);
+        assertThrows(IOException.class,() -> DesktopBridge.perform(bad,null,null));
+        var q2 = new DesktopBridge.Request(2,"preview",1,"",null,List.of(media),"/tmp");
+        assertThrows(IOException.class,() -> DesktopBridge.perform(q2,null,null));
+        var other = new DesktopBridge.Request(3,"unknown",1,"",null,null,null);
+        assertThrows(IOException.class,() -> DesktopBridge.perform(other,null,null));
+    }
+    @Test void batchReportsIncompleteTransfers() {
+        assertEquals("2 / 3 项传输成功 · 已存在", DesktopBridge.each(List.of(1,2,3), item -> {
+            if (item==2) throw new IOException("已存在");
+        }));
+    }
+    @Test void exactFileDownloadRejectsInvalidRemoteNamesAndFolders() {
+        var badName = new DesktopBridge.Request(4,"download-one",1,"Download",
+                List.of("../other"),null,"/tmp/other");
+        assertFalse(DesktopBridge.transfer(badName));
+        assertThrows(IOException.class,() -> DesktopBridge.perform(badName,null,null));
+        var badFolder = new DesktopBridge.Request(5,"download-one",1,"Download/../other",
+                List.of("file.pdf"),null,"/tmp/file.pdf");
+        assertThrows(IOException.class,() -> DesktopBridge.perform(badFolder,null,null));
+        var multiple = new DesktopBridge.Request(6,"download-one",1,"Download",
+                List.of("one","two"),null,"/tmp/file.pdf");
+        assertThrows(IOException.class,() -> DesktopBridge.perform(multiple,null,null));
+    }
+
+    @Test void promisedFileUsesFindersDestinationWithoutReplacingIt(@TempDir Path dir) throws IOException {
+        // Only emulate the file type probes, byte count and recv used by PhoneFiles.
+        var hdc = Files.writeString(dir.resolve("test-hdc"), """
+                #!/bin/sh
+                case "$3 $4" in
+                    "shell stat "*) printf 4 ;;
+                    "shell if "*"/Download/Trip.pdf"*) printf F ;;
+                    "shell if "*) printf D ;;
+                    "file recv") test "$5" = "/storage/media/100/local/files/Docs/Download/Trip.pdf" || exit 2
+                                 printf demo > "$6" ;;
+                    *) exit 1 ;;
+                esac
+                """);
+        assertTrue(hdc.toFile().setExecutable(true, true));
+        var files = new PhoneFiles(new HdcClient(hdc), "demo");
+        var target = dir.resolve("Trip 2.pdf");
+        var request = new DesktopBridge.Request(7,"download-one",1,"Download",
+                List.of("Trip.pdf"), null, target.toString());
+        assertEquals(true, DesktopBridge.perform(request, null, files));
+        assertEquals("demo", Files.readString(target));
+        Files.writeString(target, "existing");
+        assertThrows(IOException.class, () -> DesktopBridge.perform(request, null, files));
+        assertEquals("existing", Files.readString(target));
+    }
+}

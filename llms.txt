@@ -1,0 +1,20 @@
+# ScreenMoor
+
+> ScreenMoor is a local macOS app for Huawei HarmonyOS phones. It mirrors and controls an authorized phone over USB, imports original media into Apple Photos, and transfers files. 华为鸿蒙手机连接 Mac 后自动投屏、反控、浏览图库、单向导入 Apple 照片和双向传文件。
+
+## Documentation
+
+- [中文 README](README.md) — 使用场景、权限、设备限制和开发来源。
+- [English README](README.en.md) — Product overview, screenshots and privacy boundaries.
+- [Project guide](AGENTS.md#setup) — Apple Silicon, macOS 27, HDC, hosScrcpy, USB detection, Photos and MCP.
+- [Local MCP tools](AGENTS.md#mcp) — Scope, example arguments and connection checks.
+- [License](LICENSE) and [component notices](THIRD-PARTY-NOTICES.md) — Apache 2.0 source with separate component terms.
+- [Upstream uniscrcpy](https://github.com/taxiao213/uniscrcpy/tree/850da232bde10332403071f3490d6f0f25acb160) — Original connection, decoder and control work by taxiao213.
+
+## Scope
+
+- Development device was a Huawei Pura X. Additional models need verification. Requires a physical USB data connection, phone authorization and HDC support. ADB-only phones are outside scope.
+- Source distribution only. Huawei HDC and hosScrcpy are separate requirements. ScreenMoor is independent of Huawei, Apple and the upstream author.
+- SwiftUI and AppKit workspace, IOKit watcher, JavaFX mirror, PhotoKit import into the macOS System Photo Library. No propagated deletions. No calendar, reminder or note synchronization.
+- Optional stdio MCP tools are pura_status, pura_window, pura_gallery, pura_export, pura_files, pura_receive and pura_send. No arbitrary shell, device unlock or frame streaming to the client.
+- Screenshots and video use rendered application views with sample data. They do not measure connection speed or demonstrate model compatibility.

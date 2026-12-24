@@ -1,0 +1,231 @@
+import SwiftUI
+import Foundation
+
+@main
+enum DesktopTest {
+    @MainActor static func checkDeviceMetrics() throws {
+        let json = Data(#"""
+            {"batteryPercent":71,"chargingStatus":1,"temperatureTenths":298,
+             "storageTotalKiB":235000000,"storageFreeKiB":190000000,"storageUsedKiB":44000000,
+             "memoryTotalKiB":11600000,"memoryAvailableKiB":0,"width":1260,"height":2720,
+             "refreshRate":90,"foldStatus":"EXPAND","systemVersion":"7.0.0","uptimeMinutes":1501,
+             "diagnostics":{"architecture":"aarch64","kernel":null,"apiVersion":23,"health":1}}
+            """#.utf8)
+        var metrics = try JSONDecoder().decode(DeviceMetrics.self, from: json)
+        precondition(metrics.batteryDetail == "充电中 · 29.8 °C")
+        precondition(metrics.hasDisplay && metrics.foldDescription == "已展开")
+        precondition(metrics.diagnostics?.apiVersion == 23 && metrics.diagnostics?.kernel == nil)
+        precondition(metrics.systemVersion == "7.0.0" && metrics.uptime == "1 天 1 小时 1 分钟")
+        precondition(metrics.diagnostics?.batteryHealth == "正常")
+        precondition(metrics.memoryAvailableKiB == 0 && DeviceMetrics.capacity(0) == "0 MB")
+        precondition(DeviceMetrics.capacity(1_000_000) == "1.0 GB")
+        precondition(DeviceMetrics.capacity(190_000_000) == "194.6 GB")
+        metrics.chargingStatus = 3
+        metrics.temperatureTenths = nil
+        precondition(metrics.batteryDetail == "已充满")
+        let partial = try JSONDecoder().decode(DeviceMetrics.self, from: Data(#"{"foldStatus":"UNKNOWN"}"#.utf8))
+        precondition(!partial.hasDisplay && partial.batteryDetail.isEmpty)
+
+        let suite = "ScreenMoor.Tests.\(UUID().uuidString)"
+        let preferences = UserDefaults(suiteName: suite)!
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let model = DesktopModel(preferences: preferences)
+        model.tapSystemVersion(at: 0)
+        precondition(!model.developerMode && model.versionTaps == 0)
+        model.receive(try JSONEncoder().encode(PhoneStatus(session: 1, online: true, supported: true)))
+        for i in 1...6 { model.tapSystemVersion(at: Double(i)) }
+        precondition(!model.developerMode && model.versionTaps == 6)
+        model.tapSystemVersion(at: 9)
+        precondition(model.versionTaps == 1)
+        model.page = .gallery
+        model.page = .overview
+        precondition(model.versionTaps == 0)
+        for i in 10...16 { model.tapSystemVersion(at: Double(i)) }
+        precondition(model.developerMode && model.versionTaps == 0)
+        model.attachment(0)
+        precondition(model.developerMode && model.metrics == nil)
+        let relaunched = DesktopModel(preferences: preferences)
+        precondition(relaunched.developerMode)
+        relaunched.exitDeveloperMode()
+        precondition(!relaunched.developerMode && !DesktopModel(preferences: preferences).developerMode)
+    }
+
+    static func checkGalleryLayout() {
+        let empty = GalleryLayout(width: 0, count: 0, ratios: [:])
+        precondition(empty.height == 0 && empty.visibleIndices(in: 0...500).isEmpty)
+
+        let ratios: [Int: CGFloat] = [0: 2, 1: 0.6, 2: 1, 3: 1.5, 12: 10, 90: 0.1, 209: 2]
+        let gallery = GalleryLayout(width: 793, count: 210, ratios: ratios)
+        let frames = gallery.frames
+        precondition(frames.prefix(4).allSatisfy { $0.minY == 0 })
+        precondition(frames[4].minX == frames[1].minX && frames[4].minY < frames[0].maxY)
+        precondition(frames[4].minY > frames[1].maxY)
+        precondition(gallery.height == frames.map(\.maxY).max())
+        precondition(gallery.visibleIndices(in: 0...537).count < 20)
+        precondition(gallery.visibleIndices(in: (gallery.height - 537)...gallery.height).contains(209))
+        let narrow = GalleryLayout(width: 567, count: 210, ratios: ratios)
+        precondition(narrow.frames.filter { $0.minY == 0 }.count == 3)
+        let small = GalleryLayout(width: 793, count: 210, ratios: ratios, zoom: -3)
+        let large = GalleryLayout(width: 567, count: 210, ratios: ratios, zoom: 2)
+        precondition(small.columns == 7 && large.columns == 1)
+        for layout in [gallery, narrow, small, large] {
+            var seen = Set<Int>()
+            for y in stride(from: CGFloat.zero, to: layout.height, by: 257) {
+                let range = y...(y + 537)
+                let indices = layout.visibleIndices(in: range)
+                let expected = layout.frames.indices.filter {
+                    let frame = layout.frames[$0]
+                    return range.overlaps(frame.minY...frame.maxY)
+                }
+                precondition(indices == expected)
+                seen.formUnion(indices)
+            }
+            precondition(seen == Set(0..<210))
+        }
+    }
+
+    static func checkGallerySelection() {
+        var selection = GallerySelection()
+        selection.select(2)
+        selection.select(8, modifiers: .command)
+        precondition(selection.indices == [2, 8] && selection.current == 8)
+        selection.select(5, modifiers: .shift)
+        precondition(selection.indices == IndexSet(integersIn: 5...8))
+        selection.move(1, count: 10, extend: true)
+        precondition(selection.indices == [6, 7, 8])
+        selection.select(6, modifiers: .command)
+        precondition(selection.indices == [7, 8] && selection.current == 8)
+        selection.move(1, count: 10)
+        selection.move(1, count: 10)
+        precondition(selection.indices == [9] && selection.current == 9)
+        selection.selectAll(count: 210)
+        precondition(selection.indices.count == 210 && selection.indices.contains(209))
+        selection.select(0)
+        selection.select(0, modifiers: .command)
+        precondition(selection.indices.isEmpty && selection.current == nil)
+    }
+
+    @MainActor static func main() throws {
+        try checkDeviceMetrics()
+        checkGalleryLayout()
+        checkGallerySelection()
+        let pipe = Pipe()
+        let done = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            DesktopModel.readEvents(pipe.fileHandleForReading) { data in
+                precondition(data == Data("early".utf8))
+                done.signal()
+            }
+        }
+        try pipe.fileHandleForWriting.write(contentsOf: Data("log output\nSM ear".utf8))
+        try pipe.fileHandleForWriting.write(contentsOf: Data("ly\n".utf8))
+        precondition(done.wait(timeout: .now()+2) == .success, "status must reach SwiftUI before EOF")
+        try pipe.fileHandleForWriting.close()
+        let m = DesktopModel()
+        precondition(!m.status.online && m.page == .overview)
+        // Page order also determines the existing ⌘1, ⌘2 and ⌘3 menu shortcuts.
+        precondition(Page.allCases == [.overview, .gallery, .files, .mirror])
+        precondition(!m.status.canProject)
+        let usb = USBEvents()
+        var counts: [Int] = []
+        precondition(usb.start { counts.append($0) })
+        precondition(counts == [USBEvents.probe()])
+        let background = DesktopModel()
+        background.start(backgroundUpdate: true)
+        precondition(background.backgroundUpdatePending && !background.status.online)
+        precondition(background.shutdown {} == true)
+        var first = PhoneStatus(session: 1,model: "Test phone",online: true,supported: true,waiting: true)
+        first.details = .init(brand: "HUAWEI", modelNumber: "DEMO-01", system: "HarmonyOS", osVersion: "6.0")
+        m.receive(try JSONEncoder().encode(first))
+        precondition(m.status.projection.contains("解锁") && m.status.canProject)
+        precondition(m.status.details == first.details && m.page == .overview)
+        let lastID = m.cacheID
+        m.page = .gallery
+        var live = first
+        live.waiting = false
+        live.mirror = "streaming"
+        live.checked = "11:23:54"
+        m.receive(try JSONEncoder().encode(live))
+        precondition(m.status.inSession && m.status.projection == "投屏中" && m.status.checked == live.checked)
+        precondition(m.page == .gallery && m.cacheID == lastID)
+        m.receive(Data(#"{"notice":"已完成"}"#.utf8))
+        precondition(m.notice == "已完成")
+        m.receive(Data("unexpected data".utf8))
+        precondition(m.status == live)
+        m.page = .mirror
+        live.mirror = "stopping"
+        m.receive(try JSONEncoder().encode(live))
+        precondition(m.page == .mirror && !m.status.canProject && !m.status.inSession)
+        m.page = .gallery
+        precondition(m.status.galleryRefreshHint.contains("Apple 照片"))
+        live.syncing = true
+        live.photos = "正在检查手机图库"
+        m.receive(try JSONEncoder().encode(live))
+        precondition(m.page == .gallery && m.status.syncing && m.status.details == first.details)
+        precondition(m.status.galleryRefreshHint.contains(live.photos) && m.status.galleryRefreshHint.contains(live.checked))
+        m.attachment(0)
+        precondition(m.status.details == nil && !m.status.syncing && m.status.galleryRefreshHint == "刷新")
+        precondition(!m.status.online && !m.status.inSession && m.status.checked.isEmpty)
+        precondition(m.cacheID != lastID && m.page == .overview && m.notice.isEmpty)
+        var again = first
+        again.session = 2
+        m.receive(try JSONEncoder().encode(again))
+        precondition(m.status == again && !m.status.inSession)
+        let image = try DesktopModel.thumbnail(URL(fileURLWithPath: "src/main/resources/icon.png"), edge: 41)
+        precondition(max(image.width,image.height) <= 41)
+        try checkFileListing()
+        precondition(m.shutdown {} == true)
+        print("ScreenMoor desktop, USB attachment, session isolation and ImageIO: PASS")
+    }
+
+    private static func checkFileListing() throws {
+        let folder = PhoneFile(name: "Documents", directory: true, size: 0)
+        let pdf = PhoneFile(name: "Document 2.PDF", directory: false, size: 42)
+        let note = PhoneFile(name: "旅行笔记.txt", directory: false, size: 10)
+        let entries = [folder, pdf, note]
+        let all = FileListing(entries, matching: " ")
+        precondition(all.count == 3 && all.folders == [folder] && all.files == [pdf, note])
+        precondition(all.downloadable([folder.id, pdf.id]).isEmpty)
+        precondition(all.downloadable([note.id, pdf.id]) == [pdf, note])
+        let filtered = FileListing(entries, matching: "  pdf ")
+        precondition(filtered.count == 1 && filtered.downloadable([pdf.id]) == [pdf])
+        precondition(filtered.downloadable([pdf.id, note.id]).isEmpty)
+        precondition(FileListing(entries, matching: "doc").count == 2)
+        precondition(FileListing(entries, matching: "旅行").files == [note])
+        precondition(FileListing(entries, matching: "missing").count == 0)
+
+        let later = PhoneFile(name: "Document 10.PDF", directory: false, size: 1)
+        precondition(FileColumn.name.sorted([later, pdf, folder], ascending: true) == [folder, pdf, later])
+        precondition(FileColumn.size.sorted([later, pdf, folder], ascending: false) == [folder, pdf, later])
+        precondition(FileColumn.size.sorted(entries, ascending: true) == [folder, note, pdf])
+        var history = FileHistory()
+        history.current.query = "doc"
+        history.current.selection = [folder.id]
+        history.open(history.current.child(folder.name))
+        precondition(history.current.folder == "Documents" && history.current.query.isEmpty)
+        history.open(history.current.child("Reports"))
+        precondition(history.current.folder == "Documents/Reports")
+        history.back()
+        history.back()
+        precondition(history.current.query == "doc" && history.current.selection == [folder.id])
+        history.forward()
+        history.open("")
+        precondition(history.next.isEmpty && history.current.selection == [folder.id])
+        history.back()
+        precondition(history.current.folder == "Documents")
+
+        precondition((try? FilePreview(folder)) == nil)
+        precondition((try? FilePreview(PhoneFile(name: "large", directory: false, size: 67_108_865))) == nil)
+        let temporary: URL
+        do {
+            let copy = try FilePreview(pdf)
+            temporary = copy.url.deletingLastPathComponent()
+            let attributes = try FileManager.default.attributesOfItem(atPath: temporary.path)
+            precondition((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o700)
+            precondition(temporary.deletingLastPathComponent().standardizedFileURL ==
+                         FileManager.default.temporaryDirectory.standardizedFileURL)
+            try Data("preview".utf8).write(to: copy.url)
+        }
+        precondition(!FileManager.default.fileExists(atPath: temporary.path))
+    }
+}
