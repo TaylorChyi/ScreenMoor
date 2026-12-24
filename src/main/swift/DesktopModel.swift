@@ -74,6 +74,7 @@ struct DeviceMetrics: Decodable, Equatable {
 struct PhoneStatus: Codable, Equatable {
     struct Details: Codable, Equatable {
         let brand, modelNumber, system, osVersion: String
+        var chip: String?
     }
 
     var session = 0

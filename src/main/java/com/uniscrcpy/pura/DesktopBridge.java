@@ -16,10 +16,10 @@ final class DesktopBridge {
     record Request(long id, String op, long session, String folder, List<String> paths,
                    List<Asset> items, String destination) {}
     // Only send display fields to the desktop. DeviceInfo also contains the USB serial.
-    record Details(String brand, String modelNumber, String system, String osVersion) {
-        static Details from(AutoConnect.Identity phone) {
+    record Details(String brand, String modelNumber, String system, String osVersion, String chip) {
+        static Details from(AutoConnect.Identity phone, String chip) {
             var device = phone.device();
-            return new Details(phone.brand(),phone.modelNumber(),device.platform().displayName(),device.osVersion());
+            return new Details(phone.brand(),phone.modelNumber(),device.platform().displayName(),device.osVersion(),chip);
         }
     }
     record State(long session, String model, boolean online, boolean supported, boolean multiple,

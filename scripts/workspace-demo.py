@@ -18,6 +18,8 @@ mapping = {
  '基本信息': 'Device details',
  '品牌': 'Brand',
  '设备型号': 'Model',
+ '芯片型号': 'Chip',
+ '麒麟 ': 'Kirin ',
  '开机时长': 'Uptime',
  ' 天 ': ' d ',
  ' 小时 ': ' h ',

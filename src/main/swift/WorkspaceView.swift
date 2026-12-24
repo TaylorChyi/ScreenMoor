@@ -331,10 +331,11 @@ struct WorkspaceView: View {
 
     @ViewBuilder private func hardware(_ details: PhoneStatus.Details) -> some View {
         let showModel = !details.modelNumber.isEmpty && details.modelNumber != phone.model
-        if !details.brand.isEmpty || showModel || model.metrics?.uptime != nil {
+        if !details.brand.isEmpty || showModel || details.chip != nil || model.metrics?.uptime != nil {
             section("基本信息") {
                 if !details.brand.isEmpty { status("tag", "品牌", details.brand) }
                 if showModel { status("smartphone", "设备型号", details.modelNumber) }
+                if let chip = details.chip { status("cpu", "芯片型号", chip.replacing("Kirin ", with: "麒麟 ")) }
                 if let uptime = model.metrics?.uptime { status("clock", "开机时长", uptime) }
             }
         }

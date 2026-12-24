@@ -6,6 +6,27 @@ import java.nio.file.Path;
 import static org.junit.jupiter.api.Assertions.*;
 
 class DeviceMetricsTest {
+    @Test void acceptsOnlyExplicitSmartPerfChipNames() {
+        var hdc = new HdcClient(Path.of("unused")) {
+            @Override public String shell(String serial, String command, long timeout) {
+                assertEquals("SP_daemon -deviceinfo", command);
+                assertEquals(4, timeout);
+                return switch (serial) {
+                    case "TEST_PHONE_A" -> "sn: TEST_PHONE_A\r\ndeviceTypeName: kirin9020\r\nmodel: DEMO";
+                    case "TEST_PHONE_B" -> "  deviceTypeName: Kirin 9020a ";
+                    case "TEST_PHONE_C" -> "deviceTypeName: unknown\nname: kirin9020\ncpu_c3_max: 2500000";
+                    case "TEST_PHONE_D" -> "deviceTypeName: kirin9020 TEST_PHONE_D";
+                    default -> "";
+                };
+            }
+        };
+        assertEquals("Kirin 9020", DeviceMetrics.readChip(hdc, "TEST_PHONE_A"));
+        assertEquals("Kirin 9020A", DeviceMetrics.readChip(hdc, "TEST_PHONE_B"));
+        assertNull(DeviceMetrics.readChip(hdc, "TEST_PHONE_C"));
+        assertNull(DeviceMetrics.readChip(hdc, "TEST_PHONE_D"));
+        assertNull(DeviceMetrics.readChip(hdc, "TEST_PHONE_E"));
+    }
+
     private static final String SAMPLE = """
             SM_METRICS_BATTERY
             capacity: 74

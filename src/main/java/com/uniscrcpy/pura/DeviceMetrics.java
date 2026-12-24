@@ -21,6 +21,14 @@ record DeviceMetrics(Integer batteryPercent, Integer chargingStatus, Integer tem
         return "metrics".equals(op) || "developer-metrics".equals(op);
     }
 
+    // SmartPerf also reports the serial. Keep only a recognised chip name, never the full reply.
+    static String readChip(HdcClient hdc, String serial) {
+        String report = hdc.shell(serial, "SP_daemon -deviceinfo", 4);
+        if (report == null) return null;
+        String model = text(report, "(?im)^\\h*deviceTypeName:\\h*kirin\\h*(\\d{3,4}[a-z]{0,2}|[a-z]\\d{2,3})\\h*$");
+        return model == null ? null : "Kirin " + model.toUpperCase(java.util.Locale.ROOT);
+    }
+
     private static final String COMMAND = "printf 'SM_METRICS_BATTERY\\n'; hidumper -s BatteryService -a '-i'; "
             + "printf 'SM_METRICS_STORAGE\\n'; df -k /data | while read fs total used free tail; do echo \"$total $used $free\"; done; "
             + "printf 'SM_METRICS_MEMORY\\n'; cat /proc/meminfo | grep -E '^(MemTotal|MemAvailable|SwapTotal|SwapFree):'; "
