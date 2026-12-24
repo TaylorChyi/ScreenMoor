@@ -102,21 +102,33 @@ enum DesktopTest {
         var menu = AlbumMenuSelection(assets: assets, current: "Trip 2")
         precondition(menu.choices.map(\.name) == ["全部相册", "Trip 2", "Trip 10"])
         precondition(menu.choices.map(\.count) == [3, 2, 1] && menu.selected == 1)
+        var cursor: Int?
         var results: [String?] = []
         func press(_ key: KeyEquivalent) {
-            _ = menu.handle(key) { results.append($0) }
+            _ = WorkspaceMenu.handle(key, cursor: &cursor, selected: menu.selected, count: menu.choices.count) { index in
+                results.append(index.map { menu.choices[$0].name })
+            }
         }
         press(.downArrow)
         press(.downArrow)
-        precondition(menu.cursor == 2 && menu.selected == 1 && results.isEmpty)
+        precondition(cursor == 2 && menu.selected == 1 && results.isEmpty)
         press(.return)
+        cursor = nil
         menu = AlbumMenuSelection(assets: assets, current: "Trip 2")
         press(.upArrow)
         press(.escape)
+        cursor = nil
         menu = AlbumMenuSelection(assets: [], current: "Missing")
         press(.downArrow)
         press(.space)
         precondition(results == ["Trip 10", nil, "全部相册"])
+        cursor = nil
+        _ = WorkspaceMenu.handle(.downArrow, cursor: &cursor, selected: nil, count: 2) { _ in preconditionFailure() }
+        precondition(cursor == 0)
+        let panel = menu.panel { _ in }
+        let size = CGSize(width: 830, height: 550)
+        precondition(panel.origin(button: CGRect(x: 10, y: 500, width: 80, height: 32), in: size).y == 450)
+        precondition(panel.origin(button: CGRect(x: 780, y: 50, width: 40, height: 32), in: size) == CGPoint(x: 588, y: 88))
     }
 
     static func checkGallerySelection() {

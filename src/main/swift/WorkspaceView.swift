@@ -30,6 +30,194 @@ struct HoverRow: ButtonStyle {
     }
 }
 
+struct MenuChoice {
+    let title: String
+    var icon: String? = nil
+    var selected = false
+    var count: Int? = nil
+    let perform: () -> Void
+}
+
+struct WorkspaceMenu {
+    let title: String
+    let width: CGFloat
+    let items: [MenuChoice]
+    var pinnedFirst = false
+    var point: CGPoint? = nil
+    var height: CGFloat {
+        let separated = pinnedFirst && items.count > 1
+        return 12 + (separated ? 11 : 0) + CGFloat(min(items.count, separated ? 10 : 9)) * 32
+    }
+
+    func origin(button: CGRect, in size: CGSize) -> CGPoint {
+        let anchor = point.map { CGRect(origin: CGPoint(x: button.minX + $0.x, y: button.minY + $0.y), size: .zero) } ?? button
+        let below = anchor.maxY + 6
+        let above = anchor.minY - 6 - height
+        let y = below + height <= size.height - 8 ? below : above
+        return CGPoint(x: max(8, min(anchor.minX, size.width - width - 8)),
+                       y: max(8, min(y, size.height - height - 8)))
+    }
+
+    static func handle(_ key: KeyEquivalent, cursor: inout Int?, selected: Int?, count: Int,
+                       close: (Int?) -> Void) -> KeyPress.Result {
+        let index = cursor ?? selected
+        switch key {
+        case .upArrow: cursor = max(0, (index ?? count) - 1)
+        case .downArrow: cursor = min(count - 1, (index ?? -1) + 1)
+        case .space, .return: close(index)
+        case .escape, .tab: close(nil)
+        default: return .ignored
+        }
+        return .handled
+    }
+}
+
+private struct MenuAnchor: PreferenceKey {
+    struct Presentation {
+        let anchor: Anchor<CGRect>
+        let menu: WorkspaceMenu
+        let dismiss: () -> Void
+    }
+    static let defaultValue: Presentation? = nil
+    static func reduce(value: inout Presentation?, nextValue: () -> Presentation?) {
+        value = nextValue() ?? value
+    }
+}
+
+extension View {
+    func workspaceMenu(_ menu: WorkspaceMenu?, dismiss: @escaping () -> Void) -> some View {
+        anchorPreference(key: MenuAnchor.self, value: .bounds) { anchor in
+            menu.map { MenuAnchor.Presentation(anchor: anchor, menu: $0, dismiss: dismiss) }
+        }
+    }
+
+    fileprivate func menuLayer() -> some View {
+        overlayPreferenceValue(MenuAnchor.self) { presentation in
+            if let presentation {
+                GeometryReader { bounds in
+                    let menu = presentation.menu
+                    let origin = menu.origin(button: bounds[presentation.anchor], in: bounds.size)
+                    Color.clear.contentShape(Rectangle()).onTapGesture(perform: presentation.dismiss)
+                    MenuPanel(menu: menu, dismiss: presentation.dismiss)
+                        .offset(x: origin.x, y: origin.y)
+                        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+                            presentation.dismiss()
+                        }
+                }
+            }
+        }
+    }
+}
+
+struct MenuTrigger<Label: View>: View {
+    let title: String
+    let width: CGFloat
+    let choices: () -> [MenuChoice]
+    @ViewBuilder let label: () -> Label
+    @Environment(\.isEnabled) private var enabled
+    @State private var expanded = false
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        Button { expanded = true } label: { label() }
+            .focused($focused)
+            .accessibilityLabel(title)
+            .workspaceMenu(expanded && enabled ? WorkspaceMenu(title: title, width: width, items: choices()) : nil) {
+                expanded = false
+                focused = true
+            }
+            .onChange(of: enabled) { if !enabled { expanded = false } }
+            .onDisappear { expanded = false }
+    }
+}
+
+private struct MenuPanel: View {
+    let menu: WorkspaceMenu
+    let dismiss: () -> Void
+    @State private var cursor: Int?
+    @FocusState private var focused: Bool
+    @Environment(\.colorScheme) private var scheme
+    private var ink: Ink { Ink(dark: scheme == .dark) }
+    private var selected: Int? { menu.items.firstIndex(where: \.selected) }
+
+    private func close(_ index: Int?) {
+        dismiss()
+        if let index { menu.items[index].perform() }
+    }
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            let start = menu.pinnedFirst ? 1 : 0
+            VStack(spacing: 0) {
+                if menu.pinnedFirst { row(0) }
+                if menu.items.count > start {
+                    if menu.pinnedFirst {
+                        ink.line.frame(height: 1).padding(.horizontal, 10).padding(.vertical, 5)
+                    }
+                    ScrollView {
+                        LazyVStack(spacing: 0) {
+                            ForEach(start..<menu.items.count, id: \.self) { index in row(index).id(index) }
+                        }
+                    }
+                    .frame(height: CGFloat(min(menu.items.count - start, 9)) * 32)
+                    .scrollBounceBehavior(.basedOnSize)
+                }
+            }
+            .padding(6).frame(width: menu.width)
+            .background {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(ink.dark ? ink.side : ink.paper)
+                    .shadow(color: .black.opacity(ink.dark ? 0.34 : 0.16), radius: 11, y: 4)
+            }
+            .focusable().focusEffectDisabled().focused($focused)
+            .onAppear {
+                focused = true
+                if let selected, selected >= start { proxy.scrollTo(selected) }
+            }
+            .onChange(of: cursor) { _, index in
+                if let index, menu.items.count > start { proxy.scrollTo(max(start, index)) }
+            }
+            .onKeyPress { event in
+                WorkspaceMenu.handle(event.key, cursor: &cursor, selected: selected,
+                                     count: menu.items.count, close: close)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(menu.title)
+        .accessibilityAddTraits(.isModal)
+        .accessibilityAction(.escape) { dismiss() }
+    }
+
+    private func row(_ index: Int) -> some View {
+        let item = menu.items[index]
+        return Button { close(index) } label: {
+            HStack(spacing: 8) {
+                if let icon = item.icon {
+                    Image(systemName: icon).frame(width: 18).foregroundStyle(ink.muted)
+                }
+                Text(verbatim: item.title).font(.system(size: 14, weight: item.selected ? .semibold : .regular))
+                    .lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 4)
+                if let count = item.count {
+                    Text(verbatim: String(count)).font(.system(size: 12).monospacedDigit())
+                        .foregroundStyle(ink.muted).fixedSize()
+                }
+                if selected != nil {
+                    Image(systemName: "checkmark").font(.system(size: 11, weight: .bold))
+                        .frame(width: 14).opacity(item.selected ? 1 : 0).accessibilityHidden(true)
+                }
+            }
+            .foregroundStyle(ink.text)
+            .padding(.leading, 8).padding(.trailing, 12).frame(height: 32)
+        }
+        .buttonStyle(HoverRow(selected: (cursor ?? selected) == index))
+        .focusable(false).help(item.title)
+        .accessibilityLabel(item.title)
+        .accessibilityValue(item.count.map { ui("\($0) 项", "\($0) items") } ?? "")
+        .accessibilityAddTraits(item.selected ? .isSelected : [])
+    }
+}
+
 struct WorkspaceToolbar<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
@@ -159,26 +347,28 @@ private struct SidebarPreferences: View {
                     row("hammer", ui("退出开发者模式", "Exit developer mode"))
                 }.buttonStyle(HoverRow())
             }
-            Menu {
-                Picker(ui("语言", "Language"), selection: $settings.language) {
-                    ForEach(InterfaceLanguage.allCases, id: \.self) { Text($0.title).tag($0) }
-                }.pickerStyle(.inline)
+            MenuTrigger(title: ui("语言", "Language"), width: 166) {
+                InterfaceLanguage.allCases.map { option in
+                    MenuChoice(title: option.title, selected: settings.language == option) {
+                        settings.language = option
+                    }
+                }
             } label: {
                 row("globe", settings.language.title, menu: true)
             }
-            .accessibilityLabel(ui("语言", "Language")).accessibilityValue(settings.language.title)
-            Menu {
-                Picker(ui("主题", "Theme"), selection: $settings.theme) {
-                    ForEach(InterfaceTheme.allCases, id: \.self) { theme in
-                        Label(theme.title, systemImage: theme.icon).tag(theme)
+            .accessibilityValue(settings.language.title)
+            MenuTrigger(title: ui("主题", "Theme"), width: 188) {
+                InterfaceTheme.allCases.map { option in
+                    MenuChoice(title: option.title, icon: option.icon, selected: settings.theme == option) {
+                        settings.theme = option
                     }
-                }.pickerStyle(.inline)
+                }
             } label: {
                 row(settings.theme.icon, settings.theme.title, menu: true)
             }
-            .accessibilityLabel(ui("主题", "Theme")).accessibilityValue(settings.theme.title)
+            .accessibilityValue(settings.theme.title)
         }
-        .menuStyle(.button).buttonStyle(HoverRow()).menuIndicator(.hidden)
+        .buttonStyle(HoverRow())
         .foregroundStyle(Ink(dark: scheme == .dark).muted)
     }
 
@@ -259,6 +449,7 @@ struct WorkspaceView: View {
                 }
             }
         }
+        .menuLayer()
         .environment(\.locale, Locale(identifier: InterfaceSettings.shared.language.rawValue))
         .background(ink.paper).foregroundStyle(ink.text)
         .disabled(model.transferring)

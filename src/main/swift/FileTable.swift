@@ -83,6 +83,7 @@ struct FileTable: NSViewRepresentable {
     let send: (PhoneFile, URL) async throws -> Void
     let cancel: () -> Void
     let up: () -> Void
+    let presentMenu: (WorkspaceMenu) -> Void
     @Environment(\.isEnabled) private var enabled
 
     func makeNSView(context: Context) -> NSScrollView {
@@ -261,15 +262,24 @@ final class BrowserTable: NSTableView, NSTableViewDataSource, NSTableViewDelegat
         let index = row(at: convert(event.locationInWindow, from: nil))
         if index < 0 { deselectAll(nil); return nil }
         if !isRowSelected(index) { selectRowIndexes([index], byExtendingSelection: false) }
-        let menu = NSMenu()
+        guard let scroll = enclosingScrollView, let page else { return nil }
+        var items: [MenuChoice] = []
         if chosen.count == 1 {
-            menu.addItem(withTitle: rows[index].directory ? ui("打开", "Open") : ui("快速查看", "Quick Look"),
-                         action: #selector(openSelected), keyEquivalent: "").target = self
+            let directory = rows[index].directory
+            items.append(MenuChoice(title: directory ? ui("打开", "Open") : ui("快速查看", "Quick Look"),
+                                    icon: directory ? "folder" : "eye") { [weak self] in self?.openSelected() })
         }
         if !chosen.contains(where: \.directory) {
-            menu.addItem(withTitle: ui("存到 Mac…", "Save to Mac…"), action: #selector(saveSelected), keyEquivalent: "").target = self
+            items.append(MenuChoice(title: ui("存到 Mac…", "Save to Mac…"), icon: "square.and.arrow.down") {
+                [weak self] in self?.saveSelected()
+            })
         }
-        return menu.items.isEmpty ? nil : menu
+        if !items.isEmpty {
+            var point = scroll.convert(event.locationInWindow, from: nil)
+            if !scroll.isFlipped { point.y = scroll.bounds.height - point.y }
+            page.presentMenu(WorkspaceMenu(title: ui("文件", "Files"), width: 190, items: items, point: point))
+        }
+        return nil
     }
 
     override func keyDown(with event: NSEvent) {

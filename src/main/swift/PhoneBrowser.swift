@@ -372,20 +372,12 @@ enum GalleryImport {
     }
 }
 
-private struct AlbumMenuAnchor: PreferenceKey {
-    static let defaultValue: Anchor<CGRect>? = nil
-    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
-        value = nextValue() ?? value
-    }
-}
-
 // Snapshot the unfiltered counts once on opening. Moving the keyboard highlight
 // must not switch albums or reset the gallery selection until confirmation.
 struct AlbumMenuSelection {
     static let allAlbums = "全部相册"
     let choices: [(name: String, count: Int)]
     let selected: Int
-    var cursor: Int?
 
     init(assets: [MediaAsset], current: String) {
         let counts = assets.reduce(into: [String: Int]()) { $0[$1.album, default: 0] += 1 }
@@ -394,87 +386,10 @@ struct AlbumMenuSelection {
         selected = choices.firstIndex { $0.name == current } ?? 0
     }
 
-    mutating func handle(_ key: KeyEquivalent, close: (String?) -> Void) -> KeyPress.Result {
-        let index = cursor ?? selected
-        switch key {
-        case .upArrow: cursor = max(0, index - 1)
-        case .downArrow: cursor = min(choices.count - 1, index + 1)
-        case .space, .return: close(choices[index].name)
-        case .escape, .tab: close(nil)
-        default: return .ignored
-        }
-        return .handled
-    }
-}
-
-private struct AlbumMenu: View {
-    @State var menu: AlbumMenuSelection
-    let close: (String?) -> Void
-    @Environment(\.colorScheme) private var scheme
-    @FocusState private var focused: Bool
-    private let rowHeight: CGFloat = 32
-    private var ink: Ink { Ink(dark: scheme == .dark) }
-
-    var body: some View {
-        ScrollViewReader { proxy in
-            VStack(spacing: 0) {
-                row(0)
-                if menu.choices.count > 1 {
-                    ink.line.frame(height: 1).padding(.horizontal, 10).padding(.vertical, 5)
-                    ScrollView {
-                        LazyVStack(spacing: 0) {
-                            ForEach(1..<menu.choices.count, id: \.self) { index in
-                                row(index).id(index)
-                            }
-                        }
-                    }
-                    .frame(height: CGFloat(min(menu.choices.count - 1, 9)) * rowHeight)
-                    .scrollBounceBehavior(.basedOnSize)
-                }
-            }
-            .padding(6).frame(width: 234)
-            .background {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(ink.dark ? ink.side : ink.paper)
-                    .shadow(color: .black.opacity(ink.dark ? 0.34 : 0.16), radius: 11, y: 4)
-            }
-            .focusable().focusEffectDisabled().focused($focused)
-            .onAppear {
-                focused = true
-                if menu.selected > 0 { proxy.scrollTo(menu.selected) }
-            }
-            .onChange(of: menu.cursor) { _, index in
-                if let index, menu.choices.count > 1 { proxy.scrollTo(max(1, index)) }
-            }
-            .onKeyPress { event in menu.handle(event.key, close: close) }
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(ui("相册", "Album"))
-        .accessibilityAddTraits(.isModal)
-        .accessibilityAction(.escape) { close(nil) }
-    }
-
-    private func row(_ index: Int) -> some View {
-        let item = menu.choices[index]
-        let active = menu.selected == index
-        return Button { close(item.name) } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "checkmark").font(.system(size: 11, weight: .bold))
-                    .frame(width: 14).opacity(active ? 1 : 0).accessibilityHidden(true)
-                Text(albumTitle(item.name)).font(.system(size: 14, weight: active ? .semibold : .regular))
-                    .lineLimit(1).truncationMode(.middle)
-                Spacer(minLength: 4)
-                Text(verbatim: String(item.count)).font(.system(size: 12).monospacedDigit())
-                    .foregroundStyle(ink.muted).fixedSize()
-            }
-            .foregroundStyle(ink.text)
-            .padding(.leading, 8).padding(.trailing, 12).frame(height: rowHeight)
-        }
-        .buttonStyle(HoverRow(selected: (menu.cursor ?? menu.selected) == index))
-        .focusable(false)
-        .help(albumTitle(item.name))
-        .accessibilityLabel(albumTitle(item.name)).accessibilityValue(ui("\(item.count) 项", "\(item.count) items"))
-        .accessibilityAddTraits(active ? .isSelected : [])
+    func panel(choose: @escaping (String) -> Void) -> WorkspaceMenu {
+        WorkspaceMenu(title: ui("相册", "Album"), width: 234, items: choices.enumerated().map { index, item in
+            MenuChoice(title: albumTitle(item.name), selected: index == selected, count: item.count) { choose(item.name) }
+        }, pinnedFirst: true)
     }
 }
 
@@ -518,18 +433,12 @@ struct GalleryPage: View {
             }.frame(height: 34)
         }
         .buttonStyle(HoverRow())
-        .anchorPreference(key: AlbumMenuAnchor.self, value: .bounds) { $0 }
+        .workspaceMenu(openAlbums?.panel { album = $0 }) { openAlbums = nil; focused = true }
         .accessibilityLabel(ui("相册", "Album")).accessibilityValue(albumTitle(album)).help(albumTitle(album))
     }
 
     private func showAlbums() {
         openAlbums = AlbumMenuSelection(assets: assets, current: album)
-    }
-
-    private func closeAlbums(_ choice: String?) {
-        if let choice { album = choice }
-        openAlbums = nil
-        focused = true
     }
 
     private var zoomControls: some View {
@@ -554,20 +463,18 @@ struct GalleryPage: View {
     @ViewBuilder private var kindPicker: some View {
         if compact {
             let title = kinds.first { $0.value == kind }?.title ?? kind
-            Menu {
-                Picker(ui("类型", "Type"), selection: $kind) {
-                    ForEach(kinds, id: \.value) { option in
-                        Text(option.title).tag(option.value)
-                    }
-                }.pickerStyle(.inline).labelsHidden()
+            MenuTrigger(title: ui("类型", "Type"), width: 158) {
+                kinds.map { option in
+                    MenuChoice(title: option.title, selected: option.value == kind) { kind = option.value }
+                }
             } label: {
                 HStack(spacing: 8) {
                     Text(title)
                     Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold)).foregroundStyle(ink.muted)
                 }
             }
-            .menuStyle(.button).menuIndicator(.hidden).buttonStyle(WorkspaceAction())
-            .accessibilityLabel(ui("类型", "Type")).accessibilityValue(title)
+            .buttonStyle(WorkspaceAction())
+            .accessibilityValue(title)
         } else {
             HStack(spacing: 0) {
                 ForEach(kinds, id: \.value) { option in
@@ -594,27 +501,31 @@ struct GalleryPage: View {
 
     private var importMenu: some View {
         let target = GalleryImport.destination(album)
-        return Menu {
-            Button {
-                photoTarget = (model.cacheID, target)
-                showingPhotos = true
-            } label: { Label(ui("从照片图库选取…", "Choose from Photos…"), systemImage: "photo.on.rectangle") }
-            Button {
-                let session = model.cacheID
-                let panel = NSOpenPanel()
-                panel.allowedContentTypes = GalleryImport.types
-                panel.allowsMultipleSelection = true
-                panel.prompt = ui("导入", "Import")
-                panel.message = ui("导入到手机相册「\(target)」", "Import to “\(target)” on your phone")
-                guard panel.runModal() == .OK else { return }
-                let urls = panel.urls
-                Task { await importImages(urls, to: target, session: session) }
-            } label: { Label(ui("从 Finder 选取…", "Choose from Finder…"), systemImage: "folder") }
+        return MenuTrigger(title: ui("导入图片", "Import images"), width: 226) {
+            [
+                MenuChoice(title: ui("从照片图库选取…", "Choose from Photos…"), icon: "photo.on.rectangle") {
+                    photoTarget = (model.cacheID, target)
+                    showingPhotos = true
+                },
+                MenuChoice(title: ui("从 Finder 选取…", "Choose from Finder…"), icon: "folder") {
+                    let session = model.cacheID
+                    let panel = NSOpenPanel()
+                    panel.allowedContentTypes = GalleryImport.types
+                    panel.allowsMultipleSelection = true
+                    panel.prompt = ui("导入", "Import")
+                    panel.message = ui("导入到手机相册「\(target)」", "Import to “\(target)” on your phone")
+                    guard panel.runModal() == .OK else { return }
+                    let urls = panel.urls
+                    Task { await importImages(urls, to: target, session: session) }
+                }
+            ]
         } label: {
-            Label(ui("导入图片", compact ? "Import" : "Import images"), systemImage: "square.and.arrow.up")
+            HStack(spacing: 7) {
+                Label(ui("导入图片", compact ? "Import" : "Import images"), systemImage: "square.and.arrow.up")
+                Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold)).foregroundStyle(ink.muted)
+            }
         }
-        .menuStyle(.button).buttonStyle(WorkspaceAction())
-        .accessibilityLabel(ui("导入图片", "Import images"))
+        .buttonStyle(WorkspaceAction())
         .help(ui("导入到手机相册「\(target)」", "Import to “\(target)” on your phone"))
         .disabled(loading || error != nil || model.transferring || preparing)
     }
@@ -717,20 +628,6 @@ struct GalleryPage: View {
         .focusable().focusEffectDisabled().focused($focused)
         .onKeyPress { event in
             handle(event.key, modifiers: event.modifiers, count: items.count)
-        }
-        .accessibilityHidden(openAlbums != nil)
-        .overlayPreferenceValue(AlbumMenuAnchor.self) { anchor in
-            if let openAlbums, let anchor {
-                GeometryReader { bounds in
-                    let button = bounds[anchor]
-                    Color.clear.contentShape(Rectangle()).onTapGesture { closeAlbums(nil) }
-                    AlbumMenu(menu: openAlbums, close: closeAlbums)
-                        .offset(x: button.minX, y: button.maxY + 6)
-                        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
-                            self.openAlbums = nil
-                        }
-                }
-            }
         }
         .onChange(of: model.sidebar) { _, _ in openAlbums = nil }
         .onChange(of: album) { _, _ in resetGallery() }
@@ -965,6 +862,7 @@ struct FilesPage: View {
     @ObservedObject var model: DesktopModel
     let refreshID: UUID
     @Environment(\.colorScheme) private var scheme
+    @State private var fileMenu: WorkspaceMenu?
     @State private var history = FileHistory()
     @State private var entries: [PhoneFile] = []
     @State private var loading = true
@@ -989,7 +887,11 @@ struct FilesPage: View {
                       location: source + "\0" + query, activate: activate, save: save, receive: receive,
                       send: { file, url in
                           try await model.copyFile(file, from: source, to: url, session: session)
-                      }, cancel: cancelPreview, up: { go(to: history.current.parts.dropLast().joined(separator: "/")) })
+                      }, cancel: cancelPreview, up: { go(to: history.current.parts.dropLast().joined(separator: "/")) },
+                      presentMenu: { fileMenu = $0 })
+                .workspaceMenu(fileMenu) { fileMenu = nil }
+                .onChange(of: loading) { fileMenu = nil }
+                .onChange(of: model.transferring) { fileMenu = nil }
                 .disabled(loading || error != nil)
                 .padding(.horizontal, 14)
                 .overlay { placeholder(listing).allowsHitTesting(false) }
@@ -1113,12 +1015,14 @@ struct FilesPage: View {
             }.fixedSize()
             HStack(spacing: 5) {
                 if location.count > 1 {
-                    Menu {
-                        ForEach(location.indices.dropLast().reversed(), id: \.self) { index in
-                            Button(location[index]) { go(to: location.dropFirst().prefix(index).joined(separator: "/")) }
+                    MenuTrigger(title: ui("上级文件夹", "Parent folders"), width: 236) {
+                        location.indices.dropLast().reversed().map { index in
+                            MenuChoice(title: location[index], icon: index == 0 ? "smartphone" : "folder") {
+                                go(to: location.dropFirst().prefix(index).joined(separator: "/"))
+                            }
                         }
-                    } label: { Image(systemName: "ellipsis.circle") }
-                        .menuStyle(.borderlessButton).fixedSize().help(ui("上级文件夹", "Parent folders"))
+                    } label: { Image(systemName: "ellipsis.circle").frame(width: 26, height: 25) }
+                        .buttonStyle(HoverRow()).fixedSize().help(ui("上级文件夹", "Parent folders"))
                 }
                 crumb(location.count - 1)
             }

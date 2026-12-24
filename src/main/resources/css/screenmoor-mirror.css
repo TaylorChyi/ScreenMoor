@@ -85,13 +85,15 @@
 .mirror #pin:pinned .glyph { -fx-fill: white; }
 .mirror #more .glyph { -fx-stroke-width: 3.25; }
 .mirror-menu {
+    -fx-background-color: -paper;
+    -fx-background-insets: 0;
     -fx-background-radius: 12;
     -fx-padding: 6;
     -fx-border-color: -rule;
     -fx-border-radius: 12;
 }
-.mirror-menu .menu-item { -fx-background-radius: 6; -fx-padding: 6 10; }
-.mirror-menu .menu-item:focused { -fx-background-color: -hover; }
+.mirror-menu .menu-item { -fx-background-radius: 7; -fx-min-height: 32; -fx-padding: 6 10; }
+.mirror-menu .menu-item:focused, .mirror-menu .menu-item:hover { -fx-background-color: -hover; }
 .mirror-menu .menu-item .label { -fx-text-fill: -ink; }
 .mirror-menu .menu-item .accelerator-text, .mirror-menu .menu-item .readout { -fx-text-fill: -muted; }
 .mirror-menu .custom-menu-item:disabled { -fx-opacity: 1; }
