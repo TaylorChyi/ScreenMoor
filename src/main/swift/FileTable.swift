@@ -453,7 +453,7 @@ final class BrowserTable: NSTableView, NSTableViewDataSource, NSTableViewDelegat
         if pendingMove != nil {
             items.append(MenuChoice(title: ui("将项目移到此处", "Move Items Here"), icon: "folder") { [weak self] in self?.moveHere() })
         }
-        items.append(MenuChoice(title: ui("新建文件夹", "New Folder"), icon: "folder.badge.plus", perform: page.newFolder))
+        items.append(MenuChoice(title: ui("新建文件夹…", "New Folder…"), icon: "folder.badge.plus", perform: page.newFolder))
         if !chosen.isEmpty && !chosen.contains(where: \.directory) {
             items.append(MenuChoice(title: ui("从手机删除…", "Delete from Phone…"), icon: "trash", destructive: true) { [weak self] in self?.requestDelete() })
         }

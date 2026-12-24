@@ -596,7 +596,7 @@ struct GalleryPage: View {
             ]
             if model.status.supported {
                 let title = model.status.syncing
-                    ? ui("正在同步到 Apple 照片…", "Syncing to Apple Photos…")
+                    ? ui("正在同步到 Apple 照片", "Syncing to Apple Photos")
                     : ui("同步全部新增项目到 Apple 照片", "Sync all new items to Apple Photos")
                 choices.append(MenuChoice(title: title, icon: "arrow.triangle.2.circlepath", busy: model.status.syncing) {
                     if !model.status.syncing { model.action("sync-if-idle") }

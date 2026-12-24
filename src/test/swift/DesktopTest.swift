@@ -583,7 +583,7 @@ enum DesktopTest {
         let menu = presented!
         precondition(menu.point?.x == 20 && menu.items.allSatisfy { $0.icon != nil })
         precondition(menu.pinnedCount == 6 && menu.items.last?.destructive == true)
-        precondition(menu.items.map(\.title) == ["存到下载并打开", "快速查看", "存到 Mac…", "重命名", "剪切", "新建文件夹", "从手机删除…"])
+        precondition(menu.items.map(\.title) == ["存到下载并打开", "快速查看", "存到 Mac…", "重命名", "剪切", "新建文件夹…", "从手机删除…"])
         precondition(table.selectedRow == 1 && menu.items.prefix(2).map(\.title) == ["存到下载并打开", "快速查看"])
         menu.items[0].perform()
         menu.items[1].perform()
@@ -594,9 +594,9 @@ enum DesktopTest {
         precondition(opened == [pdf, folder] && previews == [pdf, pdf])
         table.selectRowIndexes([0, 1], byExtendingSelection: false)
         table.rightMouseDown(with: event(0))
-        precondition(table.numberOfSelectedRows == 2 && presented?.items.map(\.title) == ["剪切", "新建文件夹"])
+        precondition(table.numberOfSelectedRows == 2 && presented?.items.map(\.title) == ["剪切", "新建文件夹…"])
         table.rightMouseDown(with: event(8))
-        precondition(table.numberOfSelectedRows == 0 && presented?.items.map(\.title) == ["新建文件夹"])
+        precondition(table.numberOfSelectedRows == 0 && presented?.items.map(\.title) == ["新建文件夹…"])
         presented = nil
         table.isEnabled = false
         table.rightMouseDown(with: event(1))
