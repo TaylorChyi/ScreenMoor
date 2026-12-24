@@ -97,7 +97,7 @@ public final class MirrorCapture {
         stage.setX(100);
         stage.setY(90);
         stage.show(); // Virtual display, no macOS windows.
-        if (stage.getStyle() != StageStyle.TRANSPARENT || !Color.TRANSPARENT.equals(stage.getScene().getFill())
+        if (stage.getStyle() != StageStyle.DECORATED || !stage.isResizable()
                 || stage.getWidth() != width || stage.getHeight() != height)
             throw new AssertionError("Unexpected window decoration or fill");
         String key = (dark ? "dark" : "light") + "-" + width;
@@ -148,8 +148,8 @@ public final class MirrorCapture {
         if (view.getLayoutBounds().getHeight() != height || view.getLayoutBounds().getWidth() != width)
             throw new AssertionError(view.getLayoutBounds());
         move(pane.display, 25);
-        if (!pane.lookup(".window-title").isVisible() || pane.lookupAll(".window-light").size() != 3)
-            throw new AssertionError("Missing window controls");
+        if (pane.lookup(".window-title") != null || pane.lookup(".window-light") != null)
+            throw new AssertionError("Custom controls cover the phone");
         if (width == 410 || width == 660) {
             waitForPaint();
             write(new javafx.scene.robot.Robot().getScreenCapture(null, 36, 26, width + 128, height + 128),
@@ -239,19 +239,13 @@ public final class MirrorCapture {
             throw new AssertionError("Top-edge fallback overlaps phone");
         save(pane, directory, key + "-edge", width * 2, height * 2, language);
         move(pane.display, height / 2);
-        if (pane.lookup(".window-title").isVisible()) throw new AssertionError("Title bar did not hide");
-        move(pane.display, 3);
-        var zoom = (Button) pane.lookup("#zoom");
-        zoom.fire();
-        if (stage.getWidth() <= width || Math.abs(stage.getWidth() - stage.getHeight() * width / height) > 1)
-            throw new AssertionError("Zoom lost proportions");
-        zoom.fire();
-        if (stage.getWidth() != width || stage.getHeight() != height || stage.getX() != 100 || stage.getY() != 0)
-            throw new AssertionError("Zoom did not restore frame");
-        ((Button) pane.lookup("#minimise")).fire();
+        var shortcuts = stage.getScene().getAccelerators();
+        shortcuts.get(new javafx.scene.input.KeyCodeCombination(javafx.scene.input.KeyCode.M,
+                javafx.scene.input.KeyCombination.SHORTCUT_DOWN)).run();
         if (!stage.isIconified()) throw new AssertionError("Minimise failed");
         stage.setIconified(false);
-        ((Button) pane.lookup("#close")).fire();
+        shortcuts.get(new javafx.scene.input.KeyCodeCombination(javafx.scene.input.KeyCode.W,
+                javafx.scene.input.KeyCombination.SHORTCUT_DOWN)).run();
         if (!closed.get()) throw new AssertionError("Close failed");
         pane.dispose();
         pane.layout();
@@ -263,18 +257,11 @@ public final class MirrorCapture {
         view.setOnMouseReleased(e -> touches.incrementAndGet());
         gesture(view, 100, 100, false);
         if (touches.get() != 3 || stage.getX() != 100) throw new AssertionError("Phone gesture intercepted");
-        for (double x : new double[]{96, width / 2.0, width - 40}) {
-            move(pane.display, 3);
-            gesture(pane.lookup(".window-title"), x, 16, false);
-            if (stage.getX() != 90 || touches.get() != 3)
-                throw new AssertionError("Title bar drag failed at x=" + x);
-            stage.setX(100);
-        }
-        gesture(view, 100, 100, true);
-        if (stage.getX() != 90 || touches.get() != 3) throw new AssertionError("Window move leaked to phone");
+        gesture(view, 96, 10, false);
         gesture(view, width - 10, height - 10, false);
-        if (stage.getWidth() >= width || stage.getHeight() >= height || touches.get() != 3)
-            throw new AssertionError("Resize failed or leaked to phone");
+        if (touches.get() != 9 || stage.getX() != 100) throw new AssertionError("Phone edge gesture intercepted");
+        gesture(view, 100, 100, true);
+        if (stage.getX() != 90 || touches.get() != 9) throw new AssertionError("Window move leaked to phone");
         stage.hide();
         System.out.println(key + " exact video bounds verified");
     }
@@ -348,9 +335,9 @@ public final class MirrorCapture {
         var pixels = root.snapshot(options, null);
         if (root instanceof ScreenMoorMirror && !name.endsWith("-edge")) {
             var reader = pixels.getPixelReader();
-            if (reader.getColor(0, 0).getOpacity() != 0 ||
+            if (reader.getColor(0, 0).getOpacity() != 1 ||
                     reader.getColor(expectedWidth / 2, 2).getOpacity() != 1)
-                throw new AssertionError("Expected clear corners and opaque top edge: " + name);
+                throw new AssertionError("Expected opaque content up to the native frame: " + name);
         }
         int w = (int) pixels.getWidth(), h = (int) pixels.getHeight();
         if ((expectedWidth > 0 && w != expectedWidth) || (expectedHeight > 0 && h != expectedHeight))

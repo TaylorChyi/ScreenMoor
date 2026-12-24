@@ -10,8 +10,6 @@ import javafx.scene.input.KeyCodeCombination;
 import javafx.scene.input.KeyCombination;
 import javafx.scene.input.MouseButton;
 import javafx.scene.input.MouseEvent;
-import javafx.scene.paint.Color;
-import javafx.scene.shape.Rectangle;
 import javafx.stage.StageStyle;
 import javafx.stage.Popup;
 import javafx.stage.Window;
@@ -49,9 +47,6 @@ final class ScreenMoorMirror extends VBox {
     private Window owner;
     private boolean overStrip;
     private boolean atEdge;
-    private static final int TITLE_HEIGHT = 32;
-    private final StackPane titleBar = new StackPane();
-    private Rectangle2D restoreBounds;
     private final GridPane bar = new GridPane(4, 4);
     private final Region divider = new Region();
     private Side dock = Side.TOP;
@@ -202,15 +197,6 @@ final class ScreenMoorMirror extends VBox {
         image.setPreserveRatio(true);
         image.fitWidthProperty().bind(display.widthProperty());
         image.fitHeightProperty().bind(display.heightProperty());
-        // Clip the actual frame, including when the viewport is temporarily wider.
-        var corners = new Rectangle();
-        corners.setArcWidth(32);
-        corners.setArcHeight(32);
-        image.layoutBoundsProperty().addListener((o, old, bounds) -> {
-            corners.setWidth(bounds.getWidth());
-            corners.setHeight(bounds.getHeight());
-        });
-        image.setClip(corners);
         image.imageProperty().addListener((o, old, frame) -> {
             if (frame != null) videoReady();
         });
@@ -227,11 +213,7 @@ final class ScreenMoorMirror extends VBox {
         StackPane.setAlignment(toast, Pos.BOTTOM_CENTER);
         StackPane.setMargin(toast, new javafx.geometry.Insets(0, 0, 14, 0));
         timeout.setOnFinished(e -> clearNotice());
-        titleBar.getStyleClass().add("window-title");
-        titleBar.setMaxHeight(TITLE_HEIGHT);
-        titleBar.setVisible(false);
-        StackPane.setAlignment(titleBar, Pos.TOP_CENTER);
-        display.getChildren().addAll(image, placeholder, toast, titleBar);
+        display.getChildren().addAll(image, placeholder, toast);
 
         connection.setGraphic(new Circle(3.5));
         connection.setGraphicTextGap(7);
@@ -272,8 +254,6 @@ final class ScreenMoorMirror extends VBox {
             if (drag != null || e.isPrimaryButtonDown()) return;
             double x = e.getSceneX(), y = e.getSceneY();
             boolean top = y >= 0 && y <= HOT_EDGE;
-            top |= titleBar.isVisible() && y >= 0 && y < TITLE_HEIGHT;
-            titleBar.setVisible(top);
             atEdge = top || switch (rail) {
                 case LEFT -> x <= HOT_EDGE;
                 case RIGHT -> x >= display.getWidth() - HOT_EDGE;
@@ -287,7 +267,6 @@ final class ScreenMoorMirror extends VBox {
         display.addEventHandler(MouseEvent.MOUSE_ENTERED, trackEdge);
         display.setOnMouseExited(e -> {
             atEdge = false;
-            if (drag == null) titleBar.setVisible(false);
             scheduleDismiss();
         });
         strip.setOnMouseEntered(e -> {
@@ -317,104 +296,35 @@ final class ScreenMoorMirror extends VBox {
         waiting("mirror.connecting");
     }
 
-    private record Drag(boolean resize, double x, double y, double left, double top, double w, double h, double maxHeight) {}
+    private record Drag(double offsetX, double offsetY) {}
     private Drag drag;
 
-    private boolean onTitleBar(MouseEvent e) {
-        return e.getSceneY() <= (titleBar.isVisible() ? TITLE_HEIGHT : HOT_EDGE);
-    }
-
-    private Button light(String id, String key, String path, Runnable action) {
-        Button button = tool(key, path, action);
-        button.setId(id);
-        button.getStyleClass().setAll("window-light");
-        button.setCursor(Cursor.DEFAULT);
-        return button;
-    }
-
-    private void installTitleBar(Stage stage) {
-        var lights = new HBox(
-                light("close", "mirror.stop", "M0 0 L6 6 M6 0 L0 6", actions.onClose()),
-                light("minimise", "mirror.minimise", "M0 0 H7", () -> stage.setIconified(true)),
-                light("zoom", "mirror.zoom", "M0 4 V0 H4 M3 7 H7 V3", () -> zoom(stage)));
-        lights.setMaxWidth(USE_PREF_SIZE);
-        lights.setAlignment(Pos.CENTER_LEFT);
-        StackPane.setAlignment(lights, Pos.CENTER_LEFT);
-        titleBar.getChildren().add(lights);
-    }
-
-    private void zoom(Stage stage) {
-        hideToolbar();
-        var target = restoreBounds;
-        if (target == null) {
-            restoreBounds = new Rectangle2D(stage.getX(), stage.getY(), stage.getWidth(), stage.getHeight());
-            var bounds = desktop(stage);
-            var size = videoSize(stage.getWidth() / stage.getHeight(), Double.MAX_VALUE,
-                    bounds.getWidth(), bounds.getHeight());
-            target = new Rectangle2D(bounds.getMinX() + (bounds.getWidth() - size[0]) / 2,
-                    bounds.getMinY() + (bounds.getHeight() - size[1]) / 2, size[0], size[1]);
-        } else {
-            restoreBounds = null;
-        }
-        stage.setWidth(target.getWidth());
-        stage.setHeight(target.getHeight());
-        stage.setX(target.getMinX());
-        stage.setY(target.getMinY());
-        MirrorWindow.clampIntoVisualBounds(stage);
-    }
-
-    private boolean resizeCorner(MouseEvent e) {
-        return e.getSceneX() >= getWidth() - 16 && e.getSceneY() >= getHeight() - 16;
-    }
-
     Scene floatingScene(Stage stage, int width, int height) {
-        stage.initStyle(StageStyle.TRANSPARENT);
-        installTitleBar(stage);
-        var scene = new Scene(this, width, height, Color.TRANSPARENT);
+        // Glass provides the native NSWindow title bar outside the phone viewport.
+        stage.initStyle(StageStyle.DECORATED);
+        var scene = new Scene(this, width, height);
         scene.getAccelerators().put(new KeyCodeCombination(KeyCode.W, KeyCombination.SHORTCUT_DOWN), actions.onClose());
         scene.getAccelerators().put(new KeyCodeCombination(KeyCode.M, KeyCombination.SHORTCUT_DOWN),
                 () -> stage.setIconified(true));
         // Claim the whole gesture before the phone receives a touch-down.
-        display.addEventFilter(MouseEvent.MOUSE_MOVED, e -> display.setCursor(e.isAltDown() || onTitleBar(e)
-                ? Cursor.OPEN_HAND : resizeCorner(e) ? Cursor.SE_RESIZE : Cursor.DEFAULT));
+        display.addEventFilter(MouseEvent.MOUSE_MOVED, e ->
+                display.setCursor(e.isAltDown() ? Cursor.OPEN_HAND : Cursor.DEFAULT));
         display.addEventFilter(MouseEvent.MOUSE_PRESSED, e -> {
-            for (Node node = (Node) e.getTarget(); node != display; node = node.getParent()) {
-                if (node instanceof Button) return;
-            }
-            boolean move = e.isAltDown() || onTitleBar(e);
-            if (e.getButton() != MouseButton.PRIMARY || !(move || resizeCorner(e))) return;
+            if (!e.isAltDown() || e.getButton() != MouseButton.PRIMARY || stage.isFullScreen()) return;
             hideToolbar();
-            titleBar.setVisible(move && onTitleBar(e));
-            var screens = Screen.getScreensForRectangle(e.getScreenX(), e.getScreenY(), 1, 1);
-            var bounds = (screens.isEmpty() ? Screen.getPrimary() : screens.getFirst()).getVisualBounds();
-            double maxHeight = Math.min(bounds.getMaxY() - stage.getY(),
-                    (bounds.getMaxX() - stage.getX()) * stage.getHeight() / stage.getWidth());
-            drag = new Drag(!move, e.getScreenX(), e.getScreenY(), stage.getX(), stage.getY(),
-                    stage.getWidth(), stage.getHeight(), maxHeight);
-            display.setCursor(drag.resize ? Cursor.SE_RESIZE : Cursor.CLOSED_HAND);
+            drag = new Drag(e.getScreenX() - stage.getX(), e.getScreenY() - stage.getY());
+            display.setCursor(Cursor.CLOSED_HAND);
             e.consume();
         });
         display.addEventFilter(MouseEvent.MOUSE_DRAGGED, e -> {
             if (drag == null) return;
-            double dx = e.getScreenX() - drag.x, dy = e.getScreenY() - drag.y;
-            if (drag.resize) {
-                restoreBounds = null;
-                double ratio = drag.w / drag.h;
-                double delta = (dx * ratio + dy) / (ratio * ratio + 1);
-                double h = Math.max(Math.min(drag.h + delta, drag.maxHeight),
-                        Math.max(stage.getMinHeight(), stage.getMinWidth() / ratio));
-                stage.setWidth(Math.round(h * ratio));
-                stage.setHeight(Math.round(h));
-            } else {
-                stage.setX(drag.left + dx);
-                stage.setY(drag.top + dy);
-            }
+            stage.setX(e.getScreenX() - drag.offsetX);
+            stage.setY(e.getScreenY() - drag.offsetY);
             e.consume();
         });
         display.addEventFilter(MouseEvent.MOUSE_RELEASED, e -> {
             if (drag == null || e.getButton() != MouseButton.PRIMARY) return;
             drag = null;
-            titleBar.setVisible(false);
             display.setCursor(Cursor.DEFAULT);
             MirrorWindow.clampIntoVisualBounds(stage);
             e.consume();
@@ -482,7 +392,7 @@ final class ScreenMoorMirror extends VBox {
         // If the outer rail is offscreen, slide it inside without resizing the phone.
         x = Math.clamp(x, bounds.getMinX(), bounds.getMaxX() - w);
         y = Math.clamp(y, bounds.getMinY(), bounds.getMaxY() - h);
-        if (rail == Side.TOP && y + h > owner.getY()) y = owner.getY() + TITLE_HEIGHT;
+        if (rail == Side.TOP && y + h > owner.getY()) y = owner.getY() + getScene().getY();
         if (!toolbar.isShowing()) toolbar.show(owner, x, y);
         else {
             if (resized) toolbar.sizeToScene();
@@ -568,7 +478,6 @@ final class ScreenMoorMirror extends VBox {
     }
 
     private void hideToolbar() {
-        titleBar.setVisible(false);
         if (owner == null) return;
         owner.xProperty().removeListener(moved);
         owner.yProperty().removeListener(moved);
@@ -752,7 +661,6 @@ final class ScreenMoorMirror extends VBox {
 
     void fit(Stage window, double ratio) {
         if (window.isMaximized() || window.isFullScreen()) return;
-        restoreBounds = null;
         var bounds = desktop(window);
         double border = window.getWidth() - getScene().getWidth();
         double header = window.getHeight() - getScene().getHeight();

@@ -24,9 +24,8 @@
     -live: #64c398;
     -pending: #dcaa61;
 }
-.mirror, .mirror .video { -fx-background-color: transparent; }
+.mirror.toolbar-strip { -fx-background-color: transparent; }
 .mirror .waiting {
-    -fx-background-radius: 16;
     -fx-background-color: -video;
     -fx-alignment: center;
 }
@@ -100,27 +99,6 @@
 .mirror-menu .separator .line { -fx-border-color: -rule transparent transparent transparent; }
 .mirror .text-area { -fx-text-fill: -ink; -fx-control-inner-background: -video; -fx-prompt-text-fill: -muted; }
 .mirror .text-area .content { -fx-background-color: -video; }
-.mirror .window-title {
-    -fx-background-color: -paper;
-    -fx-background-radius: 16 16 0 0;
-    -fx-padding: 0 9;
-}
-.mirror .window-light {
-    -fx-min-width: 23; -fx-pref-width: 23; -fx-max-width: 23;
-    -fx-min-height: 26; -fx-pref-height: 26; -fx-max-height: 26;
-    -fx-padding: 0;
-    -fx-background-radius: 7;
-    -fx-background-insets: 6 4.5;
-}
-.mirror #close { -fx-background-color: #ff5f57; }
-.mirror #minimise { -fx-background-color: #ffbd2e; }
-.mirror #zoom { -fx-background-color: #28c840; }
-.mirror .window-light .glyph {
-    -fx-fill: transparent; -fx-stroke: rgba(0,0,0,0.68);
-    -fx-stroke-width: 1.4; -fx-opacity: 0;
-}
-.mirror .window-light:hover .glyph { -fx-opacity: 1; }
-.mirror .window-light:pressed { -fx-opacity: 0.7; }
 .mirror .mirror-topbar:vertical { -fx-padding: 8 5 6 5; }
 .mirror .mirror-topbar:vertical .connection { -fx-padding: 2 0 6 0; }
 .mirror .mirror-topbar:vertical .tool-divider {

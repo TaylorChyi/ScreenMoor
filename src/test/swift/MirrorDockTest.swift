@@ -23,11 +23,16 @@ import AppKit
     @MainActor static func main() {
         let app = ProbeApp.shared as! ProbeApp
         app.prohibit()
-        let window = ProbeWindow(contentRect: .zero, styleMask: [], backing: .buffered, defer: true)
+        let window = ProbeWindow(contentRect: NSRect(x: 0, y: 0, width: 412, height: 710),
+                                 styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: true)
         window.title = "Demo  ·  ScreenMoor"
         app.stages = [window]
         let ptr = UnsafeRawPointer(Unmanaged.passUnretained(app).toOpaque())
         setDockVisible(ptr, ptr, 1)
+        precondition(window.titleVisibility == .hidden)
+        for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+            precondition(window.standardWindowButton(button)?.isHidden == false)
+        }
         precondition(app.requests.last == .regular && window.fronts == 0)
         NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: app)
         precondition(window.fronts == 1 && !window.mini)

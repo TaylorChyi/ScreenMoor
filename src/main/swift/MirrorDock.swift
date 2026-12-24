@@ -19,6 +19,7 @@ private final class MirrorDock: NSObject {
         // The desktop helper owns one stage. Ignore JavaFX popups and hidden stages.
         let windows = NSApp.windows.filter { $0.isVisible && !($0 is NSPanel) }
         mirror = windows.first { $0.title.hasSuffix("  ·  ScreenMoor") } ?? windows.first { $0.canBecomeKey }
+        mirror?.titleVisibility = .hidden
         centre.addObserver(self, selector: #selector(activated), name: NSApplication.didBecomeActiveNotification, object: NSApp)
         NSAppleEventManager.shared().setEventHandler(self, andSelector: #selector(reopen(_:reply:)),
             forEventClass: AEEventClass(kCoreEventClass), andEventID: AEEventID(kAEReopenApplication))
