@@ -703,6 +703,27 @@ enum DesktopTest {
         precondition(table.numberOfSelectedRows == 2 && presented?.items.map(\.title) == ["剪切", "新建文件夹…"])
         table.rightMouseDown(with: event(8))
         precondition(table.numberOfSelectedRows == 0 && presented?.items.map(\.title) == ["新建文件夹…"])
+        table.fileBoard = board
+        func shortcut(_ key: String, _ flags: NSEvent.ModifierFlags = .command) -> Bool {
+            table.handleClipboard(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
+                timestamp: 0, windowNumber: 0, context: nil, characters: key, charactersIgnoringModifiers: key,
+                isARepeat: false, keyCode: key == "c" ? 8 : 9)!)
+        }
+        table.selectRowIndexes([0, 1], byExtendingSelection: false)
+        precondition(!shortcut("c", .control) && shortcut("c"))
+        var edits: [FileEdit] = []
+        var received: [URL] = []
+        table.update(FileTable(files: [], selection: .constant([]), location: "Archive",
+            activate: { _ in }, save: { _ in }, receive: { urls, _ in received = urls },
+            send: { _, _ in }, cancel: {}, up: {}, session: page.session, folder: "Archive",
+            edit: { edits.append($0) }, newFolder: {}, quickLook: { _ in }, showMenu: { _ in }))
+        precondition(shortcut("v") && shortcut("v", [.command, .option]) && shortcut("v"))
+        precondition(edits.count == 2)
+        guard case .copy(let copies, "", "Archive") = edits[0],
+              case .move(let moves, "", "Archive") = edits[1] else { preconditionFailure() }
+        precondition(copies == [folder, pdf] && moves == copies)
+        board.clearContents()
+        precondition(board.writeObjects([first as NSURL]) && shortcut("v") && received == [first])
         presented = nil
         table.isEnabled = false
         table.rightMouseDown(with: event(1))

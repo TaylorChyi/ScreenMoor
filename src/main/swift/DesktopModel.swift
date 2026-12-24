@@ -966,6 +966,8 @@ final class DesktopModel: ObservableObject {
         case .create(let name): request = Request(op: "file-create", folder: folder, paths: [name])
         case .rename(let file, let name):
             request = Request(op: "file-rename", folder: folder, paths: [file.name], destination: name)
+        case .copy(let files, let from, let to):
+            request = Request(op: "file-copy", folder: from, paths: files.map(\.name), destination: to)
         case .move(let files, let from, let to):
             request = Request(op: "file-move", folder: from, paths: files.map(\.name), destination: to)
         case .delete(let files):

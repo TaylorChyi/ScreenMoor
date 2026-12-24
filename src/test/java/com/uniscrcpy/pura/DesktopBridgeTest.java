@@ -109,6 +109,16 @@ class DesktopBridgeTest {
         }
         var editor = new Editor();
         editor.run("create", "", null, "Archive");
+        editor.run("copy", "", "Archive", "Download");
+        assertEquals("first", Files.readString(root.resolve("Archive/Download/a's.pdf")));
+        editor.run("copy", "Download", "", "a's.pdf", "b.pdf");
+        assertEquals("first", Files.readString(root.resolve("a's.pdf")));
+        Files.writeString(root.resolve("b.pdf"), "keep");
+        assertThrows(IOException.class, () -> editor.run("copy", "Download", "", "b.pdf"));
+        assertEquals("keep", Files.readString(root.resolve("b.pdf")));
+        assertEquals("second", Files.readString(download.resolve("b.pdf")));
+        assertThrows(IOException.class, () -> editor.run("copy", "", "Download", "Download"));
+        assertThrows(IOException.class, () -> editor.run("copy", "", "../outside", "Download"));
         assertThrows(IOException.class, () -> editor.run("rename", "Download", "b.pdf", "a's.pdf"));
         assertEquals("second", Files.readString(download.resolve("b.pdf")));
         editor.run("rename", "Download", "c.pdf", "a's.pdf");

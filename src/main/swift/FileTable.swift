@@ -99,6 +99,7 @@ final class PhoneFilePromise: NSObject, NSFilePromiseProviderDelegate {
 enum FileEdit {
     case create(String)
     case rename(PhoneFile, String)
+    case copy([PhoneFile], from: String, to: String)
     case move([PhoneFile], from: String, to: String)
     case delete([PhoneFile])
 }
@@ -250,21 +251,22 @@ final class BrowserTable: NSTableView, NSTableViewDataSource, NSTableViewDelegat
     private var draggingFiles: FileMove?
     private var renameField: NSTextField?
     private var renaming: PhoneFile?
-    private static var clipboard: (move: FileMove, cut: Bool, change: Int)?
+    var fileBoard: NSPasteboard = .general
+    private static var clipboard: (board: NSPasteboard.Name, move: FileMove, cut: Bool, change: Int)?
 
     private var pendingMove: FileMove? {
-        guard let page, let entry = Self.clipboard, entry.change == NSPasteboard.general.changeCount,
+        guard let page, let entry = Self.clipboard, entry.board == fileBoard.name, entry.change == fileBoard.changeCount,
               entry.move.allows(page.folder, session: page.session) else { return nil }
         return entry.move
     }
 
     private func remember(cut: Bool) {
         guard isEnabled, let page, !chosen.isEmpty else { return }
-        let board = NSPasteboard.general
+        let board = fileBoard
         board.clearContents()
         // Keep phone paths in memory only. A pasteboard writer cannot supply a source path.
         board.setString(UUID().uuidString, forType: .init("com.taylorchyi.screenmoor.move"))
-        Self.clipboard = (FileMove(session: page.session, folder: page.folder, files: chosen), cut, board.changeCount)
+        Self.clipboard = (board.name, FileMove(session: page.session, folder: page.folder, files: chosen), cut, board.changeCount)
     }
 
     @objc func cut(_ sender: Any?) { remember(cut: true) }
@@ -482,10 +484,7 @@ final class BrowserTable: NSTableView, NSTableViewDataSource, NSTableViewDelegat
                 if !event.isARepeat { requestDelete() }
                 return true
             }
-            if flags == [.command, .option] && event.charactersIgnoringModifiers?.lowercased() == "v" {
-                moveHere()
-                return true
-            }
+            if handleClipboard(event) { return true }
         }
         if isEnabled, window?.firstResponder === self,
            event.modifierFlags.intersection([.command, .control, .option, .shift]) == .command,
@@ -562,8 +561,24 @@ final class BrowserTable: NSTableView, NSTableViewDataSource, NSTableViewDelegat
         return urls
     }
 
+    func handleClipboard(_ event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        switch (flags, event.charactersIgnoringModifiers?.lowercased()) {
+        case (.command, "c"): if !event.isARepeat { copy(nil) }
+        case (.command, "v"): if !event.isARepeat { paste(nil) }
+        case ([.command, .option], "v"): if !event.isARepeat { moveHere() }
+        default: return false
+        }
+        return true
+    }
+
     @objc func paste(_ sender: Any?) {
-        if Self.clipboard?.cut == true, pendingMove != nil { moveHere(); return }
-        if isEnabled, let urls = Self.fileURLs(.general) { page?.receive(urls, nil) }
+        guard isEnabled, let page else { return }
+        if let source = pendingMove {
+            if Self.clipboard?.cut == true { moveHere() }
+            else { page.edit(.copy(source.files, from: source.folder, to: page.folder)) }
+        } else if let urls = Self.fileURLs(fileBoard) {
+            page.receive(urls, nil)
+        }
     }
 }

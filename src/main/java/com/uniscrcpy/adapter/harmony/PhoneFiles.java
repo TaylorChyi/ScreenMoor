@@ -293,17 +293,50 @@ public final class PhoneFiles {
         if (!info(child).equals("D")) throw new IOException("新建文件夹失败");
     }
 
-    public void move(String absoluteSource, String absoluteDestination) throws IOException {
+    public void move(String source, String destination) throws IOException {
+        relocate(source, destination, false);
+    }
+
+    public void copy(String source, String destination) throws IOException {
+        relocate(source, destination, true);
+    }
+
+    private void relocate(String absoluteSource, String absoluteDestination, boolean copy) throws IOException {
         String source = path(absoluteSource);
         String destination = path(absoluteDestination);
         String sourceType = info(source);
         if (!sourceType.equals("F") && !sourceType.equals("D")) throw new IOException("手机文件不存在");
         if (sourceType.equals("D") && (destination.equals(source) || destination.startsWith(source + "/")))
-            throw new IOException("不能把文件夹移动到自身内部");
-        if (info(destination).equals("X")) {
-            String parent = destination.substring(0, destination.lastIndexOf('/'));
-            if (!info(parent).equals("D")) throw new IOException("目标文件夹不存在");
-        } else throw new IOException("手机上已有同名文件或文件夹");
+            throw new IOException("目标不能在源文件夹内");
+        if (!info(destination).equals("X")) throw new IOException("手机上已有同名文件或文件夹");
+        String parent = destination.substring(0, destination.lastIndexOf('/'));
+        if (!info(parent).equals("D")) throw new IOException("目标文件夹不存在");
+        if (copy) {
+            // Stage beside the destination. Never merge trees or expose an incomplete copy.
+            String script = "src=" + quote(source) + "; dir=" + quote(parent)
+                    + "; name=" + quote(destination.substring(parent.length() + 1)) + "; " + """
+                    set -f
+                    usage=$(du -sk "$src") || exit 1
+                    set -- $usage
+                    needed=$1
+                    set -- $(df -kP "$dir" | tail -1)
+                    # HarmonyOS may hide statfs on Docs. Check the backing user data volume.
+                    case "$4" in ''|*[!0-9]*) set -- $(df -kP /data/local/tmp | tail -1);; esac
+                    case "$4" in ''|*[!0-9]*) exit 1;; esac
+                    [ "$4" -gt "$needed" ] || { printf SPACE; exit 0; }
+                    tmp=$(mktemp -d "$dir/.screenmoor.XXXXXXXX") || exit 1
+                    trap 'rm -rf "$tmp"' EXIT
+                    trap 'exit 1' HUP INT TERM
+                    cp -RP "$src" "$tmp/$name" 2>/dev/null &&
+                    mv -n "$tmp/$name" "$dir/" &&
+                    [ ! -e "$tmp/$name" ] && printf OK
+                    """;
+            String result = run(600, "shell", script).strip();
+            if (result.equals("SPACE")) throw new IOException("手机可用空间不足");
+            if (!result.equals("OK") || !info(destination).equals(sourceType))
+                throw new IOException("复制文件失败");
+            return;
+        }
         run(60, "shell", "mv -n " + quote(source) + " " + quote(destination));
         if (!info(source).equals("X") || !info(destination).equals(sourceType))
             throw new IOException("移动文件失败");

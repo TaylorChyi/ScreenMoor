@@ -74,7 +74,7 @@ Right-click a file or folder for available actions. Double-click a folder to ent
 
 In Phone files, stream compatible MP4, MOV and M4V videos over USB. Drag the playhead to jump ahead without downloading the entire video. Keep the phone connected during playback. For formats that require a complete local copy, save files over 64 MB to your Mac first.
 
-In Phone files, press Return to rename an item or ⇧⌘N to create a folder. Drag one or more items onto a folder to move them. You can also press ⌘C, open the destination and press ⌥⌘V, or use ⌘X and ⌘V. A name conflict stops the move.
+In Phone files, press Return to rename an item or ⇧⌘N to create a folder. Drag one or more items onto a folder to move them. Press ⌘C, open another folder on the phone, then press ⌘V to copy or ⌥⌘V to move. You can also move items with ⌘X and ⌘V. A name conflict stops the operation.
 
 Press ⌘⌫ to delete selected files. **Confirming deletes them permanently from the phone and bypasses the Bin.** Folders cannot be deleted.
 

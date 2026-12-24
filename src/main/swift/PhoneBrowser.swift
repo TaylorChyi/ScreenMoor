@@ -1625,7 +1625,8 @@ struct FilesPage: View {
             }
             selection = [name]
         case .delete: selection = []
-        case .move(let files, _, let to): selection = to == current ? Set(files.map(\.name)) : []
+        case .copy(let files, _, let to), .move(let files, _, let to):
+            selection = to == current ? Set(files.map(\.name)) : []
         }
         cancelPreview()
         Task {

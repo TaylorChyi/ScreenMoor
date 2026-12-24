@@ -108,7 +108,7 @@ final class DesktopBridge {
     void fail(Request q, String message) { send(new Reply(q.id(),null,message)); }
     static boolean transfer(Request q) {
         return Set.of("export","export-one","upload","upload-gallery","download",
-                "file-create","file-rename","file-move","file-delete").contains(q.op());
+                "file-create","file-rename","file-copy","file-move","file-delete").contains(q.op());
     }
     void submit(Request q, HdcClient hdc, String serial, Runnable done) {
         var recent = "gallery".equals(q.op()) ? takeScan(q.session(), System.nanoTime()) : null;
@@ -144,7 +144,7 @@ final class DesktopBridge {
     static Object perform(Request q, PhoneGallery gallery, PhoneFiles files) throws IOException {
         String dir = PhoneMcp.folder(q.folder()==null ? "" : q.folder());
         return switch (q.op()) {
-            case "file-create", "file-rename", "file-move", "file-delete" -> editFiles(q, files, dir);
+            case "file-create", "file-rename", "file-copy", "file-move", "file-delete" -> editFiles(q, files, dir);
             case "files" -> files.list(dir).stream().sorted(Comparator.comparing(PhoneFiles.Entry::directory)
                     .reversed().thenComparing(PhoneFiles.Entry::name,String.CASE_INSENSITIVE_ORDER)).toList();
             case "preview" -> {
@@ -205,7 +205,7 @@ final class DesktopBridge {
                 if (q.op().equals("file-create")) files.createDirectory(dir, names.getFirst());
                 else files.move(dir + "/" + names.getFirst(), dir + "/" + PhoneMcp.component(q.destination()));
             }
-            case "file-delete", "file-move" -> {
+            case "file-delete", "file-copy", "file-move" -> {
                 boolean deleting = q.op().equals("file-delete");
                 String target = deleting ? null : PhoneMcp.folder(q.destination());
                 if (!deleting) {
@@ -220,6 +220,7 @@ final class DesktopBridge {
                     try {
                         if (Thread.currentThread().isInterrupted()) throw new IOException("操作已中断");
                         if (deleting) files.deleteFile(dir + "/" + name);
+                        else if (q.op().equals("file-copy")) files.copy(dir + "/" + name, target + "/" + name);
                         else files.move(dir + "/" + name, target + "/" + name);
                         done++;
                     } catch (IOException ex) {
