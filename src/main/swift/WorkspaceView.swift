@@ -480,6 +480,7 @@ private struct SidebarPreferences: View {
             }
             .buttonStyle(HoverRow(selected: model.showingHelp))
             .accessibilityAddTraits(model.showingHelp ? .isSelected : [])
+            ink.line.frame(height: 1).padding(.horizontal, 10).padding(.vertical, 5)
             MenuTrigger(title: ui("语言", "Language"), width: 166) {
                 InterfaceLanguage.allCases.map { option in
                     MenuChoice(title: option.title, selected: settings.language == option) {
