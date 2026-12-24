@@ -5,7 +5,7 @@ import CoreGraphics
 enum ScreenMoorMark {
     enum Surface { case app, mirrorApp, lightSidebar, darkSidebar }
 
-    static func image(pixels: Int, surface: Surface) -> CGImage {
+    static func image(pixels: Int, surface: Surface, greeting: CGFloat = 0) -> CGImage {
         let g = CGContext(data: nil, width: pixels, height: pixels, bitsPerComponent: 8,
                           bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
                           bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
@@ -65,10 +65,19 @@ enum ScreenMoorMark {
             g.setLineWidth(weight)
             g.strokePath()
         }
-        tilt(39, 50, -5) {
+        // The laptop winks first, then the phone hops and settles.
+        func pulse(_ start: CGFloat, _ end: CGFloat) -> CGFloat {
+            guard greeting > start, greeting < end else { return 0 }
+            let rise = sin(.pi * (greeting - start) / (end - start))
+            return rise * rise
+        }
+        let wink = pulse(0.05, 0.37)
+        let hop = pulse(0.19, 0.79)
+        let settle = pulse(0.73, 1)
+        tilt(39, 50, -5 + 6 * pulse(0, 0.52)) {
             screen(box(10, 22, 61, 45, 8))
             eye(30, 41, 3.3, 5.1)
-            eye(48, 41, 3.3, 5.1)
+            eye(48, 41, 3.3 + wink, 5.1 - 3.6 * wink)
             smile(32, 52, 14, 8, 4.1)
             g.move(to: CGPoint(x: 4, y: 75))
             g.addQuadCurve(to: CGPoint(x: 15, y: 82), control: CGPoint(x: 6, y: 82))
@@ -78,7 +87,9 @@ enum ScreenMoorMark {
             g.setLineWidth(3.5)
             g.drawPath(using: .fillStroke)
         }
-        tilt(75, 64, 7) {
+        g.saveGState()
+        g.translateBy(x: 0, y: -11 * hop + 2 * settle)
+        tilt(75, 64, 7 - 12 * hop + 4 * settle) {
             screen(box(59, 40, 31, 47, 7), foreground: true)
             if pixels > 16 {
                 eye(68, 59, 2.55, 3.7)
@@ -86,6 +97,8 @@ enum ScreenMoorMark {
                 smile(70, 71, 9, 5, 3.7)
             }
         }
+        g.restoreGState()
+        g.translateBy(x: 2 * hop, y: -10 * hop)
         g.move(to: CGPoint(x: 78, y: 25))
         g.addLine(to: CGPoint(x: 84, y: 15))
         g.move(to: CGPoint(x: 84, y: 33))

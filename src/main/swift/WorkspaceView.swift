@@ -476,15 +476,30 @@ private struct SidebarPreferences: View {
 
 struct WorkspaceBrand: View {
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var greeting = false
     private static let dark = ScreenMoorMark.image(pixels: 68, surface: .darkSidebar)
     private static let light = ScreenMoorMark.image(pixels: 68, surface: .lightSidebar)
 
     var body: some View {
         HStack(spacing: 9) {
-            Image(decorative: scheme == .dark ? Self.dark : Self.light, scale: 2)
-                .interpolation(.high)
-                .frame(width: 34, height: 34)
+            KeyframeAnimator(initialValue: CGFloat.zero, trigger: greeting) { progress in
+                let resting = scheme == .dark ? Self.dark : Self.light
+                let mark = progress == 0 || reduceMotion ? resting : ScreenMoorMark.image(
+                    pixels: 68, surface: scheme == .dark ? .darkSidebar : .lightSidebar, greeting: progress)
+                Image(decorative: mark, scale: 2)
+                    .interpolation(.high)
+                    .frame(width: 34, height: 34)
+            } keyframes: { _ in
+                MoveKeyframe(0)
+                LinearKeyframe(1, duration: 0.72)
+                MoveKeyframe(0)
+            }
             Text("ScreenMoor").font(.system(size: 17, weight: .semibold))
+        }
+        .contentShape(Rectangle())
+        .onHover { inside in
+            if inside && !reduceMotion { greeting.toggle() }
         }
     }
 }
