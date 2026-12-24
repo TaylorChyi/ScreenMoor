@@ -415,7 +415,7 @@ struct AlbumMenuSelection {
     func panel(choose: @escaping (String) -> Void) -> WorkspaceMenu {
         WorkspaceMenu(title: ui("相册", "Album"), width: 234, items: choices.enumerated().map { index, item in
             MenuChoice(title: albumTitle(item.name), selected: index == selected, count: item.count) { choose(item.name) }
-        }, pinnedFirst: true)
+        }, pinnedCount: 1)
     }
 }
 
@@ -529,7 +529,7 @@ struct GalleryPage: View {
 
     private var importMenu: some View {
         let target = GalleryImport.destination(album)
-        return MenuTrigger(title: ui("导入", "Import"), width: 320) {
+        return MenuTrigger(title: ui("导入", "Import"), pinnedCount: 2) {
             var choices = [
                 MenuChoice(title: ui("从照片图库选取…", "Choose from Photos…"), icon: "photo.on.rectangle") {
                     photoTarget = (model.cacheID, target)

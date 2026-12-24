@@ -42,11 +42,11 @@ struct WorkspaceMenu {
     let title: String
     let width: CGFloat
     let items: [MenuChoice]
-    var pinnedFirst = false
+    var pinnedCount = 0
     var point: CGPoint? = nil
     var height: CGFloat {
-        let separated = pinnedFirst && items.count > 1
-        return 12 + (separated ? 11 : 0) + CGFloat(min(items.count, separated ? 10 : 9)) * 32
+        let separated = pinnedCount > 0 && items.count > pinnedCount
+        return 12 + (separated ? 11 : 0) + CGFloat(min(items.count, pinnedCount + 9)) * 32
     }
 
     func origin(button: CGRect, in size: CGSize) -> CGPoint {
@@ -111,10 +111,21 @@ extension View {
 
 struct MenuTrigger<Label: View>: View {
     let title: String
-    let width: CGFloat
+    var width: CGFloat? = nil
+    var pinnedCount = 0
     let choices: () -> [MenuChoice]
     @ViewBuilder let label: () -> Label
     @Environment(\.isEnabled) private var enabled
+    private var menu: WorkspaceMenu {
+        let items = choices()
+        // Icon menus reserve the panel insets, row padding, icon and spacing.
+        let horizontalInsets: CGFloat = 12 + 20 + 18 + 8 + 8 + 4
+        let fitted = width ?? (items.map {
+            ceil(($0.title as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 14)]).width)
+        }.max() ?? 0) + horizontalInsets
+        return WorkspaceMenu(title: title, width: fitted, items: items, pinnedCount: pinnedCount)
+    }
+
     @State private var expanded = false
     @FocusState private var focused: Bool
 
@@ -122,7 +133,7 @@ struct MenuTrigger<Label: View>: View {
         Button { expanded = true } label: { label() }
             .focused($focused)
             .accessibilityLabel(title)
-            .workspaceMenu(expanded && enabled ? WorkspaceMenu(title: title, width: width, items: choices()) : nil) {
+            .workspaceMenu(expanded && enabled ? menu : nil) {
                 expanded = false
                 focused = true
             }
@@ -147,11 +158,11 @@ private struct MenuPanel: View {
 
     var body: some View {
         ScrollViewReader { proxy in
-            let start = menu.pinnedFirst ? 1 : 0
+            let start = min(menu.pinnedCount, menu.items.count)
             VStack(spacing: 0) {
-                if menu.pinnedFirst { row(0) }
+                ForEach(0..<start, id: \.self) { index in row(index) }
                 if menu.items.count > start {
-                    if menu.pinnedFirst {
+                    if start > 0 {
                         ink.line.frame(height: 1).padding(.horizontal, 10).padding(.vertical, 5)
                     }
                     ScrollView {

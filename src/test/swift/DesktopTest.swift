@@ -140,6 +140,9 @@ enum DesktopTest {
         cursor = nil
         _ = WorkspaceMenu.handle(.downArrow, cursor: &cursor, selected: nil, count: 2) { _ in preconditionFailure() }
         precondition(cursor == 0)
+        let actions = ["Photos", "Finder", "Sync"].map { MenuChoice(title: $0) {} }
+        precondition(WorkspaceMenu(title: "Import", width: 250, items: actions, pinnedCount: 2).height == 119)
+        precondition(WorkspaceMenu(title: "Import", width: 250, items: Array(actions.prefix(2)), pinnedCount: 2).height == 76)
         let panel = menu.panel { _ in }
         let size = CGSize(width: 830, height: 550)
         precondition(panel.origin(button: CGRect(x: 10, y: 500, width: 80, height: 32), in: size).y == 450)
