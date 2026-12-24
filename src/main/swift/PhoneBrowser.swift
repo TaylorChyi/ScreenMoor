@@ -264,7 +264,8 @@ struct GallerySelection {
 }
 
 private struct GalleryWaterfall: View {
-    @ObservedObject var model: DesktopModel
+    let model: DesktopModel
+    let animatePreviews: Bool
     let assets: [MediaAsset]
     let zoom: Int
     let selection: GallerySelection
@@ -277,18 +278,13 @@ private struct GalleryWaterfall: View {
         GeometryReader { bounds in
             let layout = GalleryLayout(width: bounds.size.width, count: assets.count, ratios: ratios, zoom: zoom)
             GalleryViewport(layout: layout, height: bounds.size.height, cursor: reveal, deselect: deselect) { index in
-                GalleryTile(model: model, asset: assets[index], selected: selection.indices.contains(index),
+                GalleryTile(model: model, asset: assets[index], animate: animatePreviews,
+                            selected: selection.indices.contains(index),
                             click: { click(index, $0, $1) }, measured: { size in
                     guard size.width > 0, size.height > 0 else { return }
                     let ratio = size.height / size.width
                     if ratios[index] != ratio { ratios[index] = ratio }
                 })
-            }
-            .overlayPreferenceValue(LoadingTiles.self) { tiles in
-                if model.workspaceVisible && !tiles.isEmpty {
-                    GalleryShimmer(tiles: tiles)
-                        .allowsHitTesting(false).accessibilityHidden(true)
-                }
             }
         }
     }
@@ -368,44 +364,54 @@ private struct GalleryClick: NSViewRepresentable {
 
 private let galleryMediaShape = RoundedRectangle(cornerRadius: 12, style: .continuous)
 
-// Share one sweep across the viewport, regardless of how many previews are pending.
-private struct LoadingTiles: PreferenceKey {
-    static let defaultValue: [Anchor<CGRect>] = []
-    static func reduce(value: inout [Anchor<CGRect>], nextValue: () -> [Anchor<CGRect>]) {
-        value.append(contentsOf: nextValue())
-    }
-}
-
-private struct GalleryShimmer: View {
-    let tiles: [Anchor<CGRect>]
+// Only the small icon redraws. A tile keeps its own rhythm as the grid reflows.
+private struct PreviewIcon: View {
+    let video: Bool
+    let seed: Int
+    let animate: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var scheme
+    @State private var visible = false
 
     var body: some View {
-        if !reduceMotion {
-            GeometryReader { proxy in
-                let bounds = CGRect(origin: .zero, size: proxy.size)
-                let frames = tiles.map { proxy[$0] }.filter { bounds.intersects($0) }
-                if !frames.isEmpty {
-                    TimelineView(.animation(minimumInterval: 1.0 / 24)) { tick in
-                        let phase = tick.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 2.4) / 2.4
-                        Canvas { context, size in
-                            let span = size.width + size.height * 0.22
-                            let x = span * (phase * 1.8 - 0.4)
-                            let radius = span * 0.36
-                            let ink = Ink(dark: scheme == .dark)
-                            let light = ink.dark ? ink.text : ink.paper
-                            let peak = ink.dark ? 0.045 : 0.68
-                            let gradient = Gradient(colors: [0, 0.32, 1, 0.32, 0].map { light.opacity($0 * peak) })
-                            let sweep = GraphicsContext.Shading.linearGradient(gradient,
-                                startPoint: CGPoint(x: x - radius, y: -radius * 0.22),
-                                endPoint: CGPoint(x: x + radius, y: radius * 0.22))
-                            for frame in frames {
-                                context.fill(galleryMediaShape.path(in: frame), with: sweep)
-                            }
-                        }
-                    }
-                }
+        let moving = animate && visible && !reduceMotion
+        TimelineView(.animation(minimumInterval: 1.0 / 20, paused: !moving)) { tick in
+            let period = 2.2 + Double((seed >> 8) & 7) * 0.1
+            let phase = tick.date.timeIntervalSinceReferenceDate / period + Double(seed & 255) / 256
+            let lift = moving ? max(0, sin(phase * 2 * .pi)) : 0
+            artwork(lift: lift * lift)
+        }
+        .frame(width: 40, height: 36)
+        .onScrollVisibilityChange { visible = $0 }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private func artwork(lift: Double) -> some View {
+        let ink = Ink(dark: scheme == .dark)
+        let line = GraphicsContext.Shading.color(ink.text.opacity(ink.dark ? 0.48 : 0.42))
+        return Canvas { context, _ in
+            context.translateBy(x: 20, y: 18 - lift)
+            context.rotate(by: .degrees(-5 + 6 * lift))
+            let frame = CGRect(x: -15, y: -11, width: 30, height: 22)
+            context.stroke(Path(roundedRect: frame, cornerRadius: 4.5), with: line, lineWidth: 1.7)
+            if video {
+                var play = Path()
+                play.move(to: CGPoint(x: -3, y: -5))
+                play.addLine(to: CGPoint(x: 5 + lift, y: 0))
+                play.addLine(to: CGPoint(x: -3, y: 5))
+                play.closeSubpath()
+                context.fill(play, with: line)
+            } else {
+                var hills = Path()
+                hills.move(to: CGPoint(x: -11, y: 6))
+                hills.addLine(to: CGPoint(x: -5, y: 0))
+                hills.addLine(to: CGPoint(x: -1, y: 4))
+                hills.addLine(to: CGPoint(x: 5, y: -2))
+                hills.addLine(to: CGPoint(x: 11, y: 5))
+                context.stroke(hills, with: line, style: StrokeStyle(lineWidth: 1.7, lineCap: .round, lineJoin: .round))
+                let sun = CGRect(x: -10 + 3 * lift, y: -6 - 2.5 * lift, width: 4.5, height: 4.5)
+                context.fill(Path(ellipseIn: sun), with: line)
             }
         }
     }
@@ -414,6 +420,7 @@ private struct GalleryShimmer: View {
 private struct GalleryTile: View {
     let model: DesktopModel
     let asset: MediaAsset
+    let animate: Bool
     let selected: Bool
     let click: (NSEvent.ModifierFlags, Int) -> Void
     let measured: (CGSize) -> Void
@@ -429,8 +436,7 @@ private struct GalleryTile: View {
                         .frame(width: rect.size.width, height: rect.size.height).clipped()
                 }
             } else if readingTile {
-                Color.clear.anchorPreference(key: LoadingTiles.self, value: .bounds) { [$0] }
-                    .padding(selected ? 4 : 0)
+                PreviewIcon(video: asset.video, seed: asset.id.hashValue, animate: animate)
             } else {
                 VStack(spacing: 6) {
                     Image(systemName: asset.video ? "video" : "photo")
@@ -729,7 +735,8 @@ struct GalleryPage: View {
                 } else if items.isEmpty {
                     ContentUnavailableView(ui("没有可读取的本地媒体", "No local media available"), systemImage: "photo.on.rectangle")
                 } else {
-                    GalleryWaterfall(model: model, assets: items, zoom: zoom, selection: selection,
+                    GalleryWaterfall(model: model, animatePreviews: model.workspaceVisible && preview == nil,
+                                     assets: items, zoom: zoom, selection: selection,
                                      reveal: reveal, click: click, deselect: { selection = GallerySelection() })
                         .id(galleryID)
                         .opacity(preview == nil ? 1 : 0)
