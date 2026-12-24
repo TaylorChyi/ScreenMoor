@@ -493,7 +493,7 @@ struct GalleryPage: View {
     @State private var error: String?
     @State private var previewing = false
     @State private var reveal: Int?
-    @State private var zoom = 0.0
+    @State private var zoom = 0
     @State private var compact = false
     @State private var showingPhotos = false
     @State private var pickedPhotos: [PhotosPickerItem] = []
@@ -533,23 +533,18 @@ struct GalleryPage: View {
     }
 
     private var zoomControls: some View {
-        HStack(spacing: compact ? 0 : 2) {
+        HStack(spacing: 0) {
             Button { zoom -= 1 } label: {
-                Label(ui("缩小缩略图", "Smaller thumbnails"), systemImage: "minus").frame(width: compact ? 34 : 24, height: 34)
+                Label(ui("缩小缩略图", "Smaller thumbnails"), systemImage: "minus").frame(width: 34, height: 34)
             }.disabled(zoom <= -3).help(ui("缩小缩略图", "Smaller thumbnails"))
-            if compact {
-                ink.line.frame(width: 1, height: 14)
-            } else {
-                Slider(value: $zoom, in: -3...2, step: 1) { Text(ui("缩略图大小", "Thumbnail size")) }
-                    .labelsHidden().controlSize(.small).tint(ink.blue).frame(width: 78)
-            }
+            ink.line.frame(width: 1, height: 14)
             Button { zoom += 1 } label: {
-                Label(ui("放大缩略图", "Larger thumbnails"), systemImage: "plus").frame(width: compact ? 34 : 24, height: 34)
+                Label(ui("放大缩略图", "Larger thumbnails"), systemImage: "plus").frame(width: 34, height: 34)
             }.disabled(zoom >= 2).help(ui("放大缩略图", "Larger thumbnails"))
         }
         .buttonStyle(HoverRow()).labelStyle(.iconOnly).fontWeight(.medium)
-        .foregroundStyle(compact ? ink.text : ink.muted).fixedSize()
-        .background(compact ? ink.text.opacity(0.065) : .clear, in: RoundedRectangle(cornerRadius: 8))
+        .foregroundStyle(ink.text).fixedSize()
+        .background(ink.text.opacity(0.065), in: RoundedRectangle(cornerRadius: 8))
     }
 
     private var kinds: [(value: String, title: String)] {
@@ -672,7 +667,7 @@ struct GalleryPage: View {
                 } else if items.isEmpty {
                     ContentUnavailableView(ui("没有可读取的本地媒体", "No local media available"), systemImage: "photo.on.rectangle")
                 } else {
-                    GalleryWaterfall(model: model, assets: items, zoom: Int(zoom), selection: selection,
+                    GalleryWaterfall(model: model, assets: items, zoom: zoom, selection: selection,
                                      reveal: reveal, click: click, deselect: { selection = GallerySelection() })
                         .id(galleryID)
                         .opacity(preview == nil ? 1 : 0)
