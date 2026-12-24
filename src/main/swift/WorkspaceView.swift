@@ -429,7 +429,9 @@ struct WorkspaceView: View {
                 ink.line.frame(width: 1)
             }
             VStack(spacing: 0) {
-                titleBar
+                if model.page != .gallery || !model.sidebar {
+                    titleBar
+                }
                 Group {
                     switch model.page {
                     case .overview: overview
