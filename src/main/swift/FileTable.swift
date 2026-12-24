@@ -134,6 +134,7 @@ struct FileTable: NSViewRepresentable {
     let newFolder: () -> Void
     let quickLook: (PhoneFile) -> Void
     let showMenu: (WorkspaceMenu) -> Void
+    var copyNotice: (String) -> Void = { _ in }
     @Environment(\.isEnabled) private var enabled
 
     func makeNSView(context: Context) -> NSScrollView {
@@ -252,10 +253,15 @@ final class BrowserTable: NSTableView, NSTableViewDataSource, NSTableViewDelegat
     private var renameField: NSTextField?
     private var renaming: PhoneFile?
     var fileBoard: NSPasteboard = .general
+    private(set) var finderCopy: Task<Void, Never>?
     private static var clipboard: (board: NSPasteboard.Name, move: FileMove, cut: Bool, change: Int)?
 
+    private var ownsClipboard: Bool {
+        Self.clipboard?.board == fileBoard.name && Self.clipboard?.change == fileBoard.changeCount
+    }
+
     private var pendingMove: FileMove? {
-        guard let page, let entry = Self.clipboard, entry.board == fileBoard.name, entry.change == fileBoard.changeCount,
+        guard ownsClipboard, let page, let entry = Self.clipboard,
               entry.move.allows(page.folder, session: page.session) else { return nil }
         return entry.move
     }
@@ -266,7 +272,23 @@ final class BrowserTable: NSTableView, NSTableViewDataSource, NSTableViewDelegat
         board.clearContents()
         // Keep phone paths in memory only. A pasteboard writer cannot supply a source path.
         board.setString(UUID().uuidString, forType: .init("com.taylorchyi.screenmoor.move"))
-        Self.clipboard = (board.name, FileMove(session: page.session, folder: page.folder, files: chosen), cut, board.changeCount)
+        let source = FileMove(session: page.session, folder: page.folder, files: chosen)
+        let change = board.changeCount
+        Self.clipboard = (board.name, source, cut, change)
+        guard !cut else { return }
+        // Finder needs local file URLs. Keep the phone selection for on-device paste and move.
+        finderCopy = Task { [send = page.send, notice = page.copyNotice] in
+            do {
+                try await FinderClipboard.copy(source.files, board: board, change: change) { _, file, url in
+                    try await send(file, url)
+                }
+                Self.clipboard?.change = board.changeCount
+                let count = source.files.count
+                notice(ui("已复制 \(count) 项，可在访达按 ⌘V 粘贴", "Copied \(count). Press ⌘V in Finder to paste."))
+            } catch {
+                if board.changeCount == change { notice(error.localizedDescription) }
+            }
+        }
     }
 
     @objc func cut(_ sender: Any?) { remember(cut: true) }
@@ -274,6 +296,7 @@ final class BrowserTable: NSTableView, NSTableViewDataSource, NSTableViewDelegat
 
     private func moveHere() {
         guard isEnabled, let page, let source = pendingMove else { return }
+        fileBoard.clearContents()
         Self.clipboard = nil
         page.edit(.move(source.files, from: source.folder, to: page.folder))
     }
@@ -577,7 +600,7 @@ final class BrowserTable: NSTableView, NSTableViewDataSource, NSTableViewDelegat
         if let source = pendingMove {
             if Self.clipboard?.cut == true { moveHere() }
             else { page.edit(.copy(source.files, from: source.folder, to: page.folder)) }
-        } else if let urls = Self.fileURLs(fileBoard) {
+        } else if !ownsClipboard, let urls = Self.fileURLs(fileBoard) {
             page.receive(urls, nil)
         }
     }

@@ -1282,7 +1282,8 @@ struct FilesPage: View {
                               promptFolder = source
                               deleting = files
                           } else { apply(edit) }
-                      }, newFolder: newFolder, quickLook: quickLook, showMenu: { fileMenu = $0 })
+                      }, newFolder: newFolder, quickLook: quickLook, showMenu: { fileMenu = $0 },
+                      copyNotice: { if session == model.cacheID { model.notice = $0 } })
                 .workspaceMenu(fileMenu) { fileMenu = nil }
                 .onChange(of: loading) { fileMenu = nil }
                 .onChange(of: session) { fileMenu = nil; cancelPreview() }

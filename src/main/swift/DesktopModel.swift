@@ -927,7 +927,7 @@ final class DesktopModel: ObservableObject {
             transferring = activeFileCopies > 0
         }
         do {
-            try await GalleryClipboard.copy(items, board: .general, change: change) { index, asset, url in
+            try await FinderClipboard.copy(items, board: .general, change: change) { index, asset, url in
                 guard session == self.cacheID else { throw CancellationError() }
                 self.notice = ui("正在复制原件 \(index + 1)/\(items.count)…", "Copying originals \(index + 1)/\(items.count)…")
                 try await self.copyAsset(asset, to: url, session: session)
@@ -1117,10 +1117,18 @@ final class DesktopModel: ObservableObject {
     }
 }
 
+protocol FinderClipboardItem {
+    var name: String { get }
+    var size: Int64 { get }
+}
+
+extension MediaAsset: FinderClipboardItem {}
+extension PhoneFile: FinderClipboardItem {}
+
 @MainActor
-enum GalleryClipboard {
-    static func copy(_ items: [MediaAsset], board: NSPasteboard, change: Int,
-                     write: (Int, MediaAsset, URL) async throws -> Void) async throws {
+enum FinderClipboard {
+    static func copy<Item: FinderClipboardItem>(_ items: [Item], board: NSPasteboard, change: Int,
+                     write: (Int, Item, URL) async throws -> Void) async throws {
         guard !items.isEmpty else { return }
         let files = FileManager.default
         let folder = Scratch.location(clipboard: true)
@@ -1148,6 +1156,7 @@ enum GalleryClipboard {
             }
             try Scratch.checkSpace(asset.size)
             try await write(index, asset, target)
+            guard files.fileExists(atPath: target.path) else { throw CocoaError(.fileNoSuchFile) }
             urls.append(target as NSURL)
         }
         try checkClipboard()

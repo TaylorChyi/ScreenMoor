@@ -164,7 +164,7 @@ enum DesktopTest {
         for batch in [[items[1]], items] {
             var folder: URL?
             defer { if let folder { try? FileManager.default.removeItem(at: folder) } }
-            try await GalleryClipboard.copy(batch, board: board, change: board.changeCount) { _, asset, url in
+            try await FinderClipboard.copy(batch, board: board, change: board.changeCount) { _, asset, url in
                 folder = url.deletingLastPathComponent()
                 try Data(asset.album.utf8).write(to: url)
             }
@@ -178,7 +178,7 @@ enum DesktopTest {
         }
         var partial: URL?
         do {
-            try await GalleryClipboard.copy(items, board: board, change: board.changeCount) { _, _, url in
+            try await FinderClipboard.copy(items, board: board, change: board.changeCount) { _, _, url in
                 partial = url
                 try Data([1]).write(to: url)
                 board.clearContents()
@@ -437,7 +437,7 @@ enum DesktopTest {
         let image = try DesktopModel.thumbnail(URL(fileURLWithPath: "src/main/resources/icon.png"), edge: 41)
         precondition(max(image.width,image.height) <= 41)
         try checkFileListing()
-        try checkFileActions(in: directory)
+        try await checkFileActions(in: directory)
         try await checkScratch(in: directory)
         try await checkCacheBounds()
         try await PhoneStreamTest.run()
@@ -670,7 +670,7 @@ enum DesktopTest {
         print("Scratch recovery, active and clipboard protection, file-backed drag PASS")
     }
 
-    @MainActor private static func checkFileActions(in directory: URL) throws {
+    @MainActor private static func checkFileActions(in directory: URL) async throws {
         NSApplication.shared.setActivationPolicy(.prohibited)
         let folder = PhoneFile(name: "Documents", directory: true, size: 0)
         let pdf = PhoneFile(name: "Notes.PDF", directory: false, size: 42)
@@ -688,7 +688,12 @@ enum DesktopTest {
         var presented: WorkspaceMenu?
         let page = FileTable(files: [pdf, folder], selection: .constant([]), location: "",
                              activate: { opened.append($0) }, save: { _ in }, receive: { _, _ in },
-                             send: { _, _ in }, cancel: {}, up: {}, session: UUID(), folder: "",
+                             send: { file, url in
+                                 if file.directory {
+                                     try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+                                     try Data([2]).write(to: url.appendingPathComponent("child"))
+                                 } else { try Data([1]).write(to: url) }
+                             }, cancel: {}, up: {}, session: UUID(), folder: "",
                              edit: { _ in }, newFolder: {}, quickLook: { previews.append($0) },
                              showMenu: { presented = $0 })
         let table = BrowserTable(frame: NSRect(x: 0, y: 0, width: 450, height: 240))
@@ -729,6 +734,17 @@ enum DesktopTest {
         }
         table.selectRowIndexes([0, 1], byExtendingSelection: false)
         precondition(!shortcut("c", .control) && shortcut("c"))
+        await table.finderCopy?.value
+        precondition(board.pasteboardItems?.allSatisfy { $0.types.contains(.fileURL) } == true)
+        let urls = BrowserTable.fileURLs(board)!
+        precondition(urls.map(\.lastPathComponent) == [folder.name, pdf.name])
+        defer { try? FileManager.default.removeItem(at: urls[0].deletingLastPathComponent()) }
+        let paste = directory.appendingPathComponent("Paste")
+        try FileManager.default.createDirectory(at: paste, withIntermediateDirectories: false)
+        for url in urls { try FileManager.default.copyItem(at: url, to: paste.appendingPathComponent(url.lastPathComponent)) }
+        let nested = try Data(contentsOf: paste.appendingPathComponent("Documents/child"))
+        let copied = try Data(contentsOf: paste.appendingPathComponent("Notes.PDF"))
+        precondition(nested == Data([2]) && copied == Data([1]))
         var edits: [FileEdit] = []
         var received: [URL] = []
         table.update(FileTable(files: [], selection: .constant([]), location: "Archive",
