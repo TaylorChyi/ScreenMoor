@@ -439,7 +439,9 @@ struct GalleryPage: View {
                     .lineLimit(1).truncationMode(.middle).minimumScaleFactor(0.8)
                 Image(systemName: "chevron.down").font(.system(size: 11, weight: .semibold)).foregroundStyle(ink.muted)
                     .rotationEffect(.degrees(openAlbums == nil ? 0 : 180))
-            }.frame(height: 34)
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 34)
         }
         .buttonStyle(HoverRow())
         .workspaceMenu(openAlbums?.panel { album = $0 }) { openAlbums = nil; focused = true }
@@ -633,7 +635,9 @@ struct GalleryPage: View {
                 await importPhotos(photos, to: target.album, session: target.session)
             }
         }
-        .onGeometryChange(for: Bool.self) { $0.size.width < 780 } action: { compact = $0 }
+        .onGeometryChange(for: Bool.self) {
+            $0.size.width < (InterfaceSettings.shared.effectiveLanguage == .en ? 880 : 780)
+        } action: { compact = $0 }
         .focusable().focusEffectDisabled().focused($focused)
         .onKeyPress { event in
             handle(event.key, modifiers: event.modifiers, count: items.count)
