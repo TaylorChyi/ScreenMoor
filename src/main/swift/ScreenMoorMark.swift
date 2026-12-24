@@ -3,7 +3,7 @@ import CoreGraphics
 /// ScreenMoor's pair of screens. Render the same artwork at each point size
 /// so the sidebar and mirror can use transparent, appearance-aware variants.
 enum ScreenMoorMark {
-    enum Surface { case app, lightSidebar, darkSidebar }
+    enum Surface { case app, mirrorApp, lightSidebar, darkSidebar }
 
     static func image(pixels: Int, surface: Surface) -> CGImage {
         let g = CGContext(data: nil, width: pixels, height: pixels, bitsPerComponent: 8,
@@ -14,14 +14,15 @@ enum ScreenMoorMark {
         g.scaleBy(x: scale, y: -scale)
         g.setLineJoin(.round)
         g.setLineCap(.round)
-        let dark = surface == .darkSidebar
+        let dark = surface == .darkSidebar || surface == .mirrorApp
+        let appIcon = surface == .app || surface == .mirrorApp
         let ink = CGColor(gray: dark ? 0.985 : 0.083, alpha: 1)
         let paper = CGColor(gray: dark ? 0.083 : 0.985, alpha: 1)
         func box(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat, _ radius: CGFloat) -> CGPath {
             CGPath(roundedRect: CGRect(x: x, y: y, width: w, height: h),
                    cornerWidth: radius, cornerHeight: radius, transform: nil)
         }
-        if surface == .app {
+        if appIcon {
             g.setFillColor(paper)
             g.addPath(box(9.8, 9.8, 80.4, 80.4, 18))
             g.fillPath()
@@ -42,7 +43,7 @@ enum ScreenMoorMark {
         func screen(_ outline: CGPath, foreground: Bool = false) {
             if foreground {
                 g.saveGState()
-                if surface != .app { g.setBlendMode(.clear) }
+                if !appIcon { g.setBlendMode(.clear) }
                 g.setLineWidth(12)
                 g.setStrokeColor(paper)
                 g.addPath(outline)

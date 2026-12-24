@@ -34,13 +34,26 @@ jpackage --type app-image --name ScreenMoor --app-version 1.3.3 --dest "$dest" \
     --java-options '-Xmx1G' --java-options '--enable-native-access=ALL-UNNAMED'
 app="$dest/ScreenMoor.app"
 mkdir -p "$app/Contents/Helpers"
-# The Finder entry is native. Keep the bundled JVM behind a private pipe for the device SDK.
-mv "$app/Contents/MacOS/ScreenMoor" "$app/Contents/MacOS/ScreenMoorCore"
-mv "$app/Contents/app/ScreenMoor.cfg" "$app/Contents/app/ScreenMoorCore.cfg"
+# Give the private JavaFX process its own Launch Services identity while mirroring.
+mirror="$app/Contents/Helpers/ScreenMoor Mirror.app"
+core="$mirror/Contents"
+mkdir -p "$core"/{MacOS,Resources,Frameworks}
+mv "$app/Contents/"{app,runtime} "$core/"
+mv "$app/Contents/MacOS/ScreenMoor" "$core/MacOS/ScreenMoorCore"
+mv "$core/app/ScreenMoor.cfg" "$core/app/ScreenMoorCore.cfg"
+cp "$app/Contents/Info.plist" "$core/Info.plist"
+plutil -replace CFBundleExecutable -string ScreenMoorCore "$core/Info.plist"
+plutil -replace CFBundleIdentifier -string com.taylorchyi.puralink.mirror "$core/Info.plist"
+plutil -replace CFBundleName -string "ScreenMoor Mirror" "$core/Info.plist"
+plutil -insert LSUIElement -bool true "$core/Info.plist"
+target/screenmoor-icon target/Mirror.iconset target/classes/brand --mirror
+iconutil --convert icns target/Mirror.iconset --output "$core/Resources/ScreenMoor.icns"
+xcrun swiftc -O -emit-library src/main/swift/MirrorDock.swift -o "$core/Frameworks/libMirrorDock.dylib"
+codesign --force --sign "$identity" "$core/Frameworks/libMirrorDock.dylib"
+codesign --force --sign "$identity" "$mirror"
 xcrun swiftc -O -D DESKTOP -Xlinker -needed_framework -Xlinker AVKit src/main/swift/{USBWatch,SizeIndex,ImportedPreviews,DesktopModel,PhoneBrowser,FileTable,ScreenMoorMark,WorkspaceView,ScreenMoor}.swift -o "$app/Contents/MacOS/ScreenMoor"
 xcrun swiftc -parse-as-library -O src/main/swift/USBWatch.swift -o "$app/Contents/Helpers/USBWatch"
 codesign --force --sign "$identity" --identifier com.taylorchyi.puralink.watch "$app/Contents/Helpers/USBWatch"
-codesign --force --sign "$identity" --identifier com.taylorchyi.puralink.core "$app/Contents/MacOS/ScreenMoorCore"
 xcrun swiftc -O -target arm64-apple-macosx27.0 src/main/swift/PuraPhotos.swift src/main/swift/SizeIndex.swift -o "$app/Contents/Helpers/PuraPhotos"
 plutil -insert NSPhotoLibraryUsageDescription -string 'ScreenMoor 需要核对已有原件，避免重复导入，并将华为手机里的照片和视频添加到“华为手机”相簿。不会删除或更改已有照片。' "$app/Contents/Info.plist"
 plutil -replace LSMinimumSystemVersion -string 27.0 "$app/Contents/Info.plist"

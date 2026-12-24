@@ -144,6 +144,13 @@ public final class MirrorWindow {
         I18n.addListener(langListener);
         status("mw.init");
         stage.show();
+        if (mirror != null && System.getProperty("jpackage.app-path") != null) {
+            var library = java.nio.file.Path.of(System.getProperty("jpackage.app-path"))
+                    .resolveSibling("../Frameworks/libMirrorDock.dylib").normalize();
+            System.load(library.toString());
+            setDockVisible(true);
+            dockVisible = true;
+        }
         // Windows 高 DPI 缩放（125%/150%）：JavaFX 逻辑屏高变小（1080p@150% 仅 720），
         // 初始 920 逻辑高的窗口被系统默认定位顶出屏幕外、标题栏不可见（真机反馈
         // 2026-12-07）——show 后立即钳回所在屏幕可视区
@@ -160,6 +167,8 @@ public final class MirrorWindow {
         starter.start();
     }
 
+    private static native void setDockVisible(boolean visible);
+    private boolean dockVisible;
     private ScreenMoorMirror mirror;
     private boolean dark;
 
@@ -1020,6 +1029,7 @@ public final class MirrorWindow {
         if (langListener != null) {
             I18n.removeListener(langListener); // 语言监听随窗口销毁，防跨窗口泄漏
         }
+        if (dockVisible) setDockVisible(false);
         if (mirror != null) mirror.dispose();
         SideToolbar tb = toolbar;
         if (tb != null) {

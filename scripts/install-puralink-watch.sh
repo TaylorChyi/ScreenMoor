@@ -6,14 +6,16 @@ PLIST="$HOME/Library/LaunchAgents/com.puralink.usb-watch.plist"
 LABEL=com.puralink.usb-watch
 case "${1:-}" in
   install)
-    [[ -f "$APP/Contents/app/puralink.jar" && -x "$APP/Contents/Helpers/USBWatch" && -f "$APP/Contents/Info.plist" ]] || { echo 'ScreenMoor.app 未安装在用户应用目录' >&2; exit 2; }
+    jar="$APP/Contents/Helpers/ScreenMoor Mirror.app/Contents/app/puralink.jar"
+    if [[ ! -f "$jar" ]]; then jar="$APP/Contents/app/puralink.jar"; fi
+    [[ -f "$jar" && -x "$APP/Contents/Helpers/USBWatch" && -f "$APP/Contents/Info.plist" ]] || { echo 'ScreenMoor.app 未安装在用户应用目录' >&2; exit 2; }
     mkdir -p "$SUPPORT" "$HOME/Library/LaunchAgents"
     cp "$(dirname "$0")/puralink-watch.sh" "$SUPPORT/puralink-watch.sh"
     chmod 700 "$SUPPORT/puralink-watch.sh"
     ditto "$APP/Contents/Helpers/USBWatch" "$SUPPORT/USBWatch"
     chmod 700 "$SUPPORT/USBWatch"
-    /usr/bin/unzip -p "$APP/Contents/app/puralink.jar" hdc/mac-arm64/hdc > "$SUPPORT/hdc"
-    /usr/bin/unzip -p "$APP/Contents/app/puralink.jar" hdc/mac-arm64/libusb_shared.dylib > "$SUPPORT/libusb_shared.dylib"
+    /usr/bin/unzip -p "$jar" hdc/mac-arm64/hdc > "$SUPPORT/hdc"
+    /usr/bin/unzip -p "$jar" hdc/mac-arm64/libusb_shared.dylib > "$SUPPORT/libusb_shared.dylib"
     chmod 700 "$SUPPORT/hdc"
     cat > "$PLIST" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

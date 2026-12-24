@@ -15,7 +15,7 @@ enum RenderIcon {
         for side in [16, 32, 128, 256, 512] {
             for factor in [1, 2] {
                 let file = "icon_\(side)x\(side)\(factor == 2 ? "@2x" : "").png"
-                let image = ScreenMoorMark.image(pixels: side * factor, surface: .app)
+                let image = ScreenMoorMark.image(pixels: side * factor, surface: CommandLine.arguments.contains("--mirror") ? .mirrorApp : .app)
                 let bitmap = NSBitmapImageRep(cgImage: image)
                 let data = bitmap.representation(using: .png, properties: [:])!
                 try data.write(to: output.appendingPathComponent(file))

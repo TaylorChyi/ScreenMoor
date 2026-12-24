@@ -21,6 +21,8 @@ case "${1:-install}" in
     /bin/bash scripts/puralink-watch-test.sh
     /usr/bin/xcrun swiftc -typecheck src/main/swift/PuraPhotos.swift src/main/swift/SizeIndex.swift
     mkdir -p target
+    /usr/bin/xcrun swiftc src/main/swift/MirrorDock.swift src/test/swift/MirrorDockTest.swift -o target/check-mirror-dock
+    target/check-mirror-dock
     /usr/bin/xcrun swiftc src/main/swift/SizeIndex.swift src/test/swift/SizeIndexTest.swift -o target/check-size-index
     target/check-size-index
     /usr/bin/xcrun swiftc -D DESKTOP -Xlinker -needed_framework -Xlinker AVKit -D DESKTOP_TEST src/main/swift/{USBWatch,SizeIndex,ImportedPreviews,DesktopModel,PhoneBrowser,FileTable,ScreenMoorMark,WorkspaceView,ScreenMoor}.swift src/test/swift/DesktopTest.swift -o target/check-desktop
@@ -41,7 +43,7 @@ check_previous() {
     fi
     if [[ "$previous" != "$app" && ( -e "$app" || -L "$app" ) ]]; then exit 3; fi
     if pgrep -fx "$app/Contents/MacOS/ScreenMoor( --background-update)?" >/dev/null || pgrep -fx "$legacy/Contents/MacOS/PuraLink" >/dev/null ||
-        pgrep -f "^$app/Contents/MacOS/ScreenMoorCore --desktop" >/dev/null; then
+        pgrep -f "^$app/Contents/(Helpers/ScreenMoor Mirror.app/Contents/)?MacOS/ScreenMoorCore --desktop" >/dev/null; then
         echo '请先退出正在运行的窗口，再更新应用。' >&2
         exit 4
     fi

@@ -46,15 +46,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         InterfaceSettings.shared.refreshLanguage(Locale.preferredLanguages)
     }
 
+    func applicationDidBecomeActive(_ notification: Notification) {
+        guard let window, window.attachedSheet == nil, NSApp.modalWindow == nil,
+              NSApp.keyWindow == nil || NSApp.keyWindow === window else { return }
+        restoreWorkspace()
+    }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         show()
-        return true
+        return false
     }
     func show() {
+        NSApp.unhide(nil)
+        restoreWorkspace()
+        NSApp.activate(ignoringOtherApps: true)
+    }
+    private func restoreWorkspace() {
         model.resumeInitialConnection()
         window.deminiaturize(nil)
         window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
     }
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         NSApp.terminate(nil)

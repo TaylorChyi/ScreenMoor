@@ -175,7 +175,7 @@ final class PhotoSync {
         final BufferedWriter out;
         Photos() throws IOException {
             var bin = Path.of(System.getProperty("jpackage.app-path", "/nonexistent/ScreenMoor"))
-                    .resolveSibling("../Helpers/PuraPhotos").normalize();
+                    .resolveSibling("../../../PuraPhotos").normalize();
             child = new ProcessBuilder(bin.toString()).redirectError(ProcessBuilder.Redirect.DISCARD).start();
             in = child.inputReader(StandardCharsets.UTF_8);
             out = child.outputWriter(StandardCharsets.UTF_8);

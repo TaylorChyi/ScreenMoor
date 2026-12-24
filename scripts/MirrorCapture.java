@@ -88,7 +88,8 @@ public final class MirrorCapture {
     private static void preview(Language language, File directory, boolean dark, int width, int height) throws Exception {
         var view = new ImageView();
         var pinned = new java.util.concurrent.atomic.AtomicBoolean();
-        var a = new SideToolbar.Actions(() -> {}, () -> {}, () -> {}, () -> {}, () -> {}, () -> {}, () -> {}, () -> {}, () -> {}, () -> {}, () -> {},
+        var closed = new java.util.concurrent.atomic.AtomicBoolean();
+        var a = new SideToolbar.Actions(() -> closed.set(true), () -> {}, () -> {}, () -> {}, () -> {}, () -> {}, () -> {}, () -> {}, () -> {}, () -> {}, () -> {},
                 () -> {}, () -> pinned.set(!pinned.get()), () -> {}, pinned::get, () -> false);
         var pane = new ScreenMoorMirror(view, a, SideToolbar.menuEntries(a, DeviceCaps.harmony()), dark);
         Stage stage = new Stage();
@@ -146,7 +147,9 @@ public final class MirrorCapture {
         }
         if (view.getLayoutBounds().getHeight() != height || view.getLayoutBounds().getWidth() != width)
             throw new AssertionError(view.getLayoutBounds());
-        if (!pane.lookup(".window-grip").isVisible()) throw new AssertionError("Missing move handle");
+        move(pane.display, 25);
+        if (!pane.lookup(".window-title").isVisible() || pane.lookupAll(".window-light").size() != 3)
+            throw new AssertionError("Missing window controls");
         if (width == 410 || width == 660) {
             waitForPaint();
             write(new javafx.scene.robot.Robot().getScreenCapture(null, 36, 26, width + 128, height + 128),
@@ -235,6 +238,21 @@ public final class MirrorCapture {
                 view.localToScreen(view.getLayoutBounds())))
             throw new AssertionError("Top-edge fallback overlaps phone");
         save(pane, directory, key + "-edge", width * 2, height * 2, language);
+        move(pane.display, height / 2);
+        if (pane.lookup(".window-title").isVisible()) throw new AssertionError("Title bar did not hide");
+        move(pane.display, 3);
+        var zoom = (Button) pane.lookup("#zoom");
+        zoom.fire();
+        if (stage.getWidth() <= width || Math.abs(stage.getWidth() - stage.getHeight() * width / height) > 1)
+            throw new AssertionError("Zoom lost proportions");
+        zoom.fire();
+        if (stage.getWidth() != width || stage.getHeight() != height || stage.getX() != 100 || stage.getY() != 0)
+            throw new AssertionError("Zoom did not restore frame");
+        ((Button) pane.lookup("#minimise")).fire();
+        if (!stage.isIconified()) throw new AssertionError("Minimise failed");
+        stage.setIconified(false);
+        ((Button) pane.lookup("#close")).fire();
+        if (!closed.get()) throw new AssertionError("Close failed");
         pane.dispose();
         pane.layout();
         if (visibleBar() != null || pane.display.getHeight() != height)
@@ -245,7 +263,8 @@ public final class MirrorCapture {
         view.setOnMouseReleased(e -> touches.incrementAndGet());
         gesture(view, 100, 100, false);
         if (touches.get() != 3 || stage.getX() != 100) throw new AssertionError("Phone gesture intercepted");
-        gesture(view, width / 2, 8, false);
+        move(pane.display, 3);
+        gesture(pane.lookup(".window-title"), width - 40, 24, false);
         if (stage.getX() != 90 || touches.get() != 3) throw new AssertionError("Handle drag failed");
         stage.setX(100);
         gesture(view, 100, 100, true);

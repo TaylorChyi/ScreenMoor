@@ -410,7 +410,7 @@ final class DesktopModel: ObservableObject {
     private var requests: [Int: CheckedContinuation<Data, Error>] = [:]
 
     static var core: URL {
-        Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/ScreenMoorCore")
+        Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/ScreenMoor Mirror.app/Contents/MacOS/ScreenMoorCore")
     }
 
     func start(backgroundUpdate: Bool = false) {
