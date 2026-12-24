@@ -4,7 +4,7 @@
 
 <p>
   <a href="#mirror"><img align="absmiddle" src="docs/media/nav-mirror-zh.svg" alt="投屏反控"></a> 用 Mac 键鼠操作手机<br>
-  <a href="#photos"><img align="absmiddle" src="docs/media/nav-photos-zh.svg" alt="原片导入"></a> 自动存入 Apple「照片」<br>
+  <a href="#photos"><img align="absmiddle" src="docs/media/nav-photos-zh.svg" alt="原片导入"></a> 将照片和视频原件自动存入 Apple「照片」<br>
   <a href="#files"><img align="absmiddle" src="docs/media/nav-files-zh.svg" alt="文件互传"></a> 在访达和手机间双向拖放
 </p>
 
@@ -14,6 +14,8 @@
   <a href="#start"><img align="right" src="docs/media/nav-setup-zh.svg" alt="安装指南"></a>
   <sub>12 秒演示 · 示例画面与数据</sub>
 </p>
+
+目前仅提供[源码安装](#start)，需要 Apple Silicon Mac、macOS 27 和支持 HDC 的鸿蒙手机。工作台支持简体中文和英文，可在侧栏左下角切换。[查看动画帮助](#help)
 
 <a name="mirror"></a>
 
@@ -89,13 +91,11 @@
 
 ## 从源码安装
 
-**目前仅提供源码。** 你需要运行 macOS 27 的 Apple Silicon Mac、华为鸿蒙手机和 USB 数据线。开发使用的真机是 Pura X，其他机型仍待验证。
+开发和测试使用华为 Pura X。其他机型仍待验证。请准备一根支持数据传输的 USB 线。
 
 1. **安装 ScreenMoor**　按[构建指南](AGENTS.md#setup)准备环境，自行补齐[华为组件](AGENTS.md#components)，完成安装。
 2. **连接手机**　打开 ScreenMoor，在手机上开启 USB 调试。插线解锁，允许这台 Mac 调试，并在手机的 USB 连接方式中选择**「传输文件」**。选错了就拔下数据线重新连接，再选「传输文件」。之后可以同时投屏和浏览文件，无需来回插拔。
 3. **试试投屏**　回到手机桌面。等 Mac 上出现相同画面，点开一个应用，试试用鼠标滚动。
-
-选中「传输文件」后，「手机文件」页的连接提示会自动收起。点侧栏左下角的「帮助」或按 ⇧⌘/，可在工作台右侧查看当前功能的用法和常见问题。点顶部切换主题，点问题展开或收起答案，通过侧栏切换页面。
 
 要让照片也自动导入，请再[设置系统照片图库](AGENTS.md#photos)。只用投屏和文件互传可以跳过这一步。
 
@@ -120,7 +120,13 @@
 
 </details>
 
-## 常见问题
+<a name="help"></a>
+
+## 动画帮助
+
+点侧栏的「帮助」或按 <kbd>⇧ ⌘ /</kbd>，就能看到当前功能的操作演示。点问题或圆点停在想看的那一步，点 ▶ 继续轮播。
+
+![示例画面。在「手机图库」的帮助里，停在小猫照片的预览画面，再继续轮播到保存原件。](docs/media/demo-help-zh.gif)
 
 <details>
 <summary><strong>插线后没出画面，怎么办？</strong></summary>

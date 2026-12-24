@@ -1,19 +1,21 @@
 <h1><a href="README.md"><img align="right" src="docs/media/nav-lang-en.svg" alt="中文"></a><img align="absmiddle" width="36" src="docs/media/screenmoor-icon.png" alt=""> ScreenMoor</h1>
 
-**Use your Huawei phone on your Mac**
+**Connect your Huawei phone to your Mac with one USB cable**
 
 <p>
-  <a href="#mirror"><img align="absmiddle" src="docs/media/nav-mirror-en.svg" alt="Mirror"></a> Use your Mac keyboard<br>
-  <a href="#photos"><img align="absmiddle" src="docs/media/nav-photos-en.svg" alt="Import"></a> Save to Apple Photos<br>
-  <a href="#files"><img align="absmiddle" src="docs/media/nav-files-en.svg" alt="Transfer"></a> Drag files both ways
+  <a href="#mirror"><img align="absmiddle" src="docs/media/nav-mirror-en.svg" alt="Mirror"></a> Control your phone with your Mac keyboard and mouse<br>
+  <a href="#photos"><img align="absmiddle" src="docs/media/nav-photos-en.svg" alt="Import"></a> Import original photos and videos into Apple Photos<br>
+  <a href="#files"><img align="absmiddle" src="docs/media/nav-files-en.svg" alt="Transfer"></a> Drag files between Finder and your phone
 </p>
 
 ![A 12-second tour of ScreenMoor. Mirror a Huawei phone in portrait and landscape, then import originals into Apple Photos.](docs/media/screenmoor-en.gif)
 
 <p>
   <a href="#start"><img align="right" src="docs/media/nav-setup-en.svg" alt="Setup guide"></a>
-  <sub>HarmonyOS · USB · Demo</sub>
+  <sub>12-second demo · Sample screens and data</sub>
 </p>
+
+ScreenMoor is [available as source only](#start). You’ll need an Apple Silicon Mac running macOS 27 and a HarmonyOS phone with HDC support. Switch between English and Simplified Chinese at the bottom of the sidebar. [See Help in action](#help)
 
 <a name="mirror"></a>
 
@@ -63,7 +65,7 @@ Choose Import → Sync all new items to Apple Photos to check the entire phone g
 
 ## Transfer files
 
-Drag a file or folder from Finder into Phone files. Drop it on a folder or in the empty space; folder copies skip entries whose names start with a dot. To copy items back, select a file or folder and drag it to Finder. Both sides keep the originals and existing files stay intact. Images can also be dragged into Phone gallery: they go to the selected album, or to the ScreenMoor album when All albums is selected.
+Drag a file or folder from Finder into Phone files. Drop it on a folder or in the empty space. Folder copies skip entries whose names start with a dot. To copy items back, select a file or folder and drag it to Finder. Both sides keep the originals and existing files stay intact. Drag images into Phone gallery to add them to the selected album. If you select All albums, they go into the ScreenMoor album.
 
 ![Send Trip.pdf to the phone, select it in Phone files and save a copy on your Mac.](docs/media/demo-files-en.gif)
 
@@ -89,13 +91,11 @@ Press ⌘⌫ to delete selected files. **Confirming deletes them permanently fro
 
 ## Build from source
 
-**Available as source only.** The app uses Chinese. The English demos use sample screens and data. You’ll need an Apple Silicon Mac running macOS 27, a Huawei phone running HarmonyOS and a USB data cable. We developed ScreenMoor on a Pura X. Other models still need testing.
+We developed and tested ScreenMoor on a Huawei Pura X. Other models still need testing. Use a USB cable that supports data transfer.
 
 1. **Install ScreenMoor.** Follow the [build guide](AGENTS.md#setup) and supply the [Huawei components](AGENTS.md#components) separately.
 2. **Connect your phone.** Open ScreenMoor and enable USB debugging on your phone. Plug it in, unlock it, authorise this Mac and choose **File transfer** in the phone’s USB options. If you chose another mode, unplug and reconnect the cable, then select File transfer. You can now mirror the screen and browse files at the same time without reconnecting.
 3. **Try mirroring.** Return to the phone’s home screen. When it appears on your Mac, open an app and scroll with your mouse.
-
-The connection tip in Phone files disappears when you choose **File transfer**. Click **Help** at the bottom of the sidebar or press ⇧⌘/ to see instructions and common questions for the current feature on the right. Choose a topic at the top, click a question to show or hide its answer, or use the sidebar to switch pages.
 
 To import photos automatically, [set up your System Photo Library](AGENTS.md#photos). You can skip this step for mirroring and file transfers.
 
@@ -120,7 +120,13 @@ Click OS version seven times in quick succession to enable ScreenMoor developer 
 
 </details>
 
-## Common questions
+<a name="help"></a>
+
+## Animated help
+
+Choose **Help** in the sidebar or press <kbd>⇧ ⌘ /</kbd> for a walkthrough of the current feature. Select a question or a dot to pause on a step. Click ▶ to resume.
+
+![Sample walkthrough in Phone gallery. Pause on a kitten photo, then resume to see how to save originals.](docs/media/demo-help-en.gif)
 
 <details>
 <summary><strong>Why didn’t the mirror open when I plugged in?</strong></summary>

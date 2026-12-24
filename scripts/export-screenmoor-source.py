@@ -26,7 +26,7 @@ REQUIRED = {
     "scripts/workspace-demo.py", "scripts/DemoChapters.swift", "scripts/USBCat.swift", "scripts/RoundDemo.java",
 }
 MEDIA = {"screenmoor-zh.png", "usb-cat.png", "usb-cat-loop.gif", "screenmoor.gif", "workspace.png", "mirror.png", "workspace-dark.png", "screenmoor-social.png", "screenmoor-en.gif", "workspace-en.png", "workspace-dark-en.png", "mirror-en.png"}
-MEDIA.update(f"demo-{key}-{lang}.gif" for key in ("start", "mirror", "photos", "files", "faq", "credits") for lang in ("zh", "en"))
+MEDIA.update(f"demo-{key}-{lang}.gif" for key in ("start", "mirror", "photos", "files", "help", "faq", "credits") for lang in ("zh", "en"))
 MEDIA.update({"screenmoor-icon.png", "nav-source.svg", "nav-license.svg"})
 MEDIA.update(f"nav-{key}-{lang}.svg" for key in ("mirror", "photos", "files", "lang", "setup", "notices")
              for lang in ("zh", "en"))
