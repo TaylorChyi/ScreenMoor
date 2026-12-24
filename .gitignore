@@ -30,6 +30,8 @@ hn_build/
 # Keep local notes out of public documentation.
 /docs/*
 !/docs/RELEASE_NOTES_*.md
+# Original uniscrcpy release notes retained in the local checkout.
+/docs/RELEASE_NOTES_v1.0.[012].md
 !/docs/BUILD.md
 !/docs/media/
 # Proprietary build inputs supplied locally in the source-only distribution.
