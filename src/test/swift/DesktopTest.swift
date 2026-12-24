@@ -106,6 +106,18 @@ enum DesktopTest {
     }
 
     @MainActor static func main() throws {
+        precondition(GalleryImport.destination("全部相册") == "ScreenMoor")
+        precondition(GalleryImport.destination("旅行") == "旅行")
+        precondition(GalleryImport.types.contains(.png) && !GalleryImport.types.contains(.movie))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")!
+        let firstImage = try GalleryImport.stage(png, in: directory)
+        let secondImage = try GalleryImport.stage(png, in: directory)
+        let bytes = try Data(contentsOf: firstImage)
+        precondition(firstImage != secondImage && firstImage.pathExtension == "png" && bytes == png)
+        precondition((try? GalleryImport.stage(Data("invalid".utf8), in: directory)) == nil)
         try checkDeviceMetrics()
         checkGalleryLayout()
         checkGallerySelection()

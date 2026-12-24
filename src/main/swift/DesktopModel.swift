@@ -561,6 +561,9 @@ final class DesktopModel: ObservableObject {
     func upload(_ urls: [URL], to folder: String) async {
         await transfer(Request(op: "upload", folder: folder, paths: urls.map(\.path)))
     }
+    func uploadGallery(_ urls: [URL], to album: String) async {
+        await transfer(Request(op: "upload-gallery", folder: album, paths: urls.map(\.path)))
+    }
     func download(_ selection: [PhoneFile], from folder: String, to destination: URL) async {
         await transfer(Request(op: "download", folder: folder, paths: selection.map(\.name), destination: destination.path))
     }

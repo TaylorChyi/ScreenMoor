@@ -62,7 +62,7 @@ final class DesktopBridge {
     }
     void fail(Request q, String message) { send(new Reply(q.id(),null,message)); }
     static boolean transfer(Request q) {
-        return Set.of("export","upload","download").contains(q.op());
+        return Set.of("export","upload","upload-gallery","download").contains(q.op());
     }
     void submit(Request q, HdcClient hdc, String serial, Runnable done) {
         var worker = "preview".equals(q.op()) ? images : tasks;
@@ -109,6 +109,7 @@ final class DesktopBridge {
                 yield true;
             }
             case "upload" -> each(q.paths(),file -> files.upload(Path.of(file),dir));
+            case "upload-gallery" -> each(q.paths(),file -> gallery.upload(Path.of(file),q.folder()));
             default -> throw new IOException("未知操作");
         };
     }

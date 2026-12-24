@@ -1,4 +1,7 @@
 import AppKit
+import PhotosUI
+import ImageIO
+import UniformTypeIdentifiers
 import SwiftUI
 import QuickLook
 
@@ -302,6 +305,26 @@ private struct GalleryTile: View {
     }
 }
 
+enum GalleryImport {
+    static let extensions = ["png", "jpeg", "jpg", "heic", "heif", "gif", "webp", "bmp", "tif", "tiff", "dng", "avif"]
+    static let types = extensions.compactMap { UTType(filenameExtension: $0) }
+
+    static func destination(_ album: String) -> String {
+        album == "全部相册" ? "ScreenMoor" : album
+    }
+
+    // PhotosPicker supplies bytes without a dependable filename. Keep the selected encoding.
+    static func stage(_ data: Data, in directory: URL) throws -> URL {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              CGImageSourceGetCount(source) > 0, let type = CGImageSourceGetType(source),
+              let suffix = UTType(type as String)?.preferredFilenameExtension,
+              extensions.contains(suffix) else { throw DesktopError("不支持所选图片格式") }
+        let url = directory.appendingPathComponent("IMG_" + UUID().uuidString).appendingPathExtension(suffix)
+        try data.write(to: url, options: .withoutOverwriting)
+        return url
+    }
+}
+
 struct GalleryPage: View {
     @ObservedObject var model: DesktopModel
     let refreshID: UUID
@@ -318,6 +341,10 @@ struct GalleryPage: View {
     @State private var reveal: Int?
     @State private var zoom = 0.0
     @State private var compact = false
+    @State private var showingPhotos = false
+    @State private var pickedPhotos: [PhotosPickerItem] = []
+    @State private var photoTarget: (session: UUID, album: String)?
+    @State private var preparing = false
 
     private var ink: Ink { Ink(dark: scheme == .dark) }
     private var filtered: [MediaAsset] {
@@ -358,6 +385,32 @@ struct GalleryPage: View {
         .buttonStyle(HoverRow()).labelStyle(.iconOnly).foregroundStyle(ink.muted).fixedSize()
     }
 
+    private var importMenu: some View {
+        let target = GalleryImport.destination(album)
+        return Menu {
+            Button {
+                photoTarget = (model.cacheID, target)
+                showingPhotos = true
+            } label: { Label("从照片图库选取…", systemImage: "photo.on.rectangle") }
+            Button {
+                let session = model.cacheID
+                let panel = NSOpenPanel()
+                panel.allowedContentTypes = GalleryImport.types
+                panel.allowsMultipleSelection = true
+                panel.prompt = "导入"
+                panel.message = "导入到手机相册「\(target)」"
+                guard panel.runModal() == .OK else { return }
+                let urls = panel.urls
+                Task { await importImages(urls, to: target, session: session) }
+            } label: { Label("从 Finder 选取…", systemImage: "folder") }
+        } label: {
+            Label("导入图片", systemImage: "square.and.arrow.up")
+        }
+        .menuStyle(.button).buttonStyle(WorkspaceAction())
+        .help("导入到手机相册「\(target)」")
+        .disabled(loading || error != nil || model.transferring || preparing)
+    }
+
     private func toolbar(_ items: [MediaAsset]) -> some View {
         let selected = selection.indices
         return WorkspaceToolbar {
@@ -368,11 +421,20 @@ struct GalleryPage: View {
             }
             Spacer(minLength: 0)
             zoomControls
-            Picker("类型", selection: $kind) {
-                Text("全部").tag("全部类型")
-                Text("照片").tag("照片")
-                Text("视频").tag("视频")
-            }.pickerStyle(.segmented).labelsHidden().fixedSize()
+            if compact {
+                Picker("类型", selection: $kind) {
+                    Text("全部").tag("全部类型")
+                    Text("照片").tag("照片")
+                    Text("视频").tag("视频")
+                }.pickerStyle(.menu).labelsHidden().fixedSize()
+            } else {
+                Picker("类型", selection: $kind) {
+                    Text("全部").tag("全部类型")
+                    Text("照片").tag("照片")
+                    Text("视频").tag("视频")
+                }.pickerStyle(.segmented).labelsHidden().fixedSize()
+            }
+            importMenu
             Button { exportItems(selected.compactMap { items.indices.contains($0) ? items[$0] : nil }) } label: {
                 Label("保存原件", systemImage: "square.and.arrow.down")
             }.buttonStyle(WorkspaceAction(primary: true)).disabled(selected.isEmpty || loading || error != nil)
@@ -399,6 +461,7 @@ struct GalleryPage: View {
                     Label("下一项", systemImage: "chevron.right").frame(width: 28, height: 30)
                 }.disabled(index + 1 == count)
             }.labelStyle(.iconOnly).buttonStyle(HoverRow())
+            importMenu
             Button { exportItems([asset]) } label: {
                 Label("保存原件", systemImage: "square.and.arrow.down")
             }.buttonStyle(WorkspaceAction(primary: true))
@@ -439,7 +502,19 @@ struct GalleryPage: View {
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .onGeometryChange(for: Bool.self) { $0.size.width < 750 } action: { compact = $0 }
+        .photosPicker(isPresented: $showingPhotos, selection: $pickedPhotos,
+                      matching: .images, preferredItemEncoding: .current)
+        .onChange(of: pickedPhotos) { _, photos in
+            guard !photos.isEmpty, let target = photoTarget else { return }
+            pickedPhotos = []
+            photoTarget = nil
+            preparing = true
+            Task {
+                defer { preparing = false }
+                await importPhotos(photos, to: target.album, session: target.session)
+            }
+        }
+        .onGeometryChange(for: Bool.self) { $0.size.width < 780 } action: { compact = $0 }
         .focusable().focusEffectDisabled().focused($focused)
         .onKeyPress { event in
             handle(event.key, modifiers: event.modifiers, count: items.count)
@@ -505,6 +580,42 @@ struct GalleryPage: View {
     private func exportItems(_ items: [MediaAsset]) {
         guard !items.isEmpty, let folder = chosenFolder() else { return }
         Task { await model.export(items, to: folder) }
+    }
+
+    private func importPhotos(_ photos: [PhotosPickerItem], to target: String, session: UUID) async {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("ScreenMoor-" + UUID().uuidString)
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
+                                                    attributes: [.posixPermissions: 0o700])
+            defer { try? FileManager.default.removeItem(at: directory) }
+            var urls: [URL] = []
+            for photo in photos {
+                guard session == model.cacheID else { throw DesktopError("手机连接已改变") }
+                model.notice = "正在读取图片 \(urls.count + 1)/\(photos.count)…"
+                guard let data = try await photo.loadTransferable(type: Data.self) else {
+                    throw DesktopError("无法读取所选图片")
+                }
+                let url = try await Task.detached(priority: .userInitiated) {
+                    try GalleryImport.stage(data, in: directory)
+                }.value
+                urls.append(url)
+            }
+            await importImages(urls, to: target, session: session)
+        } catch { model.notice = error.localizedDescription }
+    }
+
+    private func importImages(_ urls: [URL], to target: String, session: UUID) async {
+        guard !urls.isEmpty else { return }
+        guard session == model.cacheID, model.status.online else {
+            model.notice = "手机连接已改变"
+            return
+        }
+        guard !model.transferring else {
+            model.notice = "请等待当前传输完成后再导入"
+            return
+        }
+        await model.uploadGallery(urls, to: target)
+        if session == model.cacheID { await refresh() }
     }
 }
 

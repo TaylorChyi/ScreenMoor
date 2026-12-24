@@ -34,6 +34,8 @@ public final class PhoneGallery {
                 && !value.contains("\\") && !value.contains(":") && value.chars().noneMatch(Character::isISOControl);
     }
 
+    private static String quote(String value) { return "'" + value.replace("'", "'\\''") + "'"; }
+
     public record Asset(String album, String name, long size, long modified) {
         public Asset {
             if (!valid(album) || !valid(name) || size < 0 || modified < 0)
@@ -111,5 +113,25 @@ public final class PhoneGallery {
         } finally {
             Files.deleteIfExists(staging);
         }
+    }
+    public void upload(Path localFile, String album) throws IOException {
+        if (album == null || !valid(album)) throw new IOException("相册名称无效");
+        Path local = localFile.toAbsolutePath().normalize();
+        if (!Files.isRegularFile(local, LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(local))
+            throw new IOException("图片文件无效");
+        String name = local.getFileName().toString();
+        String extension = name.substring(name.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT);
+        if (!valid(name) || !PICTURES.contains(extension)) throw new IOException("只支持图片文件");
+        String directory = ROOT + "/" + album;
+        String remote = directory + "/" + name;
+        String state = HdcTransfer.run(hdc, serial, 60, "shell", "if [ -d " + quote(directory)
+                + " ]; then printf D; else mkdir -p " + quote(directory) + " && printf D; fi").strip();
+        if (!state.equals("D")) throw new IOException("无法创建手机相册");
+        String existing = HdcTransfer.run(hdc, serial, 60, "shell", "if [ -e " + quote(remote)
+                + " ]; then printf E; else printf X; fi").strip();
+        if (!existing.equals("X")) throw new IOException("手机上已有同名图片");
+        HdcTransfer.run(hdc, serial, 600, "file", "send", local.toString(), remote);
+        String size = HdcTransfer.run(hdc, serial, 60, "shell", "stat -c %s " + quote(remote)).strip();
+        if (!size.equals(Long.toString(Files.size(local)))) throw new IOException("上传图片大小校验失败");
     }
 }
