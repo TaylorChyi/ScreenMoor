@@ -61,8 +61,8 @@ public final class PhoneFiles {
         catch (NumberFormatException e) { throw new IOException("无法读取文件大小"); }
     }
 
-    public List<Entry> list(String absoluteFolder) throws IOException {
-        String folder = path(absoluteFolder);
+    private static StringBuilder enterFolder(String folder) throws IOException {
+        path(folder);
         // Check each component from its verified parent in a single shell. Never
         // follow a symlink, even in a cached folder that has since been replaced.
         StringBuilder command = new StringBuilder();
@@ -71,6 +71,11 @@ public final class PhoneFiles {
             command.append("[ ! -L ").append(target).append(" ] && cd ").append(target)
                     .append(" || { echo PURA_FOLDER_ERROR; exit 1; }; ");
         }
+        return command;
+    }
+
+    public List<Entry> list(String folder) throws IOException {
+        StringBuilder command = enterFolder(folder);
         command.append("find . -mindepth 1 -maxdepth 1 -printf '%P|%M|%s\\n' && echo PURA_FOLDER_DONE");
         String raw = run(60, "shell", command.toString()).replace("\r\n", "\n");
         String end = "PURA_FOLDER_DONE\n";
@@ -98,9 +103,29 @@ public final class PhoneFiles {
         return entries;
     }
 
-    public void download(String absoluteRemoteFile, Path newLocalFile) throws IOException {
-        String remote = path(absoluteRemoteFile);
-        if (!info(remote).equals("F")) throw new IOException("文档文件不存在或不是普通文件");
+    // Verify all parents and the leaf in one HDC invocation, independent of depth.
+    public String fileVersion(String remote) throws IOException {
+        path(remote);
+        int slash = remote.lastIndexOf('/');
+        String leaf = quote("./" + remote.substring(slash + 1));
+        String stamp = shell(enterFolder(remote.substring(0, slash))
+                .append("[ ! -L ").append(leaf).append(" ] && [ -f ").append(leaf)
+                .append(" ] && stat -c '%s|%i|%y|%z' ").append(leaf).toString());
+        if (!stamp.matches("[0-9]+[|][0-9]+[|][^|]+[|][^|]+"))
+            throw new IOException("无法确认文档文件状态");
+        return stamp;
+    }
+
+    public void download(String remote, Path newLocalFile) throws IOException {
+        readFile(remote, newLocalFile, Long.MAX_VALUE);
+    }
+
+    public String readFile(String remote, Path newLocalFile, long limit) throws IOException {
+        String version = fileVersion(remote);
+        long bytes;
+        try { bytes = Long.parseLong(version.substring(0, version.indexOf('|'))); }
+        catch (NumberFormatException e) { throw new IOException("无法读取文件大小"); }
+        if (bytes > limit) throw new IOException("文件过大，请先存到 Mac 再查看");
         Path local = newLocalFile.toAbsolutePath().normalize();
         if (Files.exists(local, LinkOption.NOFOLLOW_LINKS)) throw new IOException("本地已有同名文件");
         Path parent = local.getParent();
@@ -108,8 +133,10 @@ public final class PhoneFiles {
         Path temp = Files.createTempFile(parent, ".phone-download-", ".part");
         try {
             run(600, "file", "recv", remote, temp.toString());
-            if (Files.isSymbolicLink(temp) || Files.size(temp) != size(remote)) throw new IOException("下载文件大小校验失败");
+            if (!Files.isRegularFile(temp, LinkOption.NOFOLLOW_LINKS) || Files.size(temp) != bytes
+                    || !version.equals(fileVersion(remote))) throw new IOException("下载文件已改变，请重试");
             Files.move(temp, local); // default move refuses an existing destination
+            return version;
         } finally { Files.deleteIfExists(temp); }
     }
 

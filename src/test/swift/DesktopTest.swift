@@ -319,6 +319,7 @@ enum DesktopTest {
         precondition(max(image.width,image.height) <= 41)
         try checkFileListing()
         try checkFileActions(in: directory)
+        try await checkDocumentCache()
         try await checkBrowserIndex()
         let clip = MediaAsset(album: "Camera", name: "clip.mp4", video: true, size: 21_600_000, modified: 1)
         precondition(clip.canPreview)
@@ -335,6 +336,41 @@ enum DesktopTest {
         try await checkImportedPreviews()
         precondition(m.shutdown {} == true)
         print("ScreenMoor desktop, USB attachment, session isolation and ImageIO: PASS")
+    }
+
+    @MainActor private static func checkDocumentCache() async throws {
+        let cache = DocumentCache()
+        let file = PhoneFile(name: "report.txt", directory: false, size: 3)
+        var reads = 0, probes = 0
+        var stamp = "one"
+        @MainActor func read(_ folder: String = "A") async throws -> FilePreview {
+            try await cache.read(file, in: folder) {
+                probes += 1
+                return stamp
+            } fetch: { url in
+                reads += 1
+                try await Task.sleep(for: .milliseconds(5))
+                try Data(stamp.utf8).write(to: url)
+                return stamp
+            }
+        }
+        let a = Task { try await read() }
+        let b = Task { try await read() }
+        let (first, second) = try await (a.value, b.value)
+        precondition(first === second && reads == 1 && probes == 0)
+        let hit = try await read()
+        precondition(hit === first && reads == 1 && probes == 1)
+        stamp = "two"
+        let changed = try await read()
+        precondition(changed !== first && reads == 2)
+        try FileManager.default.removeItem(at: changed.url)
+        _ = try await read()
+        _ = try await read("B")
+        precondition(reads == 4)
+        cache.clear()
+        _ = try await read()
+        precondition(reads == 5)
+        print("Document cache coalescing, validation, folder and session isolation PASS")
     }
 
     @MainActor private static func checkBrowserIndex() async throws {

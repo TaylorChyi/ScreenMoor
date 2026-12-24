@@ -48,6 +48,7 @@ final class DesktopBridge {
     static final JsonMapper JSON = JsonMapper.builder().build();
     private final PrintStream pipe = System.out;
     private final ExecutorService tasks = Executors.newSingleThreadExecutor(Thread.ofVirtual().factory());
+    private final ExecutorService documents = Executors.newFixedThreadPool(2, Thread.ofVirtual().factory());
     private final ExecutorService images = Executors.newFixedThreadPool(3,Thread.ofVirtual().factory());
     private final ExecutorService output = Executors.newSingleThreadExecutor(Thread.ofVirtual().factory());
     // Index reads must not queue behind hardware diagnostics or long file previews.
@@ -107,6 +108,7 @@ final class DesktopBridge {
         var recent = "gallery".equals(q.op()) ? takeScan(q.session(), System.nanoTime()) : null;
         var worker = switch (q.op()) {
             case "preview" -> images;
+            case "file-version", "file-preview", "file-open" -> documents;
             case "gallery", "files" -> listings;
             default -> tasks;
         };
@@ -157,6 +159,14 @@ final class DesktopBridge {
                 var component = PhoneMcp.component(name);
                 files.download(dir+"/"+component,Path.of(q.destination()).resolve(component));
             });
+            case "file-version", "file-preview", "file-open" -> {
+                if (q.paths() == null || q.paths().size() != 1) throw new IOException("文件参数无效");
+                var remote = dir + "/" + PhoneMcp.component(q.paths().getFirst());
+                if ("file-version".equals(q.op())) yield files.fileVersion(remote);
+                if (q.destination() == null) throw new IOException("文件参数无效");
+                yield files.readFile(remote, Path.of(q.destination()),
+                        "file-preview".equals(q.op()) ? 64L * 1024 * 1024 : Long.MAX_VALUE);
+            }
             case "download-one" -> {
                 if (q.paths()==null || q.paths().size()!=1 || q.destination()==null)
                     throw new IOException("下载参数无效");
@@ -221,8 +231,9 @@ final class DesktopBridge {
         }
         return count+" / "+list.size()+" 项传输成功"+(last.isEmpty() ? "" : " · "+last);
     }
-    void close() { listings.shutdownNow(); images.shutdownNow(); tasks.shutdownNow(); output.shutdownNow(); }
+    void close() { documents.shutdownNow(); listings.shutdownNow(); images.shutdownNow(); tasks.shutdownNow(); output.shutdownNow(); }
     void await() throws InterruptedException {
+        documents.awaitTermination(10,TimeUnit.SECONDS);
         listings.awaitTermination(10,TimeUnit.SECONDS);
         images.awaitTermination(10,TimeUnit.SECONDS);
         tasks.awaitTermination(10,TimeUnit.SECONDS);

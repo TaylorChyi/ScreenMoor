@@ -972,12 +972,13 @@ struct FileHistory {
 
 // Quick Look and gallery playback use private copies. A cancelled request retains the
 // directory until the bridge has finished writing, then discards it.
-final class FilePreview {
+final class FilePreview: Sendable {
+    static let limit: Int64 = 64 * 1024 * 1024
     let url: URL
     private let directory: URL
 
     init(_ file: PhoneFile) throws {
-        guard !file.directory, file.size >= 0, file.size <= 64 * 1024 * 1024 else {
+        guard !file.directory, file.size >= 0, file.size <= Self.limit else {
             throw DesktopError(ui("文件超过 64 MB，请先存到 Mac 再查看", "Save files larger than 64 MB to your Mac before previewing"))
         }
         directory = FileManager.default.temporaryDirectory.appendingPathComponent("ScreenMoor-" + UUID().uuidString, isDirectory: true)
@@ -1070,8 +1071,7 @@ struct FilesPage: View {
         .task(id: previewItem) {
             guard let file = previewItem else { return }
             do {
-                let copy = try FilePreview(file)
-                try await model.previewFile(file, from: source, to: copy.url, session: session)
+                let copy = try await model.previewFile(file, from: source, session: session)
                 guard !Task.isCancelled, previewItem == file, source == folder else { return }
                 preview = copy
                 previewURL = copy.url
@@ -1241,7 +1241,7 @@ struct FilesPage: View {
             do {
                 let directory = try downloadsFolder()
                 let url = file.openDestination(in: directory)
-                try await model.copyFile(file, from: source, to: url, session: session)
+                try await model.copyFile(file, from: source, to: url, session: session, opening: true)
                 let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
                 guard attributes[.type] as? FileAttributeType == .typeRegular,
                       !FileManager.default.isExecutableFile(atPath: url.path),

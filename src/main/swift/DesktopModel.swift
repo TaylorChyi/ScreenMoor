@@ -339,6 +339,68 @@ final class BrowserIndex<Item> {
     }
 }
 
+// Only retain private Quick Look copies. A copy opened in another app may be
+// edited, so never use the user's Downloads folder as the source of a cache hit.
+@MainActor
+final class DocumentCache {
+    private struct Entry {
+        let copy: FilePreview
+        let version: String
+        let bytes: Int64
+        let modified: Date
+    }
+    private var recent: [(Data, Entry)] = []
+    private var pending: [Data: Task<FilePreview, Error>] = [:]
+
+    func read(_ file: PhoneFile, in folder: String,
+              version: @escaping @MainActor () async throws -> String,
+              fetch: @escaping @MainActor (URL) async throws -> String) async throws -> FilePreview {
+        try Task.checkCancellation()
+        // Preserve distinct byte spellings on the phone, including Unicode names.
+        let key = Data((folder + "/" + file.name).utf8)
+        if let task = pending[key] { return try await task.value }
+        let task = Task {
+            defer { if !Task.isCancelled { pending[key] = nil } }
+            try Task.checkCancellation()
+            if let i = recent.firstIndex(where: { $0.0 == key }) {
+                let entry = recent.remove(at: i).1
+                let current = try await version()
+                try Task.checkCancellation()
+                if entry.version == current,
+                   let attrs = try? FileManager.default.attributesOfItem(atPath: entry.copy.url.path),
+                   attrs[.type] as? FileAttributeType == .typeRegular,
+                   attrs[.size] as? Int64 == entry.bytes, attrs[.modificationDate] as? Date == entry.modified {
+                    remember(key, entry)
+                    return entry.copy
+                }
+            }
+            let copy = try FilePreview(file)
+            let stamp = try await fetch(copy.url)
+            try Task.checkCancellation()
+            let attrs = try FileManager.default.attributesOfItem(atPath: copy.url.path)
+            if let bytes = attrs[.size] as? Int64, let date = attrs[.modificationDate] as? Date {
+                remember(key, Entry(copy: copy, version: stamp, bytes: bytes, modified: date))
+            }
+            return copy
+        }
+        pending[key] = task
+        return try await task.value
+    }
+
+    private func remember(_ key: Data, _ entry: Entry) {
+        recent.append((key, entry))
+        while recent.count > 24 || recent.reduce(0, { $0 + $1.1.bytes }) > 128 * 1024 * 1024 {
+            recent.removeFirst()
+        }
+    }
+
+    func clear() {
+        for task in pending.values { task.cancel() }
+        pending.removeAll()
+        recent.removeAll()
+    }
+}
+
 @MainActor
 final class DesktopModel: ObservableObject {
     @Published private(set) var status = PhoneStatus()
@@ -401,6 +463,11 @@ final class DesktopModel: ObservableObject {
     @Published var failed = false
     private(set) var cacheID = UUID()
     let folderIndex = BrowserIndex<PhoneFile>()
+    private let documents = DocumentCache()
+    func clearFiles() {
+        folderIndex.clear()
+        documents.clear()
+    }
     let galleryIndex = BrowserIndex<MediaAsset>()
     var importedPreviews: any ImportedPreviewSource = ImportedPreviews()
     private(set) lazy var previews = makePreviews()
@@ -466,7 +533,7 @@ final class DesktopModel: ObservableObject {
         requests.removeAll()
         for call in old.values { call.resume(throwing: DesktopError(ui("手机连接已改变", "Phone connection changed"))) }
         cacheID = UUID()
-        folderIndex.clear()
+        clearFiles()
         galleryIndex.clear()
         previews = makePreviews()
         importedPreviews = ImportedPreviews()
@@ -798,7 +865,7 @@ final class DesktopModel: ObservableObject {
         let session = cacheID
         defer {
             if session == cacheID {
-                if req.op == "upload" { folderIndex.clear() }
+                if req.op == "upload" { clearFiles() }
                 if req.op == "upload-gallery" { galleryIndex.clear() }
             }
         }
@@ -832,7 +899,7 @@ final class DesktopModel: ObservableObject {
         defer {
             batchTransferActive = false
             transferring = activeFileCopies > 0
-            if session == cacheID { folderIndex.clear() }
+            if session == cacheID { clearFiles() }
         }
         do {
             let done: Bool = try await query(request)
@@ -851,16 +918,46 @@ final class DesktopModel: ObservableObject {
         !value.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
     }
 
-    private func copyFileRequest(_ file: PhoneFile, from folder: String, to url: URL,
-                                 session: UUID, privatePreview: Bool) async throws {
+    private func validateFile(_ file: PhoneFile, in folder: String, session: UUID) throws {
         guard session == cacheID, status.online else { throw DesktopError(ui("手机连接已改变", "Phone connection changed")) }
         guard !file.directory, Self.validFileComponent(file.name),
               folder.isEmpty || folder.split(separator: "/", omittingEmptySubsequences: false)
                 .allSatisfy({ Self.validFileComponent(String($0)) })
         else { throw DesktopError(ui("文件或文件夹名称无效", "Invalid file or folder name")) }
+        guard !batchTransferActive else { throw DesktopError(ui("请等待传输完成", "Wait for the transfer to finish")) }
+    }
+
+    func copyFile(_ file: PhoneFile, from folder: String, to url: URL, session: UUID, opening: Bool = false) async throws {
+        try validateFile(file, in: folder, session: session)
         guard url.isFileURL, url.path.hasPrefix("/"), !url.hasDirectoryPath,
               !url.lastPathComponent.isEmpty else { throw DesktopError(ui("目标文件路径无效", "Invalid destination path")) }
-        if privatePreview {
+        let progress = ui("正在存到 Mac…", "Saving to Mac…")
+        activeFileCopies += 1
+        transferring = true
+        if activeFileCopies == 1 { notice = progress }
+        defer {
+            activeFileCopies -= 1
+            transferring = batchTransferActive || activeFileCopies > 0
+            if !transferring && notice == progress { notice = "" }
+        }
+        if opening && file.size <= FilePreview.limit {
+            let copy = try await previewFile(file, from: folder, session: session)
+            try Task.checkCancellation()
+            try await Task.detached(priority: .userInitiated) {
+                try FileManager.default.copyItem(at: copy.url, to: url)
+            }.value
+        } else {
+            let _: String = try await query(Request(op: "file-open",
+                                            folder: folder, paths: [file.name], destination: url.path))
+        }
+        guard session == cacheID else { throw DesktopError(ui("手机连接已改变", "Phone connection changed")) }
+    }
+
+    func previewFile(_ file: PhoneFile, from folder: String, session: UUID) async throws -> FilePreview {
+        try validateFile(file, in: folder, session: session)
+        let copy = try await documents.read(file, in: folder) {
+            try await self.query(Request(op: "file-version", folder: folder, paths: [file.name]))
+        } fetch: { url in
             let parent = url.deletingLastPathComponent().standardizedFileURL
             let temporary = FileManager.default.temporaryDirectory.standardizedFileURL
             guard parent.deletingLastPathComponent() == temporary,
@@ -870,32 +967,11 @@ final class DesktopModel: ObservableObject {
                   let permissions = attributes[.posixPermissions] as? NSNumber,
                   permissions.intValue & 0o077 == 0
             else { throw DesktopError(ui("预览目录必须是私有临时文件夹", "Previews require a private temporary folder")) }
+            return try await self.query(Request(op: "file-preview", folder: folder,
+                                                paths: [file.name], destination: url.path))
         }
-        guard !batchTransferActive else { throw DesktopError(ui("请等待传输完成", "Wait for the transfer to finish")) }
-        let progress = ui("正在存到 Mac…", "Saving to Mac…")
-        if !privatePreview {
-            activeFileCopies += 1
-            transferring = true
-            if activeFileCopies == 1 { notice = progress }
-        }
-        defer {
-            if !privatePreview {
-                activeFileCopies -= 1
-                transferring = batchTransferActive || activeFileCopies > 0
-                if !transferring && notice == progress { notice = "" }
-            }
-        }
-        let _: Bool = try await query(Request(op: "download-one", folder: folder,
-                                              paths: [file.name], destination: url.path))
-        guard session == cacheID else { throw DesktopError(ui("手机连接已改变", "Phone connection changed")) }
-    }
-
-    func copyFile(_ file: PhoneFile, from folder: String, to url: URL, session: UUID) async throws {
-        try await copyFileRequest(file, from: folder, to: url, session: session, privatePreview: false)
-    }
-
-    func previewFile(_ file: PhoneFile, from folder: String, to url: URL, session: UUID) async throws {
-        try await copyFileRequest(file, from: folder, to: url, session: session, privatePreview: true)
+        guard session == cacheID else { throw CancellationError() }
+        return copy
     }
 
     func export(_ selection: [MediaAsset], to folder: URL) async {

@@ -11,6 +11,42 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class PuraMediaTest {
     @Test
+    void documentReadHasConstantRoundTripsAndRejectsChanges(@org.junit.jupiter.api.io.TempDir Path tmp) throws IOException {
+        Path docs = Files.createDirectories(tmp.resolve("Docs/A/B"));
+        Files.writeString(docs.resolve("a's.txt"), "demo");
+        Files.createSymbolicLink(docs.resolve("alias"), docs.resolve("a's.txt"));
+        Files.createSymbolicLink(tmp.resolve("Docs/link"), docs);
+        Path hdc = Files.writeString(tmp.resolve("hdc"), """
+                #!/bin/sh
+                cd "$(dirname "$0")" || exit 1
+                echo call >> count
+                if [ "$3" = file ]; then
+                    printf demo > "$6"
+                    if [ -e change ]; then touch changed; fi
+                    exit 0
+                fi
+                cmd=$(printf '%s' "$4" | sed 's|/storage/media/100/local/files/Docs|./Docs|g')
+                stat() { if [ -e ../../../changed ]; then echo '4|1|new|2'; else echo '4|1|old|1'; fi; }
+                eval "$cmd"
+                """);
+        assertTrue(hdc.toFile().setExecutable(true, true));
+        var files = new PhoneFiles(new HdcClient(hdc), "demo");
+        String remote = PhoneFiles.ROOT + "/A/B/a's.txt";
+        Path local = tmp.resolve("copy");
+        String version = files.readFile(remote, local, 4);
+        assertEquals(3, Files.readAllLines(tmp.resolve("count")).size());
+        assertEquals(version, files.fileVersion(remote));
+        assertEquals(4, Files.readAllLines(tmp.resolve("count")).size());
+        assertThrows(IOException.class, () -> files.fileVersion(PhoneFiles.ROOT + "/link/a's.txt"));
+        assertThrows(IOException.class, () -> files.fileVersion(PhoneFiles.ROOT + "/A/B/alias"));
+        Files.delete(local);
+        assertThrows(IOException.class, () -> files.readFile(remote, local, 3));
+        Files.createFile(tmp.resolve("change"));
+        assertThrows(IOException.class, () -> files.readFile(remote, local, 4));
+        assertFalse(Files.exists(local));
+    }
+
+    @Test
     void onlyConnectedUsbDevicesMayTriggerMediaAccess() {
         String listing = "phone-one\tUSB\tConnected\tdevice\n"
                 + "phone-two TCP Connected device\n"

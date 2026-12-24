@@ -581,7 +581,7 @@ struct WorkspaceView: View {
                     model.notice = ""
                 } refresh: {
                     guard loadingBrowser != item, phone.online, !model.transferring else { return }
-                    if item == .files { model.folderIndex.clear() }
+                    if item == .files { model.clearFiles() }
                     if item == .gallery {
                         model.galleryIndex.clear()
                         model.action("discard-gallery-index")

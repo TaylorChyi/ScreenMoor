@@ -130,7 +130,7 @@ class DesktopBridgeTest {
         var hdc = Files.writeString(dir.resolve("test-hdc"), """
                 #!/bin/sh
                 case "$3 $4" in
-                    "shell stat "*) printf 4 ;;
+                    "shell "*"stat -c "*) printf '4|1|mtime|ctime' ;;
                     "shell if "*"/Download/Trip.pdf"*) printf F ;;
                     "shell if "*) printf D ;;
                     "file recv") test "$5" = "/storage/media/100/local/files/Docs/Download/Trip.pdf" || exit 2
