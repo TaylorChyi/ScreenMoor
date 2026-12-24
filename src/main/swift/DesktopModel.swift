@@ -504,6 +504,14 @@ final class DesktopModel: ObservableObject {
     }
 
     func clearVersionTaps() { versionTaps = 0 }
+    @Published var showingHelp = false
+
+    func selectPage(_ destination: Page) {
+        showingHelp = false
+        page = destination
+        notice = ""
+    }
+
     @Published var sidebar = true
     @Published var transferring = false
     @Published var preparingPhotos: String?

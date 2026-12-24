@@ -304,7 +304,6 @@ struct LoadingBrowser: PreferenceKey {
 
 struct SidebarItem: View {
     let item: Page
-    var title: String? = nil
     let selected: Bool
     let available: Bool
     let loading: Bool
@@ -320,7 +319,7 @@ struct SidebarItem: View {
             Button(action: select) {
                 HStack(spacing: 11) {
                     Image(systemName: item.symbol).frame(width: 19)
-                    Text(title ?? item.title)
+                    Text(item.title)
                     Spacer()
                 }
                 .font(.system(size: 14, weight: selected ? .semibold : .regular))
@@ -474,9 +473,11 @@ private struct SidebarPreferences: View {
                     row("hammer", ui("退出开发者模式", "Exit developer mode"))
                 }.buttonStyle(HoverRow())
             }
-            Button { AppHelpWindow.shared.show(model.page) } label: {
+            Button { model.showingHelp = true } label: {
                 row("questionmark.circle", ui("帮助", "Help"))
             }
+            .buttonStyle(HoverRow(selected: model.showingHelp))
+            .accessibilityAddTraits(model.showingHelp ? .isSelected : [])
             MenuTrigger(title: ui("语言", "Language"), width: 166) {
                 InterfaceLanguage.allCases.map { option in
                     MenuChoice(title: option.title, selected: settings.language == option) {
@@ -575,15 +576,19 @@ struct WorkspaceView: View {
             }
             VStack(spacing: 0) {
                 Group {
-                    switch model.page {
-                    case .overview: overview
-                    case .mirror: mirrorPage
-                    case .gallery: GalleryPage(model: model, refreshID: refreshID)
-                    case .files: FilesPage(model: model, refreshID: refreshID)
+                    if model.showingHelp {
+                        AppHelp(origin: model.page) { model.showingHelp = false }
+                    } else {
+                        switch model.page {
+                        case .overview: overview
+                        case .mirror: mirrorPage
+                        case .gallery: GalleryPage(model: model, refreshID: refreshID)
+                        case .files: FilesPage(model: model, refreshID: refreshID)
+                        }
                     }
-                }.id(model.cacheID).frame(maxWidth: .infinity, maxHeight: .infinity)
+                }.id(model.showingHelp ? nil : model.cacheID).frame(maxWidth: .infinity, maxHeight: .infinity)
                 .environment(\.collapsedSidebar, model.sidebar ? nil : $model.sidebar)
-                .environment(\.toolbarLoading, loadingBrowser != nil || (model.page == .overview && model.refreshingMetrics))
+                .environment(\.toolbarLoading, !model.showingHelp && (loadingBrowser != nil || (model.page == .overview && model.refreshingMetrics)))
                 .onPreferenceChange(LoadingBrowser.self) { loadingBrowser = $0 }
                 if !model.notice.isEmpty || model.transferring {
                     HStack {
@@ -620,11 +625,10 @@ struct WorkspaceView: View {
             Text(ui("工作区", "Workspace")).font(.system(size: 12, weight: .medium)).foregroundStyle(ink.muted)
                 .padding(.leading, 12).padding(.bottom, 6)
             ForEach(Page.allCases, id: \.self) { item in
-                SidebarItem(item: item, selected: model.page == item, available: item == .overview || phone.online,
+                SidebarItem(item: item, selected: !model.showingHelp && model.page == item, available: item == .overview || phone.online,
                             loading: item == .overview ? model.refreshingMetrics : loadingBrowser == item,
                             hint: refreshHint(item)) {
-                    model.page = item
-                    model.notice = ""
+                    model.selectPage(item)
                 } refresh: {
                     guard loadingBrowser != item, phone.online, !model.transferring else { return }
                     if item == .files { model.clearFiles() }
@@ -632,8 +636,8 @@ struct WorkspaceView: View {
                         model.galleryIndex.clear()
                         model.action("discard-gallery-index")
                     }
-                    if model.page == item { refreshID = UUID() }
-                    else { model.page = item }
+                    if !model.showingHelp && model.page == item { refreshID = UUID() }
+                    else { model.selectPage(item) }
                 }
             }
             Spacer(minLength: 8)

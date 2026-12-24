@@ -127,7 +127,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         windows.addItem(withTitle: ui("关闭", "Close"), action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         NSApp.windowsMenu = windows
         let help = addMenu(ui("帮助", "Help"))
-        let guide = help.addItem(withTitle: AppHelpWindow.title, action: #selector(openGuide), keyEquivalent: "/")
+        let guide = help.addItem(withTitle: ui("ScreenMoor 帮助", "ScreenMoor Help"), action: #selector(openGuide), keyEquivalent: "/")
         guide.keyEquivalentModifierMask = [.shift, .command]
         guide.target = self
         NSApp.helpMenu = help
@@ -135,25 +135,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     @objc func copy(_ sender: Any?) {
-        guard window.isKeyWindow, model.page == .gallery else { return }
+        guard window.isKeyWindow, !model.showingHelp, model.page == .gallery else { return }
         model.galleryCopy.send()
     }
 
-    @objc func openGuide() { AppHelpWindow.shared.show(model.page) }
+    @objc func openGuide() { model.showingHelp = true }
     @objc func toggleSidebar() { model.sidebar.toggle() }
-    @objc func selectPage(_ item: NSMenuItem) { model.page = Page.allCases[item.tag]; model.notice = "" }
+    @objc func selectPage(_ item: NSMenuItem) { model.selectPage(Page.allCases[item.tag]) }
     @objc func startMirror() { model.action("start") }
     @objc func stopMirror() { model.action("stop") }
     @objc func sync() { model.action("sync") }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        if item.action == #selector(openGuide) { return true }
         guard !model.transferring else { return false }
         let state = model.status
         switch item.action {
-        case #selector(NSText.copy(_:)): return window.isKeyWindow && model.page == .gallery && state.online
+        case #selector(NSText.copy(_:)): return window.isKeyWindow && !model.showingHelp && model.page == .gallery && state.online
         case #selector(selectPage(_:)):
-            item.state = model.page == Page.allCases[item.tag] ? .on : .off
+            item.state = !model.showingHelp && model.page == Page.allCases[item.tag] ? .on : .off
             return item.tag == 0 || state.online
         case #selector(startMirror): return state.canProject
         case #selector(stopMirror): return state.inSession

@@ -214,19 +214,32 @@ enum DesktopTest {
     @MainActor private static func checkHelp() {
         defer { InterfaceSettings.shared.refreshLanguage(["zh-Hans"]) }
         NSApplication.shared.setActivationPolicy(.prohibited)
-        let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 796, height: 560),
+        let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 830, height: 550),
                              styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered, defer: true)
         panel.isReleasedWhenClosed = false
         defer { panel.close() }
+        let delegate = AppDelegate()
+        delegate.window = panel
+        let model = delegate.model
+        let host = NSHostingView(rootView: WorkspaceView(model: model))
+        host.sizingOptions = []
+        panel.contentView = host
         var previous: [Page: HelpArticle] = [:]
         for language in ["zh-Hans", "en-GB"] {
             InterfaceSettings.shared.refreshLanguage([language])
             precondition(Set(Page.allCases.map(HelpArticle.category)).count == Page.allCases.count)
             for page in Page.allCases {
-                AppHelpWindow.load(page, in: panel)
+                model.selectPage(page)
+                precondition(!model.showingHelp)
+                let windows = NSApp.windows.count
+                delegate.openGuide()
+                delegate.openGuide()
+                precondition(model.showingHelp && model.page == page)
                 panel.contentView?.layoutSubtreeIfNeeded()
                 precondition(!panel.isVisible && !panel.isKeyWindow)
-                precondition(panel.contentMinSize == NSSize(width: 700, height: 470))
+                precondition(NSApp.windows.count == windows && panel.contentView === host)
+                model.selectPage(page)
+                precondition(!model.showingHelp && model.page == page)
                 let article = HelpArticle.content(page)
                 precondition(!article.title.isEmpty && !article.steps.isEmpty && !article.questions.isEmpty)
                 precondition(Set(article.questions.map(\.title)).count == article.questions.count)

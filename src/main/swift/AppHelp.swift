@@ -1,150 +1,116 @@
-import AppKit
 import SwiftUI
 
-// Keep the workspace usable while the reader follows the instructions.
-@MainActor
-final class AppHelpWindow: NSObject, NSWindowDelegate {
-    static let shared = AppHelpWindow()
-    static var title: String { ui("ScreenMoor 帮助", "ScreenMoor Help") }
-    private var window: NSWindow?
-
-    func show(_ page: Page) {
-        let panel: NSWindow
-        if let window {
-            panel = window
-        } else {
-            panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 796, height: 560),
-                             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
-                             backing: .buffered, defer: false)
-            panel.titleVisibility = .hidden
-            panel.titlebarAppearsTransparent = true
-            panel.isReleasedWhenClosed = false
-            panel.delegate = self
-            panel.center()
-            panel.setFrameAutosaveName("ScreenMoorHelp")
-            window = panel
-        }
-        Self.load(page, in: panel)
-        panel.makeKeyAndOrderFront(nil)
-    }
-
-    static func load(_ page: Page, in panel: NSWindow) {
-        panel.title = title
-        let host = NSHostingView(rootView: AppHelp(page: page))
-        host.sizingOptions = []
-        panel.contentView = host
-        // Replacing a hosting view clears the window's previous minimum.
-        panel.contentMinSize = NSSize(width: 700, height: 470)
-    }
-
-    func windowWillClose(_ notification: Notification) {
-        window = nil
-    }
-}
-
 struct AppHelp: View {
+    let origin: Page
+    let back: () -> Void
     @State private var page: Page
-    @State private var expanded: Set<Int>
+    @State private var expanded = Set<Int>()
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var ink: Ink { Ink(dark: scheme == .dark) }
 
-    init(page: Page, expanded: Set<Int> = []) {
-        _page = State(initialValue: page)
-        _expanded = State(initialValue: expanded)
+    init(origin: Page, back: @escaping () -> Void) {
+        self.origin = origin
+        self.back = back
+        _page = State(initialValue: origin)
     }
 
     var body: some View {
-        GeometryReader { window in
-            // The mark's visible ink starts 20 pt below the toolbar's top edge.
-            columns(topInset: max(0, window.safeAreaInsets.top - 20))
-        }
-    }
-
-    private func columns(topInset: CGFloat) -> some View {
-        HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 2) {
-                WorkspaceToolbar(horizontalInset: 6) { WorkspaceBrand() }
-                    .padding(.top, topInset).padding(.bottom, 11)
-                Text(ui("使用帮助", "Help topics"))
-                    .font(.system(size: 12, weight: .medium)).foregroundStyle(ink.muted)
-                    .padding(.leading, 12).padding(.bottom, 6).accessibilityAddTraits(.isHeader)
+        VStack(spacing: 0) {
+            WorkspaceToolbar {
+                Text(ui("帮助", "Help")).font(.system(size: 24, weight: .semibold))
+                    .accessibilityAddTraits(.isHeader)
+                Spacer()
+                Button(action: back) {
+                    Label(ui("返回", "Back to ") + origin.title, systemImage: "chevron.left")
+                }.buttonStyle(WorkspaceAction())
+            }
+            HStack(spacing: 4) {
                 ForEach(Page.allCases, id: \.self) { item in
-                    SidebarItem(item: item, title: HelpArticle.category(item), selected: item == page,
-                                available: true, loading: false, hint: nil) {
-                        guard page != item else { return }
+                    let selected = item == page
+                    Button {
+                        guard !selected else { return }
                         expanded.removeAll()
                         page = item
-                    } refresh: {}
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: item.symbol).accessibilityHidden(true)
+                            Text(HelpArticle.category(item))
+                        }
+                        .font(.system(size: 13, weight: selected ? .semibold : .regular))
+                        .foregroundStyle(selected ? ink.green : ink.muted)
+                        .frame(maxWidth: .infinity, minHeight: 34).contentShape(Rectangle())
+                        .background(selected ? ink.green.opacity(0.11) : .clear, in: RoundedRectangle(cornerRadius: 8))
+                    }
+                    .buttonStyle(HoverRow())
+                    .accessibilityAddTraits(selected ? .isSelected : [])
                 }
-                Spacer(minLength: 12)
-                Sketch(ink: ink, waiting: false)
-                    .frame(maxWidth: .infinity).padding(.bottom, 28)
             }
-            .padding(.horizontal, 11).frame(width: 202).background(ink.side)
-            ink.line.frame(width: 1)
+            .padding(.horizontal, 24).padding(.bottom, 12)
             article(HelpArticle.content(page))
-                .padding(.top, topInset)
         }
-        .environment(\.locale, Locale(identifier: InterfaceSettings.shared.effectiveLanguage.rawValue))
-        .background(ink.paper).foregroundStyle(ink.text)
-        .ignoresSafeArea()
     }
 
     private func article(_ content: HelpArticle) -> some View {
-        VStack(spacing: 0) {
-            WorkspaceToolbar {
-                Text(content.title).font(.system(size: 24, weight: .semibold))
-                    .accessibilityAddTraits(.isHeader)
-                Spacer(minLength: 0)
-            }
-            ScrollViewReader { scroll in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 20) {
-                        VStack(alignment: .leading, spacing: 16) {
-                            ForEach(content.steps.indices, id: \.self) { index in
-                                let step = content.steps[index]
-                                HStack(alignment: .firstTextBaseline, spacing: 12) {
-                                    Image(systemName: step.symbol).font(.system(size: 15, weight: .medium))
-                                        .frame(width: 20).accessibilityHidden(true)
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text(step.label).font(.system(size: 14, weight: .semibold))
-                                        Text(step.detail).foregroundStyle(ink.muted).lineSpacing(2)
-                                            .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-                                    }
+        ScrollViewReader { scroll in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    VStack(alignment: .leading, spacing: 16) {
+                        Text(content.title).font(.system(size: 18, weight: .semibold))
+                            .accessibilityAddTraits(.isHeader)
+                        ForEach(content.steps.indices, id: \.self) { index in
+                            let step = content.steps[index]
+                            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                                Image(systemName: step.symbol).font(.system(size: 15, weight: .medium))
+                                    .foregroundStyle(ink.green).frame(width: 20).accessibilityHidden(true)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(step.label).font(.system(size: 14, weight: .semibold))
+                                    Text(step.detail).foregroundStyle(ink.muted).lineSpacing(2)
+                                        .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                                 }
                             }
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(20).background(ink.side, in: RoundedRectangle(cornerRadius: 16))
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(ui("常见问题", "Frequently asked questions"))
-                                .font(.system(size: 14, weight: .semibold))
-                                .padding(.leading, 8).padding(.bottom, 6).accessibilityAddTraits(.isHeader)
-                            ForEach(content.questions.indices, id: \.self) { index in
-                                question(content.questions[index], index: index).id(index)
-                            }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(20).background(ink.side, in: RoundedRectangle(cornerRadius: 16))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(ui("常见问题", "Frequently asked questions"))
+                            .font(.system(size: 16, weight: .semibold))
+                            .padding(.leading, 8).padding(.bottom, 6).accessibilityAddTraits(.isHeader)
+                        ForEach(content.questions.indices, id: \.self) { index in
+                            question(content.questions[index], index: index).id(index)
                         }
                     }
-                    .padding(.horizontal, 24).padding(.top, 4).padding(.bottom, 24)
                 }
-                .onChange(of: expanded) { old, new in
-                    if let opened = new.subtracting(old).first { scroll.scrollTo(opened) }
+                .padding(.horizontal, 24).padding(.top, 4).padding(.bottom, 24)
+            }
+            .onChange(of: expanded) { old, new in
+                if let opened = new.subtracting(old).first {
+                    withAnimation(disclosureAnimation) { scroll.scrollTo(opened) }
                 }
-            }.id(page)
-        }
+            }
+        }.id(page)
+    }
+
+    private var disclosureAnimation: Animation? {
+        reduceMotion ? nil : .smooth(duration: 0.26)
     }
 
     private func question(_ entry: HelpArticle.Question, index: Int) -> some View {
         let open = expanded.contains(index)
         return VStack(alignment: .leading, spacing: 0) {
             Button {
-                if open { expanded.remove(index) } else { expanded.insert(index) }
+                withAnimation(disclosureAnimation) {
+                    if open { expanded.remove(index) } else { expanded.insert(index) }
+                }
             } label: {
                 HStack(spacing: 10) {
                     Text(entry.title).multilineTextAlignment(.leading)
+                        .foregroundStyle(open ? ink.green : ink.text)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
-                    Image(systemName: open ? "chevron.down" : "chevron.right")
+                    Image(systemName: "chevron.right")
+                        .rotationEffect(.degrees(open ? 90 : 0))
                         .font(.system(size: 11, weight: .medium)).foregroundStyle(ink.muted)
                         .frame(width: 14).accessibilityHidden(true)
                 }
@@ -156,8 +122,10 @@ struct AppHelp: View {
                 Text(entry.answer).lineSpacing(3).foregroundStyle(ink.muted)
                     .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                     .padding(.leading, 8).padding(.trailing, 32).padding(.bottom, 12)
+                    .transition(.opacity.combined(with: .offset(y: -6)))
             }
         }
+        .clipped()
     }
 }
 
