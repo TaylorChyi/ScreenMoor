@@ -33,6 +33,7 @@ struct HoverRow: ButtonStyle {
 struct MenuChoice {
     let title: String
     var icon: String? = nil
+    var busy = false
     var selected = false
     var count: Int? = nil
     let perform: () -> Void
@@ -203,7 +204,9 @@ private struct MenuPanel: View {
         let item = menu.items[index]
         return Button { close(index) } label: {
             HStack(spacing: 8) {
-                if let icon = item.icon {
+                if item.busy {
+                    ActivityDots().frame(width: 18).foregroundStyle(ink.muted)
+                } else if let icon = item.icon {
                     Image(systemName: icon).frame(width: 18).foregroundStyle(ink.muted)
                 }
                 Text(verbatim: item.title).font(.system(size: 14, weight: item.selected ? .semibold : .regular))
@@ -292,12 +295,12 @@ private struct SidebarItem: View {
             .accessibilityActions {
                 if available && hint != nil && !loading { Button(ui("刷新", "Refresh"), action: refresh) }
             }
-            if let hint, available && hovering {
+            if let hint, available && (hovering || loading) {
                 Button(action: refresh) {
                     Image(systemName: "arrow.clockwise")
                         .font(.system(size: 13, weight: .medium)).foregroundStyle(ink.muted)
                         .frame(width: 28, height: 28).opacity(loading ? 0 : 1)
-                        .overlay { if loading { ProgressView().controlSize(.small) } }
+                        .overlay { if loading { ActivityDots() } }
                 }
                 .buttonStyle(HoverRow()).disabled(loading)
                 .help(hint).accessibilityLabel(ui("刷新", "Refresh") + item.title).accessibilityHint(hint)
@@ -313,7 +316,39 @@ private struct SidebarItem: View {
     }
 }
 
-// Original workspace illustration, drawn in points to stay sharp at either backing scale.
+// Small surfaces keep their content in place while work continues.
+struct ActivityDots: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Group {
+            if reduceMotion {
+                dots(nil)
+            } else {
+                TimelineView(.animation(minimumInterval: 1.0 / 15)) { tick in
+                    dots(tick.date.timeIntervalSinceReferenceDate)
+                }
+            }
+        }
+        .frame(width: 20, height: 12)
+        .allowsHitTesting(false)
+        .accessibilityElement()
+        .accessibilityLabel(ui("处理中", "In progress"))
+    }
+
+    private func dots(_ time: Double?) -> some View {
+        Canvas { context, _ in
+            for i in 0..<3 {
+                let phase = (time ?? 0) / 1.2 - Double(i) / 6
+                let lift = time == nil ? 0 : max(0, sin(2 * .pi * phase))
+                context.opacity = time == nil ? 0.8 : 0.35 + 0.65 * lift
+                context.fill(Path(ellipseIn: CGRect(x: 1 + 7 * Double(i), y: 5 - 3 * lift,
+                                                    width: 4, height: 4)), with: .foreground)
+            }
+        }
+    }
+}
+
 struct PhoneLoading: View {
     let title: String
     @Environment(\.colorScheme) private var scheme
@@ -496,15 +531,24 @@ struct WorkspaceView: View {
                     }
                 }.id(model.cacheID).frame(maxWidth: .infinity, maxHeight: .infinity)
                 .onPreferenceChange(LoadingBrowser.self) { loadingBrowser = $0 }
-                if !model.notice.isEmpty {
+                if !model.notice.isEmpty || model.transferring {
                     HStack {
-                        if model.transferring { ProgressView().controlSize(.small) }
-                        Text(model.notice).font(.callout).foregroundStyle(ink.muted)
+                        if model.transferring { ActivityDots() }
+                        Text(model.notice.isEmpty ? ui("正在传输", "Transferring") : model.notice).font(.callout).foregroundStyle(ink.muted)
                         Spacer()
                         if !model.transferring {
                             Button { model.notice = "" } label: { Image(systemName: "xmark") }.buttonStyle(.plain)
                         }
                     }.padding(.horizontal, 26).padding(.vertical, 11).background(ink.side)
+                }
+                if let activity = model.backgroundActivity {
+                    HStack {
+                        ActivityDots()
+                        Text(activity).monospacedDigit().lineLimit(2)
+                        Spacer()
+                    }
+                    .font(.callout).foregroundStyle(ink.muted)
+                    .padding(.horizontal, 26).padding(.vertical, 11).background(ink.side)
                 }
             }
         }
@@ -552,7 +596,12 @@ struct WorkspaceView: View {
 
     private var titleBar: some View {
         HStack {
-            if !model.sidebar { toggle.padding(.leading, 92) }
+            if !model.sidebar {
+                toggle.padding(.leading, 92)
+                if loadingBrowser != nil || (model.page == .overview && model.refreshingMetrics) {
+                    ActivityDots().foregroundStyle(ink.muted)
+                }
+            }
             Spacer()
         }
         .frame(height: 46)
@@ -591,6 +640,10 @@ struct WorkspaceView: View {
             }
         } content: {
             if phone.online {
+                if model.refreshingMetrics && model.metrics == nil && phone.details == nil {
+                    PhoneLoading(title: ui("正在读取设备信息", "Loading device details"))
+                        .frame(maxWidth: .infinity, minHeight: 220)
+                }
                 if let metrics = model.metrics, metrics.hasResources { resources(metrics) }
                 if let details = phone.details {
                     HStack(alignment: .top, spacing: 20) {

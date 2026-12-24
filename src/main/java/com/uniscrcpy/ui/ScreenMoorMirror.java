@@ -142,10 +142,44 @@ final class ScreenMoorMirror extends VBox {
         }
     }
 
+    private static final class ActivityDots extends Transition {
+        private final HBox dots = new HBox(3);
+        private final Label label;
+
+        ActivityDots(Label label) {
+            this.label = label;
+            for (int i = 0; i < 3; i++) {
+                var dot = new Circle(2);
+                dot.fillProperty().bind(label.textFillProperty());
+                dots.getChildren().add(dot);
+            }
+            setCycleDuration(Duration.seconds(1.2));
+            setCycleCount(INDEFINITE);
+            setInterpolator(javafx.animation.Interpolator.LINEAR);
+        }
+
+        @Override protected void interpolate(double fraction) {
+            for (int i = 0; i < 3; i++) {
+                var dot = dots.getChildren().get(i);
+                double lift = Math.max(0, Math.sin(2 * Math.PI * (fraction - i / 6.0)));
+                dot.setTranslateY(-3 * lift);
+                dot.setOpacity(0.35 + 0.65 * lift);
+            }
+        }
+
+        void active(boolean busy) {
+            label.setGraphic(busy ? dots : null);
+            if (busy && !Boolean.parseBoolean(System.getenv("SCREENMOOR_REDUCE_MOTION"))) play();
+            else stop();
+        }
+    }
+
     private final Label toast = new Label();
+    private final ActivityDots noticeDots = new ActivityDots(toast);
     private final PauseTransition timeout = new PauseTransition(Duration.seconds(3));
     private final ContextMenu menu = new ContextMenu();
     private final Label statistics = new Label(t("mirror.waiting"));
+    private final ActivityDots statsDots = new ActivityDots(statistics);
     private final Tooltip stateTip = new Tooltip();
     private final List<Button> controls;
     private final Button more;
@@ -192,7 +226,7 @@ final class ScreenMoorMirror extends VBox {
         toast.setWrapText(true);
         StackPane.setAlignment(toast, Pos.BOTTOM_CENTER);
         StackPane.setMargin(toast, new javafx.geometry.Insets(0, 0, 14, 0));
-        timeout.setOnFinished(e -> toast.setVisible(false));
+        timeout.setOnFinished(e -> clearNotice());
         titleBar.getStyleClass().add("window-title");
         titleBar.setMaxHeight(TITLE_HEIGHT);
         titleBar.setVisible(false);
@@ -264,8 +298,14 @@ final class ScreenMoorMirror extends VBox {
             overStrip = false;
             scheduleDismiss();
         });
-        menu.setOnShowing(e -> dismiss.stop());
-        menu.setOnHidden(e -> scheduleDismiss());
+        menu.setOnShowing(e -> {
+            dismiss.stop();
+            statsDots.active(!placeholder.isVisible() && latestStats == null);
+        });
+        menu.setOnHidden(e -> {
+            statsDots.active(false);
+            scheduleDismiss();
+        });
         placeholder.setPadding(new javafx.geometry.Insets(0, 8, 0, 8));
         hint.setWrapText(true);
         hint.setTextAlignment(javafx.scene.text.TextAlignment.CENTER);
@@ -637,6 +677,8 @@ final class ScreenMoorMirror extends VBox {
     }
 
     private void waiting(String key) {
+        clearNotice();
+        statsDots.active(false);
         waitingKey = key;
         latestStats = null;
         String heading = t(key + ".title");
@@ -653,7 +695,10 @@ final class ScreenMoorMirror extends VBox {
 
     void videoReady() {
         state(t("mirror.live"));
-        if (placeholder.isVisible()) statistics.setText(t("mirror.measuring"));
+        if (placeholder.isVisible()) {
+            statistics.setText(t("mirror.measuring"));
+            statsDots.active(menu.isShowing());
+        }
         controls.forEach(button -> button.setDisable(false));
         sketch.stop();
         placeholder.setVisible(false);
@@ -663,6 +708,7 @@ final class ScreenMoorMirror extends VBox {
     void sessionMessage(String text) {
         if (text.startsWith("FPS ")) {
             if (!placeholder.isVisible()) {
+                if (latestStats == null) statsDots.active(false);
                 latestStats = text;
                 statistics.setText(formatStats(text));
             }
@@ -675,14 +721,23 @@ final class ScreenMoorMirror extends VBox {
         }
     }
 
+    private void clearNotice() {
+        timeout.stop();
+        noticeDots.active(false);
+        toast.setVisible(false);
+    }
+
     void feedback(String key, String message) {
         switch (key) {
             case "mw.init" -> { }
             case "mw.startFail" -> waiting("mirror.start");
             default -> {
+                timeout.stop();
+                boolean saving = key.equals("mw.shotSaving");
+                noticeDots.active(saving || key.equals("mw.rotateSent") || key.equals("mw.connecting"));
                 toast.setText(message);
                 toast.setVisible(true);
-                timeout.playFromStart();
+                if (!saving) timeout.playFromStart();
             }
         }
     }
@@ -711,7 +766,8 @@ final class ScreenMoorMirror extends VBox {
 
     void dispose() {
         sketch.stop();
-        timeout.stop();
+        clearNotice();
+        statsDots.active(false);
         hideToolbar();
     }
 }

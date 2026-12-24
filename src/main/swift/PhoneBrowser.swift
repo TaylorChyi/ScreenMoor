@@ -330,6 +330,7 @@ private struct GalleryTile: View {
     let click: (NSEvent.ModifierFlags, Int) -> Void
     let measured: (CGSize) -> Void
     @State private var image: NSImage?
+    @State private var readingTile = false
 
     var body: some View {
         ZStack {
@@ -339,6 +340,8 @@ private struct GalleryTile: View {
                     Image(nsImage: image).resizable().scaledToFill()
                         .frame(width: rect.size.width, height: rect.size.height).clipped()
                 }
+            } else if readingTile {
+                ActivityDots().foregroundStyle(.secondary)
             } else {
                 VStack(spacing: 6) {
                     Image(systemName: asset.video ? "video" : "photo")
@@ -370,7 +373,10 @@ private struct GalleryTile: View {
         .accessibilityAction { click([], 1) }
         .accessibilityAction(named: ui("打开", "Open")) { click([], 2) }
         .task(id: asset.id) {
-            guard asset.canPreview, let preview = await model.previews.image(for: asset, edge: PreviewStore.tileEdge),
+            guard asset.canPreview else { return }
+            readingTile = image == nil
+            defer { readingTile = false }
+            guard let preview = await model.previews.image(for: asset, edge: PreviewStore.tileEdge),
                   !Task.isCancelled else { return }
             image = preview
             measured(preview.size)
@@ -431,6 +437,7 @@ struct GalleryPage: View {
     @State private var kind = "全部类型"
     @State private var galleryID = UUID()
     @State private var loading = true
+    @State private var refreshing = false
     @State private var error: String?
     @State private var previewing = false
     @State private var reveal: Int?
@@ -551,9 +558,8 @@ struct GalleryPage: View {
                 let title = model.status.syncing
                     ? ui("正在同步到 Apple 照片…", "Syncing to Apple Photos…")
                     : ui("同步全部新增项目到 Apple 照片", "Sync all new items to Apple Photos")
-                choices.append(MenuChoice(title: title, icon: "arrow.triangle.2.circlepath") {
-                    if model.status.syncing { model.notice = model.status.photos }
-                    else { model.action("sync-if-idle") }
+                choices.append(MenuChoice(title: title, icon: "arrow.triangle.2.circlepath", busy: model.status.syncing) {
+                    if !model.status.syncing { model.action("sync-if-idle") }
                 })
             }
             return choices
@@ -673,7 +679,7 @@ struct GalleryPage: View {
         .onChange(of: model.sidebar) { _, _ in openAlbums = nil }
         .onChange(of: album) { _, _ in resetGallery() }
         .onChange(of: kind) { _, _ in resetGallery() }
-        .preference(key: LoadingBrowser.self, value: loading ? .gallery : nil)
+        .preference(key: LoadingBrowser.self, value: refreshing ? .gallery : nil)
         .task(id: refreshID) { await refresh() }
     }
 
@@ -731,9 +737,15 @@ struct GalleryPage: View {
         let session = model.cacheID
         let index = model.galleryIndex
         if let recent = index.cached("") { display(recent) }
+        refreshing = true
         loading = assets.isEmpty
         error = nil
-        defer { if !Task.isCancelled && session == model.cacheID { loading = false } }
+        defer {
+            if !Task.isCancelled && session == model.cacheID {
+                loading = false
+                refreshing = false
+            }
+        }
         do {
             let result = try await index.read("") {
                 try await model.gallery { snapshot in
@@ -800,6 +812,7 @@ struct GalleryPage: View {
     }
 
     private func importPhotos(_ photos: [PhotosPickerItem], to target: String, session: UUID) async {
+        defer { if session == model.cacheID { model.preparingPhotos = nil } }
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("ScreenMoor-" + UUID().uuidString)
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
@@ -808,7 +821,7 @@ struct GalleryPage: View {
             var urls: [URL] = []
             for photo in photos {
                 guard session == model.cacheID else { throw DesktopError(ui("手机连接已改变", "Phone connection changed")) }
-                model.notice = ui("正在读取图片 \(urls.count + 1)/\(photos.count)…", "Reading image \(urls.count + 1)/\(photos.count)…")
+                model.preparingPhotos = ui("正在读取图片 \(urls.count + 1)/\(photos.count)…", "Reading image \(urls.count + 1)/\(photos.count)…")
                 guard let data = try await photo.loadTransferable(type: Data.self) else {
                     throw DesktopError(ui("无法读取所选图片", "Cannot read the selected image"))
                 }
@@ -817,6 +830,7 @@ struct GalleryPage: View {
                 }.value
                 urls.append(url)
             }
+            if session == model.cacheID { model.preparingPhotos = nil }
             await importImages(urls, to: target, session: session)
         } catch { model.notice = error.localizedDescription }
     }
@@ -841,6 +855,7 @@ private struct GalleryPreview: View {
     let asset: MediaAsset
     @State private var playback: (file: FilePreview, player: AVPlayer, ratio: CGFloat?)?
     @State private var unavailable = false
+    @State private var readingDetail = false
     @State private var image: NSImage?
     var body: some View {
         ZStack {
@@ -852,6 +867,12 @@ private struct GalleryPreview: View {
             } else if let image {
                 Image(nsImage: image).resizable().scaledToFit()
                     .clipShape(galleryMediaShape)
+                    .overlay(alignment: .bottomTrailing) {
+                        if readingDetail {
+                            ActivityDots().foregroundStyle(.white).padding(8)
+                                .background(.black.opacity(0.65), in: Capsule()).padding(10)
+                        }
+                    }
             } else if unavailable || !asset.canPreview {
                 ContentUnavailableView(ui("请保存原件后查看", "Save the original to view it"), systemImage: asset.video ? "video" : "photo")
             } else {
@@ -883,6 +904,8 @@ private struct GalleryPreview: View {
                 return
             }
             image = model.previews.tile(for: asset)
+            readingDetail = image != nil
+            defer { readingDetail = false }
             if let full = await model.previews.image(for: asset, edge: PreviewStore.detailEdge), !Task.isCancelled {
                 image = full
             }
@@ -983,6 +1006,7 @@ struct FilesPage: View {
     @State private var history = FileHistory()
     @State private var entries: [PhoneFile] = []
     @State private var loading = true
+    @State private var refreshing = false
     @State private var error: String?
     @State private var previewItem: PhoneFile?
     @State private var preview: FilePreview?
@@ -1035,7 +1059,7 @@ struct FilesPage: View {
         } message: { _ in
             Text(ui("文件不会移入废纸篓。此操作无法撤销。", "Files will bypass the Bin. This cannot be undone."))
         }
-        .preference(key: LoadingBrowser.self, value: loading ? .files : nil)
+        .preference(key: LoadingBrowser.self, value: refreshing ? .files : nil)
         .task(id: FileRequest(folder: folder, refreshID: refreshID)) { await refresh() }
         .task(id: previewItem) {
             guard let file = previewItem else { return }
@@ -1180,7 +1204,7 @@ struct FilesPage: View {
                 path
                 Spacer(minLength: 12)
                 if previewItem != nil && preview == nil {
-                    ProgressView().controlSize(.small)
+                    ActivityDots()
                     Button(ui("取消预览", "Cancel preview"), action: cancelPreview).buttonStyle(.plain)
                 } else if files.count == 1, let file = files.first {
                     Button { quickLook(file) } label: {
@@ -1244,6 +1268,7 @@ struct FilesPage: View {
 
     private func refresh() async {
         let current = folder, session = model.cacheID
+        refreshing = true
         let index = model.folderIndex
         if let cached = index.cached(current) {
             entries = cached
@@ -1252,7 +1277,12 @@ struct FilesPage: View {
             loading = true
         }
         error = nil
-        defer { if current == folder && session == model.cacheID && !Task.isCancelled { loading = false } }
+        defer {
+            if current == folder && session == model.cacheID && !Task.isCancelled {
+                loading = false
+                refreshing = false
+            }
+        }
         do {
             let contents = try await index.read(current) { try await model.files(current) }
             guard current == folder, session == model.cacheID, !Task.isCancelled else { return }

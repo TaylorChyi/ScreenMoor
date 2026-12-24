@@ -539,10 +539,10 @@ public final class MirrorWindow {
         }
     }
 
-    /** 旋转请求时间戳：用于检测「设备方向锁定，旋转未生效」（3s 内几何无变化则提示）。 */
-    private volatile long rotateRequestAt;
-    /** 旋转期望方向（请求后等待帧几何确认；确认前窗口/映射都不动）。 */
-    private volatile boolean rotateExpectLandscape;
+    // A new request supersedes the previous timeout. Only real frame geometry confirms rotation.
+    private final javafx.animation.PauseTransition rotationTimeout =
+            new javafx.animation.PauseTransition(javafx.util.Duration.seconds(3));
+    private boolean rotateExpectLandscape;
     /** 画面宽高比（w/h，帧几何驱动）：窗口贴合与旋转跟随用。 */
     private volatile double videoRatio = -1;
     /** 首帧后窗口贴合画面比例只做一次（用户自由拖拽不被抢窗口）。 */
@@ -571,9 +571,7 @@ public final class MirrorWindow {
         // 设备方向锁定时实际未旋转，乐观切换导致点击全错）。
         // mapper 方向由帧驱动（frameHook+点击自愈）；窗口跟随由 onVideoGeometry
         // （帧几何与窗口方向不一致时才交换——设备真转了窗口才跟随）。
-        boolean expect = !windowLandscape;
-        rotateExpectLandscape = expect;
-        rotateRequestAt = System.currentTimeMillis();
+        rotateExpectLandscape = !windowLandscape;
         boolean target = sessionRef.mapper().isHorizontal();
         run(() -> {
             if (target) {
@@ -583,29 +581,16 @@ public final class MirrorWindow {
             }
         });
         status("mw.rotateSent");
-        // 3s 后检查帧几何是否跟随：未跟随 = 设备方向锁定（旋转未生效，画面与点击均不受影响）。
-        // 独立线程检查——不占 controlExecutor（单线程池，sleep 会阻塞后续所有控制 op）
-        Thread checker = new Thread(() -> {
-            try {
-                Thread.sleep(3000);
-            } catch (InterruptedException e) {
-                return;
+        rotationTimeout.setOnFinished(e -> {
+            if (windowClosed) return;
+            if (videoRatio > 0 && rotateExpectLandscape == (videoRatio > 1)) {
+                status("mw.rotated");
+            } else {
+                status("mw.rotateLocked");
+                com.uniscrcpy.ui.UiLog.info(t("log.mw.rotateNoEffect", device.serial()));
             }
-            javafx.application.Platform.runLater(() -> {
-                if (windowClosed || videoRatio <= 0) {
-                    return;
-                }
-                boolean nowLandscape = videoRatio > 1;
-                if (rotateExpectLandscape != nowLandscape) {
-                    status("mw.rotateLocked");
-                    com.uniscrcpy.ui.UiLog.info(t("log.mw.rotateNoEffect", device.serial()));
-                } else {
-                    status("mw.rotated");
-                }
-            });
-        }, "rotate-check");
-        checker.setDaemon(true);
-        checker.start();
+        });
+        rotationTimeout.playFromStart();
     }
 
     /**
@@ -706,6 +691,11 @@ public final class MirrorWindow {
         double r = videoRatio;
         if (r <= 0 || windowClosed || content == null) {
             return;
+        }
+        if (rotationTimeout.getStatus() == javafx.animation.Animation.Status.RUNNING
+                && rotateExpectLandscape == (r > 1)) {
+            rotationTimeout.stop();
+            status("mw.rotated");
         }
         if (mirror != null) {
             mirror.fit(stage, r);
@@ -917,6 +907,7 @@ public final class MirrorWindow {
         if (session == null) {
             return;
         }
+        if (mirror != null) status("mw.shotSaving");
         session.controlExecutor().execute(() -> {
             boolean ok;
             String detail;
@@ -929,8 +920,9 @@ public final class MirrorWindow {
             }
             boolean finalOk = ok;
             String finalDetail = detail;
-            javafx.application.Platform.runLater(() ->
-                    status(finalOk ? "mw.shotSaved" : "mw.shotFail", finalDetail));
+            javafx.application.Platform.runLater(() -> {
+                if (!windowClosed) status(finalOk ? "mw.shotSaved" : "mw.shotFail", finalDetail);
+            });
         });
     }
 
@@ -1026,6 +1018,7 @@ public final class MirrorWindow {
             return;
         }
         windowClosed = true;
+        rotationTimeout.stop();
         if (langListener != null) {
             I18n.removeListener(langListener); // 语言监听随窗口销毁，防跨窗口泄漏
         }

@@ -379,6 +379,20 @@ final class DesktopModel: ObservableObject {
     func clearVersionTaps() { versionTaps = 0 }
     @Published var sidebar = true
     @Published var transferring = false
+    @Published var preparingPhotos: String?
+    @Published private var exportingOriginals = 0
+
+    var backgroundActivity: String? {
+        if let preparingPhotos { return preparingPhotos }
+        if exportingOriginals > 0 && !transferring { return ui("正在保存原件", "Saving originals") }
+        guard status.online && status.syncing else { return nil }
+        return status.photos
+            .replacingOccurrences(of: "正在检查手机图库", with: ui("正在检查手机图库", "Checking the phone gallery"))
+            .replacingOccurrences(of: "正在核对 Apple 照片中的原件", with: ui("正在核对 Apple 照片中的原件", "Checking originals in Apple Photos"))
+            .replacingOccurrences(of: "正在核对 Apple 照片", with: ui("正在核对 Apple 照片", "Checking Apple Photos"))
+            .replacingOccurrences(of: "正在同步到 Apple 照片", with: ui("正在同步到 Apple 照片", "Syncing to Apple Photos"))
+            .replacingOccurrences(of: "新增", with: ui("新增", "New"))
+    }
     private var activeFileCopies = 0
     let galleryCopy = PassthroughSubject<Void, Never>()
     private var batchTransferActive = false
@@ -462,6 +476,8 @@ final class DesktopModel: ObservableObject {
         versionTaps = 0
         metrics = nil
         refreshingMetrics = false
+        preparingPhotos = nil
+        exportingOriginals = 0
         status = PhoneStatus()
         page = .overview
         notice = ""
@@ -886,6 +902,9 @@ final class DesktopModel: ObservableObject {
         await transfer(Request(op: "export", items: selection.map(Request.Original.init), destination: folder.path))
     }
     func copyAsset(_ asset: MediaAsset, to url: URL, session: UUID) async throws {
+        guard session == cacheID else { throw CancellationError() }
+        exportingOriginals += 1
+        defer { if session == cacheID { exportingOriginals -= 1 } }
         let _: Bool = try await query(Request(op: "export-one", items: [Request.Original(asset)], destination: url.path))
         guard session == cacheID else { throw DesktopError(ui("手机连接已改变", "Phone connection changed")) }
     }

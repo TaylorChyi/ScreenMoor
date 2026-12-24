@@ -271,6 +271,16 @@ enum DesktopTest {
         m.receive(try JSONEncoder().encode(first))
         precondition(m.status.projection.contains("解锁") && m.status.canProject)
         precondition(m.status.details == first.details && m.page == .overview)
+        var scan = first
+        scan.syncing = true
+        scan.photos = "正在核对 Apple 照片 · 1 / 3"
+        m.receive(try JSONEncoder().encode(scan))
+        precondition(m.backgroundActivity == scan.photos)
+        m.preparingPhotos = "正在读取图片 1/2"
+        precondition(m.backgroundActivity == m.preparingPhotos)
+        m.preparingPhotos = nil
+        m.receive(try JSONEncoder().encode(first))
+        precondition(m.backgroundActivity == nil)
         let lastID = m.cacheID
         m.page = .gallery
         var live = first
