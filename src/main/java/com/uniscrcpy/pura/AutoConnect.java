@@ -41,10 +41,30 @@ final class AutoConnect {
         return new Identity(hdc.describe(serial),supported(hdc,serial),"","");
     }
 
-    enum Focus { READY, LOCKED, WECHAT, UNKNOWN }
+    enum Focus { READY, LOCKED, PROTECTED, UNKNOWN }
 
     static Focus focus(HdcClient hdc, String serial) {
-        return classify(hdc.shell(serial, "hidumper -s WindowManagerService -a '-a'", 10));
+        String dump = hdc.shell(serial, "hidumper -s WindowManagerService -a '-a'", 4);
+        Focus initial = classify(dump);
+        if (initial != Focus.READY) return initial;
+        var focus = FOCUS.matcher(dump);
+        if (!focus.find()) return Focus.UNKNOWN;
+        String id = focus.group(1);
+        String detail = hdc.shell(serial, "hidumper -s WindowManagerService -a '-w " + id + "'", 4);
+        return privacy(id, detail);
+    }
+
+    private static final Pattern WINDOW_ID = Pattern.compile("(?m)^\\h*WinId:\\h*(\\d+)\\h*$");
+    private static final Pattern PRIVACY = Pattern.compile("(?im)^\\h*isPrivacyMode:\\h*(true|false)\\h*$");
+
+    static Focus privacy(String id, String detail) {
+        var window = WINDOW_ID.matcher(detail);
+        var privacy = PRIVACY.matcher(detail);
+        if (!window.find() || !id.equals(window.group(1)) || window.find() || !privacy.find())
+            return Focus.UNKNOWN;
+        boolean protectedPage = Boolean.parseBoolean(privacy.group(1));
+        if (privacy.find()) return Focus.UNKNOWN;
+        return protectedPage ? Focus.PROTECTED : Focus.READY;
     }
     static boolean safeFocus(String dump) {
         return classify(dump) == Focus.READY;
@@ -56,7 +76,8 @@ final class AutoConnect {
                 .filter(t -> t.length > 7 && t[3].equals(focus.group(1))).map(t -> t[0]).findFirst()
                 .orElse("").toLowerCase(Locale.ROOT);
         if (app.isBlank()) return Focus.UNKNOWN;
-        if (app.matches(".*(wechat|tencent.mm|微信).*")) return Focus.WECHAT;
+        // Some protected pages on Pura X report isPrivacyMode=false. Keep the existing guard.
+        if (app.matches(".*(wechat|tencent\\.mm|微信).*")) return Focus.PROTECTED;
         if (app.matches(".*(screenlock|lockscreen|keyguard).*")) return Focus.LOCKED;
         return Focus.READY;
     }

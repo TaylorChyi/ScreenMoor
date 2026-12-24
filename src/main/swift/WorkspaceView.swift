@@ -878,13 +878,17 @@ struct WorkspaceView: View {
         case "streaming": ui("在投屏窗口中，用 Mac 的键盘和鼠标操作手机。", "Use your Mac keyboard and mouse to control your phone in the mirror window.")
         case "connecting": ui("正在等待手机传回第一帧画面。", "Waiting for the first frame from your phone.")
         case "stopping": ui("断开后可以重新开始投屏。", "You can start again once mirroring stops.")
-        case "failed", "no_video": ui("检查 USB 连接，解锁手机后结束投屏再试。", "Check the USB cable, unlock your phone, then stop mirroring and try again.")
+        case "protected": ui("请在手机上切换到其他页面，投屏会自动恢复。", "Switch screens on your phone to resume mirroring.")
+        case "failed", "no_video": ui("请回到手机桌面并检查 USB 连接，然后重新投屏。", "Go to your phone’s home screen, check the USB cable and try again.")
         default:
             switch phone.mirrorBlock {
             case "LOCKED":
                 phone.waiting ? ui("解锁手机后会自动重试。", "Mirroring will retry when you unlock your phone.")
                     : ui("请解锁手机后再开始投屏。", "Unlock your phone, then start mirroring again.")
-            case "WECHAT", "UNKNOWN":
+            case "PROTECTED":
+                phone.waiting ? ui("请在手机上切换到其他页面，ScreenMoor 会自动重试。", "Switch screens on your phone. ScreenMoor will retry automatically.")
+                    : ui("请在手机上切换到其他页面，再开始投屏。", "Switch screens on your phone, then start mirroring again.")
+            case "UNKNOWN":
                 phone.waiting ? ui("请回到手机桌面，ScreenMoor 会自动重试。", "Go to your phone’s home screen. ScreenMoor will retry automatically.")
                     : ui("请回到手机桌面，再开始投屏。", "Go to your phone’s home screen, then start mirroring again.")
             default:

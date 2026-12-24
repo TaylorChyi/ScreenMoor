@@ -6,12 +6,31 @@ import java.nio.file.Path;
 import static org.junit.jupiter.api.Assertions.*;
 
 class AutoConnectTest {
-    @Test void distinguishesWeChatFromLockAndMissingFocus() {
+    @Test void distinguishesProtectionFromLockAndMissingFocus() {
         String row = " 0 1234 395 1 1 0 102 0\nFocus window: 395\nAll Focus window: ";
-        assertEquals(AutoConnect.Focus.WECHAT, AutoConnect.classify("wechat0" + row));
+        assertEquals(AutoConnect.Focus.PROTECTED, AutoConnect.classify("wechat0" + row));
         assertEquals(AutoConnect.Focus.LOCKED, AutoConnect.classify("SCBScreenLock14" + row));
         assertEquals(AutoConnect.Focus.UNKNOWN, AutoConnect.classify("Focus window: 395"));
         assertEquals(AutoConnect.Focus.READY, AutoConnect.classify("Launcher" + row));
+    }
+
+    @Test void anyFocusedWindowCanBeProtected() {
+        String[] detail = {"WinId: 42\r\nisPrivacyMode: true\r\n"};
+        var hdc = new HdcClient(Path.of("unused")) {
+            @Override public String shell(String serial, String command, long timeout) {
+                if (command.endsWith("'-a'")) return "OtherApp 0 123 42 1 1 0 102\nFocus window: 42";
+                assertEquals("hidumper -s WindowManagerService -a '-w 42'", command);
+                return detail[0];
+            }
+        };
+        assertEquals(AutoConnect.Focus.PROTECTED, AutoConnect.focus(hdc, "test"));
+        detail[0] = "WinId: 42\nisPrivacyMode: false";
+        assertEquals(AutoConnect.Focus.READY, AutoConnect.focus(hdc, "test"));
+        for (String invalid : new String[]{"WinId: 43\nisPrivacyMode: true", "WinId: 42", "",
+                "WinId: 42\nisPrivacyMode: false\nisPrivacyMode: true"}) {
+            detail[0] = invalid;
+            assertEquals(AutoConnect.Focus.UNKNOWN, AutoConnect.focus(hdc, "test"));
+        }
     }
 
     private static HdcClient target(String brand, String type) {

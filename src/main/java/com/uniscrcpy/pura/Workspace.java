@@ -42,7 +42,7 @@ public final class Workspace extends Application {
     private int startupRetries;
     private DeviceInfo phone;
     private DesktopBridge.Details details;
-    private MirrorWindow window;
+    private volatile MirrorWindow window;
     private boolean dark = "dark".equals(System.getenv("SCREENMOOR_THEME"));
     private LocalWindow control;
     private String mirrorState = "idle";
@@ -68,7 +68,7 @@ public final class Workspace extends Application {
 
     private void publish() {
         if (!closing) host.send(new DesktopBridge.State(connectionId,phone == null ? "" : phone.model(),
-                phone!=null,autoDevice,multiple,waitingToMirror,mirrorBlock,mirrorState,syncStatus,syncing,lastCheck,details));
+                phone!=null,autoDevice,multiple,waitingToMirror,mirrorBlock,visibleMirrorState(),syncStatus,syncing,lastCheck,details));
     }
     private void message(String text) { host.send(Map.of("notice",text)); }
     private void command(DesktopBridge.Request q) {
@@ -134,7 +134,14 @@ public final class Workspace extends Application {
             if (!changed && (usb.size() != 1 || autoDevice || !AutoConnect.supported(hdc,usb.getFirst()))) {
                 if (usb.size() == 1 && autoDevice) {
                     long id = connectionId;
-                    if (waitingToMirror) {
+                    var active = window;
+                    if (active != null) {
+                        var focus = AutoConnect.focus(hdc,usb.getFirst());
+                        Platform.runLater(() -> {
+                            if (!closing && id == connectionId && window == active && !mirrorState.equals("failed"))
+                                updateProtection(active, focus);
+                        });
+                    } else if (waitingToMirror) {
                         var focus = AutoConnect.focus(hdc,usb.getFirst());
                         Platform.runLater(() -> {
                             if (id == connectionId && waitingToMirror && !closing && !transferring &&
@@ -242,7 +249,7 @@ public final class Workspace extends Application {
             return DesktopBridge.JSON.writeValueAsString(report.snapshot(frames));
         }
         if (action == LocalWindow.Action.SYNC) return syncStatus;
-        if (action == LocalWindow.Action.STATUS) return mirrorState;
+        if (action == LocalWindow.Action.STATUS) return visibleMirrorState();
         if (action == LocalWindow.Action.STOP) {
             waitingToMirror = false;
             mirrorBlock = null;
@@ -257,6 +264,20 @@ public final class Workspace extends Application {
             mirror(false);
         }
         return mirrorState;
+    }
+
+    private String visibleMirrorState() {
+        return window != null && mirrorBlock == AutoConnect.Focus.PROTECTED ? "protected" : mirrorState;
+    }
+
+    private void updateProtection(MirrorWindow active, AutoConnect.Focus focus) {
+        // A missing response cannot clear a previously confirmed protected screen.
+        if (focus == AutoConnect.Focus.UNKNOWN) return;
+        boolean blocked = focus == AutoConnect.Focus.PROTECTED;
+        if (blocked == (mirrorBlock == AutoConnect.Focus.PROTECTED)) return;
+        mirrorBlock = blocked ? focus : null;
+        active.setContentProtected(blocked);
+        publish();
     }
 
     private void applyFocus(AutoConnect.Focus focus, boolean automatic) {
@@ -286,6 +307,7 @@ public final class Workspace extends Application {
         });
         started.setOnStartupFailure(() -> {
             if (window != started) return;
+            updateProtection(started, AutoConnect.Focus.READY);
             setCastState("failed");
             if (automatic && startupRetries++ < 1) {
                 waitingToMirror = true;
@@ -295,6 +317,7 @@ public final class Workspace extends Application {
         started.setOnClosed(() -> {
             if (window != started) return;
             window = null;
+            mirrorBlock = null;
             setCastState("stopping");
             cleanup = started.stopped().toCompletableFuture();
 

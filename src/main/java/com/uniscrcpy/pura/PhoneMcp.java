@@ -152,7 +152,7 @@ public final class PhoneMcp {
             return switch (AutoConnect.focus(hdc,serial)) {
                 case READY -> window(LocalWindow.Action.START);
                 case LOCKED -> throw new IOException("请先解锁手机");
-                case WECHAT -> throw new IOException("微信在前台，请回到手机桌面后重试");
+                case PROTECTED -> throw new IOException("当前页面受保护，请切换到其他页面后重试");
                 case UNKNOWN -> throw new IOException("无法识别前台应用，请回到手机桌面后重试");
             };
         }

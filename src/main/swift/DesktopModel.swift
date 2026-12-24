@@ -232,12 +232,13 @@ struct PhoneStatus: Codable, Equatable {
         switch mirror {
         case "streaming": ui("投屏中", "Mirroring")
         case "failed": ui("连接失败", "Connection failed")
+        case "protected": ui("当前页面受保护", "Protected screen")
         case "no_video": ui("暂未收到画面", "No video yet")
         case "connecting": ui("正在连接…", "Connecting…")
         case "stopping": ui("正在断开…", "Disconnecting…")
         default:
             switch mirrorBlock {
-            case "WECHAT": ui("微信正在前台运行", "WeChat is in the foreground")
+            case "PROTECTED": ui("当前页面受保护", "Protected screen")
             case "LOCKED": ui("手机已锁定", "Phone locked")
             case "UNKNOWN": ui("无法识别前台应用", "Couldn’t identify the active app")
             default: waiting ? ui("正在检查手机状态…", "Checking phone status…") : ui("未投屏", "Not mirroring")

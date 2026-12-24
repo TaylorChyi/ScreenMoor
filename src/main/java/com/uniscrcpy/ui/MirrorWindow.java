@@ -1066,6 +1066,10 @@ public final class MirrorWindow {
     }
 
     /** 注册零画面实测回调（App → 控制中心卡片；FX 线程回调）。 */
+    public void setContentProtected(boolean blocked) {
+        if (!windowClosed && mirror != null) mirror.setContentProtected(blocked);
+    }
+
     public void setOnNoVideoOutput(Runnable sink) {
         this.noVideoSink = sink;
     }

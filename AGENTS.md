@@ -66,9 +66,9 @@ Enable developer options and USB debugging on one Huawei HarmonyOS phone. Use a 
 
 Choose **File transfer** in the phone’s USB options. If another mode was selected, reconnect the cable and choose File transfer. Mirroring and browsing can run together. Public subfolders, previews and downloads prefer read-only MTP. HDC handles mirroring, the public root, path and version checks, writes and read fallback. On phones with 32-bit MTP offsets, preview blocks reaching or exceeding 4 GiB use HDC. Never reset the composite USB device to recover MTP.
 
-测试插线自动投屏时，先在手机桌面等待。启动前会检查锁屏状态和前台应用。手机锁定、微信在前台或前台应用未知时会等待。模拟器不会触发自动接入。手动结束投屏后，按 ⌘P 重开。
+测试插线自动投屏时，先在手机桌面等待。手机锁定、检测到保护或无法核实窗口状态时会等待。启动前和投屏中按焦点窗口 ID 核对 isPrivacyMode。部分页面不报告保护，因此保留微信保护。轮询提示有延迟，不能替代系统保护。模拟器不会触发自动接入。手动结束投屏后，按 ⌘P 重开。
 
-To test automatic mirroring, start on the phone’s home screen. ScreenMoor waits if the phone is locked, WeChat is in the foreground or the foreground app is unknown. Emulators do not trigger automatic connection. After manually closing the mirror, press ⌘P to reopen it.
+To test automatic mirroring, start on the phone’s home screen. ScreenMoor waits on lock, protection or unknown window status. It checks isPrivacyMode for the focused window before and during mirroring. Some pages do not report protection, so the WeChat guard remains. Polling can lag and cannot replace system protection. Emulators do not trigger automatic connection. After manually closing the mirror, press ⌘P to reopen it.
 
 <a name="watcher"></a>
 

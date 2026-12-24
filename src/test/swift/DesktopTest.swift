@@ -270,7 +270,7 @@ enum DesktopTest {
         first.details = .init(brand: "HUAWEI", modelNumber: "DEMO-01", system: "HarmonyOS", osVersion: "6.0")
         m.receive(try JSONEncoder().encode(first))
         precondition(m.status.projection == "正在检查手机状态…" && m.status.canProject)
-        for (reason, title) in [("WECHAT", "微信正在前台运行"), ("UNKNOWN", "无法识别前台应用"), ("LOCKED", "手机已锁定")] {
+        for (reason, title) in [("PROTECTED", "当前页面受保护"), ("UNKNOWN", "无法识别前台应用"), ("LOCKED", "手机已锁定")] {
             first.mirrorBlock = reason
             m.receive(try JSONEncoder().encode(first))
             precondition(m.status.projection == title && m.notice.isEmpty)
@@ -291,6 +291,9 @@ enum DesktopTest {
         m.page = .gallery
         var live = first
         live.waiting = false
+        live.mirror = "protected"
+        m.receive(try JSONEncoder().encode(live))
+        precondition(m.status.inSession && m.status.projection == "当前页面受保护")
         live.mirror = "streaming"
         live.checked = "11:23:54"
         m.receive(try JSONEncoder().encode(live))

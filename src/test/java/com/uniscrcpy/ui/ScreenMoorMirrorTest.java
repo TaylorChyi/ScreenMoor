@@ -31,6 +31,20 @@ class ScreenMoorMirrorTest {
                 image.setImage(new WritableImage(8, 8));
                 assertThat(motion.getStatus()).isEqualTo(Status.STOPPED);
                 assertThat(motion.art.getParent().isVisible()).isFalse();
+                for (int i = 0; i < 20; i++) {
+                    pane.setContentProtected(true);
+                    image.setImage(new WritableImage(8, 8));
+                    pane.refreshLanguage();
+                    assertThat(motion.art.getParent().isVisible()).isTrue();
+                    assertThat(motion.getStatus()).isEqualTo(Status.STOPPED);
+                    pane.setContentProtected(false);
+                    assertThat(motion.art.getParent().isVisible()).isFalse();
+                }
+                pane.setContentProtected(true);
+                pane.sessionMessage("设备侧无画面输出");
+                pane.setContentProtected(false);
+                assertThat(motion.art.getParent().isVisible()).isTrue();
+                pane.videoReady();
                 var toast = (javafx.scene.control.Label) pane.lookup(".notice");
                 for (String key : new String[]{"mw.shotSaving", "mw.rotateSent"}) {
                     pane.feedback(key, "Working");

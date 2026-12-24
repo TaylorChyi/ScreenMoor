@@ -121,7 +121,7 @@ Click OS version seven times in quick succession to enable ScreenMoor developer 
 <details>
 <summary><strong>Why didn’t the mirror open when I plugged in?</strong></summary>
 
-Check that ScreenMoor is running and your phone is unlocked and authorised. Mirroring waits if the phone is locked, WeChat is in the foreground or the active app is unknown. Return to the phone’s home screen and try again. If you closed the mirror manually, press <kbd>⌘ P</kbd> to reopen it.
+Check that ScreenMoor is running and your phone is unlocked and authorised. Mirroring waits if your phone is locked, ScreenMoor detects a protected screen or it cannot verify the active window. If you see “Protected screen” while mirroring, switch screens on your phone to resume. If you closed the mirror manually, press <kbd>⌘ P</kbd> to reopen it.
 
 To launch ScreenMoor on connection even after you quit, [enable the login watcher](AGENTS.md#watcher).
 

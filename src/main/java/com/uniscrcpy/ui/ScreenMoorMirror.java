@@ -614,6 +614,16 @@ final class ScreenMoorMirror extends VBox {
     }
 
     private String waitingKey;
+    private boolean contentProtected;
+
+    void setContentProtected(boolean value) {
+        if (contentProtected == value) return;
+        contentProtected = value;
+        if (value) waiting(placeholder.isVisible() ? waitingKey : null);
+        else if (waitingKey == null) videoReady();
+        else waiting(waitingKey);
+    }
+
     private String latestStats;
 
     void refreshLanguage() {
@@ -634,6 +644,7 @@ final class ScreenMoorMirror extends VBox {
         clearNotice();
         statsDots.active(false);
         waitingKey = key;
+        if (contentProtected) key = "mirror.protected";
         latestStats = null;
         String heading = t(key + ".title");
         String explanation = t(key + ".hint");
@@ -648,6 +659,10 @@ final class ScreenMoorMirror extends VBox {
     }
 
     void videoReady() {
+        if (contentProtected) {
+            waitingKey = null;
+            return;
+        }
         state(t("mirror.live"));
         if (placeholder.isVisible()) {
             statistics.setText(t("mirror.measuring"));
