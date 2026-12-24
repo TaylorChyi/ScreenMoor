@@ -1133,7 +1133,7 @@ struct FilesPage: View {
         let source = folder, session = model.cacheID
         VStack(spacing: 0) {
             toolbar(listing)
-            usbFileGuide
+            if model.needsFileTransferGuide { usbFileGuide }
             FileTable(files: listing.folders + listing.files, selection: $history.current.selection,
                       location: source + "\0" + query, activate: activate, save: save, receive: receive,
                       send: { file, url in

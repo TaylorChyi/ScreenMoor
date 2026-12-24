@@ -211,6 +211,33 @@ enum DesktopTest {
         precondition(selection.indices.isEmpty && selection.current == nil)
     }
 
+    @MainActor private static func checkUSBFileGuide() throws {
+        precondition(USBFileMode.identify([]) == .unknown)
+        precondition(USBFileMode.identify(["HDC Interface", "Unrecognised"]) == .unknown)
+        precondition(USBFileMode.identify(["HDC Interface"]) == .other)
+        precondition(USBFileMode.identify(["PTP", "HDC Interface"]) == .other)
+        precondition(USBFileMode.identify(["HDC Interface", "MTP"]) == .fileTransfer)
+
+        let model = DesktopModel()
+        model.usbFileMode = .other
+        precondition(!model.needsFileTransferGuide)
+        var phone = PhoneStatus(session: 1, online: true, supported: true, mirror: "streaming")
+        model.receive(try JSONEncoder().encode(phone))
+        model.page = .files
+        let session = model.cacheID
+        precondition(model.needsFileTransferGuide)
+        model.usbFileMode = .fileTransfer
+        precondition(!model.needsFileTransferGuide)
+        precondition(model.page == .files && model.cacheID == session && model.status.inSession)
+        model.usbFileMode = .unknown
+        precondition(!model.needsFileTransferGuide)
+        model.usbFileMode = .other
+        precondition(model.needsFileTransferGuide)
+        phone.multiple = true
+        model.receive(try JSONEncoder().encode(phone))
+        precondition(!model.needsFileTransferGuide)
+    }
+
     @MainActor static func main() async throws {
         InterfaceSettings.shared.refreshLanguage(["zh-Hans"])
         precondition(GalleryImport.destination("全部相册") == "ScreenMoor")
@@ -226,6 +253,7 @@ enum DesktopTest {
         precondition(firstImage != secondImage && firstImage.pathExtension == "png" && bytes == png)
         precondition((try? GalleryImport.stage(Data("invalid".utf8), in: directory)) == nil)
         try checkDeviceMetrics()
+        try checkUSBFileGuide()
         let connection = UUID()
         let move = FileMove(session: connection, folder: "Download",
                             files: [PhoneFile(name: "Draft", directory: true, size: 0)])

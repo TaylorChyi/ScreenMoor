@@ -2,35 +2,72 @@ import AppKit
 import Foundation
 import IOKit
 
+enum USBFileMode {
+    case unknown, fileTransfer, other
+
+    // MTP and PTP can advertise the same USB class. Read the interface names
+    // on the HDC device, independently of which app currently owns the pipes.
+    static func identify(_ interfaces: [String]) -> Self {
+        let names = Set(interfaces.map { $0.uppercased() })
+        if !names.isDisjoint(with: ["MTP", "MTP INTERFACE"]) { return .fileTransfer }
+        if !names.isDisjoint(with: ["PTP", "PTP INTERFACE"]) { return .other }
+        if !names.isEmpty && names.isSubset(of: ["HDC", "HDC INTERFACE"]) { return .other }
+        return .unknown
+    }
+}
+
 // The desktop and background worker share this event source. It retains only current
 // IOKit session numbers, never a USB serial, device content, or a prior connection.
 @MainActor
 final class USBEvents {
     private var notificationPort: IONotificationPortRef?
-    private var matched: io_iterator_t = 0
-    private var terminated: io_iterator_t = 0
+    private var iterators: [io_iterator_t] = []
     private(set) var sessions: Set<UInt64> = []
+    private(set) var fileMode: USBFileMode = .unknown
+    var fileModeChanged: ((USBFileMode) -> Void)?
     private var change: ((Int) -> Void)?
     private var armed = false
 
     init() {}
 
+    deinit {
+        if let notificationPort { IONotificationPortDestroy(notificationPort) }
+        for iterator in iterators { IOObjectRelease(iterator) }
+    }
+
     private static func value(_ entry: io_service_t, _ key: String) -> Any? {
         IORegistryEntryCreateCFProperty(entry, key as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue()
     }
 
-    private static func snapshot() -> Set<UInt64> {
+    private static func fileMode(of device: io_service_t) -> USBFileMode {
+        var iterator: io_iterator_t = 0
+        guard IORegistryEntryGetChildIterator(device, kIOServicePlane, &iterator) == KERN_SUCCESS else { return .unknown }
+        defer { IOObjectRelease(iterator) }
+        var names: [String] = []
+        while case let child = IOIteratorNext(iterator), child != 0 {
+            defer { IOObjectRelease(child) }
+            guard IOObjectConformsTo(child, "IOUSBHostInterface") != 0 else { continue }
+            var name = [CChar](repeating: 0, count: 128)
+            guard IORegistryEntryGetName(child, &name) == KERN_SUCCESS else { return .unknown }
+            names.append(String(cString: name))
+        }
+        return IOIteratorIsValid(iterator) != 0 ? .identify(names) : .unknown
+    }
+
+    private static func snapshot(readMode: Bool = false) -> (sessions: Set<UInt64>, mode: USBFileMode) {
         var iterator: io_iterator_t = 0
         guard IOServiceGetMatchingServices(kIOMainPortDefault,
-                    IOServiceMatching("IOUSBHostDevice"), &iterator) == KERN_SUCCESS else { return [] }
+                    IOServiceMatching("IOUSBHostDevice"), &iterator) == KERN_SUCCESS else { return ([], .unknown) }
         defer { IOObjectRelease(iterator) }
         var result: Set<UInt64> = []
+        var mode = USBFileMode.unknown
         while case let item = IOIteratorNext(iterator), item != 0 {
             defer { IOObjectRelease(item) }
             guard (value(item, "idVendor") as? NSNumber)?.intValue == 4817 else { continue }
             var name = [CChar](repeating: 0, count: 128)
             guard IORegistryEntryGetName(item, &name) == KERN_SUCCESS,
                   String(cString: name).contains("HDC Device") else { continue }
+            if readMode { mode = fileMode(of: item) }
             if let session = value(item, "sessionID") as? NSNumber {
                 result.insert(session.uint64Value)
             } else {
@@ -40,14 +77,20 @@ final class USBEvents {
                 }
             }
         }
-        return result
+        return (result, result.count == 1 ? mode : .unknown)
     }
 
     private func refresh(force: Bool = false) {
-        let current = Self.snapshot()
-        guard force || current != sessions else { return }
-        sessions = current
-        change?(current.count)
+        let current = Self.snapshot(readMode: fileModeChanged != nil)
+        // An interface can appear after the device. Updating the guide alone
+        // must never restart the desktop backend or interrupt mirroring.
+        if force || current.mode != fileMode {
+            fileMode = current.mode
+            fileModeChanged?(fileMode)
+        }
+        guard force || current.sessions != sessions else { return }
+        sessions = current.sessions
+        change?(sessions.count)
     }
 
     private func drain(_ iterator: io_iterator_t) {
@@ -55,7 +98,7 @@ final class USBEvents {
         if armed { refresh() }
     }
 
-    // The initial callback is delivered only after both notifications are armed.
+    // Deliver the initial snapshot after arming all notifications.
     func start(_ change: @escaping (Int) -> Void) -> Bool {
         self.change = change
         guard let port = IONotificationPortCreate(kIOMainPortDefault),
@@ -69,18 +112,26 @@ final class USBEvents {
                 Unmanaged<USBEvents>.fromOpaque(context).takeUnretainedValue().drain(iterator)
             }
         }
-        guard IOServiceAddMatchingNotification(port, kIOMatchedNotification,
-                    IOServiceMatching("IOUSBHostDevice"), callback, context, &matched) == KERN_SUCCESS else { return false }
-        drain(matched)
-        guard IOServiceAddMatchingNotification(port, kIOTerminatedNotification,
-                    IOServiceMatching("IOUSBHostDevice"), callback, context, &terminated) == KERN_SUCCESS else { return false }
-        drain(terminated)
+        var services = ["IOUSBHostDevice"]
+        if fileModeChanged != nil { services.append("IOUSBHostInterface") }
+        for service in services {
+            for notification in [kIOMatchedNotification, kIOTerminatedNotification] {
+                var iterator: io_iterator_t = 0
+                guard IOServiceAddMatchingNotification(port, notification,
+                        IOServiceMatching(service), callback, context, &iterator) == KERN_SUCCESS else {
+                    if service == "IOUSBHostDevice" { return false }
+                    continue
+                }
+                iterators.append(iterator)
+                drain(iterator)
+            }
+        }
         armed = true
         refresh(force: true)
         return true
     }
 
-    static func probe() -> Int { snapshot().count }
+    static func probe() -> Int { snapshot().sessions.count }
 }
 
 #if !DESKTOP

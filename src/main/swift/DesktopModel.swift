@@ -464,6 +464,10 @@ final class DocumentCache {
 @MainActor
 final class DesktopModel: ObservableObject {
     @Published private(set) var status = PhoneStatus()
+    @Published var usbFileMode: USBFileMode = .unknown
+    var needsFileTransferGuide: Bool {
+        status.online && !status.multiple && usbFileMode == .other
+    }
     @Published private(set) var metrics: DeviceMetrics?
     @Published var workspaceVisible = true
     @Published private(set) var refreshingMetrics = false
@@ -559,6 +563,7 @@ final class DesktopModel: ObservableObject {
 
     func start(backgroundUpdate: Bool = false) {
         backgroundUpdatePending = backgroundUpdate
+        events.fileModeChanged = { [weak self] in self?.usbFileMode = $0 }
         var first = true
         let ok = events.start { [weak self] count in
             guard let self else { return }
