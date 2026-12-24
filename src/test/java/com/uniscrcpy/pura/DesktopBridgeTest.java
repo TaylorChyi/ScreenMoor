@@ -27,6 +27,23 @@ class DesktopBridgeTest {
         var other = new DesktopBridge.Request(3,"unknown",1,"",null,null,null);
         assertThrows(IOException.class,() -> DesktopBridge.perform(other,null,null));
     }
+    @Test void connectionScanIsSingleUseAndCannotSurviveRefreshExpiryOrReconnect() {
+        var bridge = new DesktopBridge();
+        var assets = List.of(new Asset("Camera", "test.jpg", 10, 1));
+        try {
+            bridge.offerScan(1, assets);
+            assertSame(assets, bridge.takeScan(1, System.nanoTime()));
+            assertNull(bridge.takeScan(1, System.nanoTime()));
+            bridge.offerScan(1, assets);
+            assertNull(bridge.takeScan(2, System.nanoTime()));
+            bridge.offerScan(2, assets);
+            assertNull(bridge.takeScan(2, System.nanoTime() + 9_000_000_000L));
+            bridge.offerScan(2, assets);
+            bridge.discardScan();
+            assertNull(bridge.takeScan(2, System.nanoTime()));
+        } finally { bridge.close(); }
+    }
+
     @Test void batchReportsIncompleteTransfers() {
         assertEquals("2 / 3 项传输成功 · 已存在", DesktopBridge.each(List.of(1,2,3), item -> {
             if (item==2) throw new IOException("已存在");

@@ -33,8 +33,26 @@ final class DesktopBridge {
     private final ExecutorService tasks = Executors.newSingleThreadExecutor(Thread.ofVirtual().factory());
     private final ExecutorService images = Executors.newFixedThreadPool(3,Thread.ofVirtual().factory());
     private final ExecutorService output = Executors.newSingleThreadExecutor(Thread.ofVirtual().factory());
+    // Index reads must not queue behind hardware diagnostics or long file previews.
+    private final ExecutorService listings = Executors.newFixedThreadPool(2,Thread.ofVirtual().factory());
 
-    // Metrics run on the serial tasks executor, separate from mirror startup and preview requests.
+    // PhotoSync already lists the public gallery on attachment. Offer that
+    // completed scan once to the browser, without waiting for the import.
+    // Access this slot only from the JavaFX command loop.
+    private record Scan(long session, long time, List<Asset> items) {}
+    private Scan scan;
+    void offerScan(long session, List<Asset> items) {
+        scan = new Scan(session, System.nanoTime(), items);
+    }
+    void discardScan() { scan = null; }
+    List<Asset> takeScan(long session, long now) {
+        var candidate = scan;
+        discardScan();
+        return candidate != null && candidate.session() == session
+                && now - candidate.time() < TimeUnit.SECONDS.toNanos(8) ? candidate.items() : null;
+    }
+
+    // Metrics remain serial so the hardware report is read once per session.
     private long profileSession = -1;
     private SmartPerf profile;
     DeviceMetrics metrics(Request q, HdcClient hdc, String serial) {
@@ -65,10 +83,16 @@ final class DesktopBridge {
         return Set.of("export","upload","upload-gallery","download").contains(q.op());
     }
     void submit(Request q, HdcClient hdc, String serial, Runnable done) {
-        var worker = "preview".equals(q.op()) ? images : tasks;
+        var recent = "gallery".equals(q.op()) ? takeScan(q.session(), System.nanoTime()) : null;
+        var worker = switch (q.op()) {
+            case "preview" -> images;
+            case "gallery", "files" -> listings;
+            default -> tasks;
+        };
         worker.submit(() -> {
             try {
-                var result = DeviceMetrics.isQuery(q.op()) ? metrics(q, hdc, serial)
+                var result = recent != null ? recent.stream().map(Media::new).toList()
+                        : DeviceMetrics.isQuery(q.op()) ? metrics(q, hdc, serial)
                         : perform(q,new PhoneGallery(hdc,serial),new PhoneFiles(hdc,serial));
                 send(new Reply(q.id(),result,null));
             } catch (Exception e) {
@@ -84,7 +108,7 @@ final class DesktopBridge {
     static Object perform(Request q, PhoneGallery gallery, PhoneFiles files) throws IOException {
         String dir = PhoneMcp.folder(q.folder()==null ? "" : q.folder());
         return switch (q.op()) {
-            case "gallery" -> gallery.list().stream().map(Media::new).toList();
+            case "gallery" -> gallery.displayList().stream().map(Media::new).toList();
             case "files" -> files.list(dir).stream().sorted(Comparator.comparing(PhoneFiles.Entry::directory)
                     .reversed().thenComparing(PhoneFiles.Entry::name,String.CASE_INSENSITIVE_ORDER)).toList();
             case "preview" -> {
@@ -124,8 +148,9 @@ final class DesktopBridge {
         }
         return count+" / "+list.size()+" 项传输成功"+(last.isEmpty() ? "" : " · "+last);
     }
-    void close() { images.shutdownNow(); tasks.shutdownNow(); output.shutdownNow(); }
+    void close() { listings.shutdownNow(); images.shutdownNow(); tasks.shutdownNow(); output.shutdownNow(); }
     void await() throws InterruptedException {
+        listings.awaitTermination(10,TimeUnit.SECONDS);
         images.awaitTermination(10,TimeUnit.SECONDS);
         tasks.awaitTermination(10,TimeUnit.SECONDS);
     }

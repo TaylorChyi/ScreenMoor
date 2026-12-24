@@ -47,35 +47,81 @@ private func chosenFiles() -> [URL] {
     return panel.runModal() == .OK ? panel.urls : []
 }
 
-private actor PreviewGate {
-    static let shared = PreviewGate()
-    private var active = 0
-    private var waiting: [CheckedContinuation<Void, Never>] = []
-    func acquire() async {
-        if active < 3 { active += 1; return }
-        await withCheckedContinuation { waiting.append($0) }
-    }
-    func release() {
-        if waiting.isEmpty { active -= 1 }
-        else { waiting.removeFirst().resume() }
-    }
-}
+@MainActor
+final class PreviewStore {
+    static let tileEdge = 512
+    static let detailEdge = 1800
 
-@MainActor private final class PreviewStore {
-    static let shared = PreviewStore()
+    private struct Request: Hashable {
+        let asset: MediaAsset
+        let edge: Int
+        var key: NSString { "\(asset.id)/\(edge)" as NSString }
+    }
+
     private let cache = NSCache<NSString, NSImage>()
-    private init() { cache.countLimit = 48; cache.totalCostLimit = 48 * 1024 * 1024 }
-    func image(for asset: MediaAsset, edge: Int, using model: DesktopModel) async -> NSImage? {
-        let key = "\(model.cacheID)/\(asset.id)/\(edge)" as NSString
-        if let cached = cache.object(forKey: key) { return cached }
-        await PreviewGate.shared.acquire()
-        defer { Task { await PreviewGate.shared.release() } }
-        if Task.isCancelled { return nil }
-        do {
-            let image = try await model.preview(asset, edge: edge)
-            if !Task.isCancelled { cache.setObject(image, forKey: key, cost: Int(image.size.width * image.size.height * 4)) }
-            return Task.isCancelled ? nil : image
-        } catch { return nil }
+    private let load: @MainActor (MediaAsset, Int) async -> NSImage?
+    private var waiting: [Request] = []
+    private var active = Set<MediaAsset>()
+#if DESKTOP_TEST
+    var queuedCount: Int { waiting.count }
+#endif
+    private var listeners: [Request: [UUID: CheckedContinuation<NSImage?, Never>]] = [:]
+
+    init(load: @escaping @MainActor (MediaAsset, Int) async -> NSImage?) {
+        self.load = load
+        cache.countLimit = 128
+        cache.totalCostLimit = 64 * 1024 * 1024
+    }
+
+    func tile(for asset: MediaAsset) -> NSImage? {
+        cache.object(forKey: Request(asset: asset, edge: Self.tileEdge).key)
+    }
+
+    func image(for asset: MediaAsset, edge: Int) async -> NSImage? {
+        guard asset.canPreview, !Task.isCancelled else { return nil }
+        let request = Request(asset: asset, edge: edge)
+        if let cached = cache.object(forKey: request.key) { return cached }
+        let id = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if listeners[request] == nil {
+                    if edge == Self.detailEdge { waiting.insert(request, at: 0) }
+                    else { waiting.append(request) }
+                }
+                listeners[request, default: [:]][id] = continuation
+                startNext()
+            }
+        } onCancel: {
+            Task { @MainActor in self.cancel(request, id: id) }
+        }
+    }
+
+    private func cancel(_ request: Request, id: UUID) {
+        listeners[request]?.removeValue(forKey: id)?.resume(returning: nil)
+        if listeners[request]?.isEmpty == true, let index = waiting.firstIndex(of: request) {
+            waiting.remove(at: index)
+            listeners[request] = nil
+        }
+    }
+
+    // Match the three HDC workers. A detail request jumps the queue, but waits
+    // for its own tile to finish so both sizes can share one original.
+    private func startNext() {
+        while active.count < 3, let index = waiting.firstIndex(where: { !active.contains($0.asset) }) {
+            let request = waiting.remove(at: index)
+            active.insert(request.asset)
+            Task {
+                let result = await load(request.asset, request.edge)
+                if let result {
+                    cache.setObject(result, forKey: request.key, cost: Int(result.size.width * result.size.height * 4))
+                }
+                active.remove(request.asset)
+                if let replies = listeners.removeValue(forKey: request) {
+                    for reply in replies.values { reply.resume(returning: result) }
+                }
+                startNext()
+            }
+        }
     }
 }
 
@@ -297,7 +343,7 @@ private struct GalleryTile: View {
         .accessibilityAction { click([], 1) }
         .accessibilityAction(named: "打开") { click([], 2) }
         .task(id: asset.id) {
-            guard asset.canPreview, let preview = await PreviewStore.shared.image(for: asset, edge: 640, using: model),
+            guard asset.canPreview, let preview = await model.previews.image(for: asset, edge: PreviewStore.tileEdge),
                   !Task.isCancelled else { return }
             image = preview
             measured(preview.size)
@@ -348,7 +394,8 @@ struct GalleryPage: View {
 
     private var ink: Ink { Ink(dark: scheme == .dark) }
     private var filtered: [MediaAsset] {
-        assets.filter { (album == "全部相册" || $0.album == album) &&
+        if album == "全部相册" && kind == "全部类型" { return assets }
+        return assets.filter { (album == "全部相册" || $0.album == album) &&
             (kind == "全部类型" || ($0.video ? "视频" : "照片") == kind) }
     }
     private var albums: [String] { ["全部相册"] + Set(assets.map(\.album)).sorted() }
@@ -564,17 +611,28 @@ struct GalleryPage: View {
     }
 
     private func refresh() async {
-        loading = true; error = nil
-        defer { loading = false }
+        let session = model.cacheID
+        let index = model.galleryIndex
+        if let recent = index.cached("") { display(recent) }
+        loading = assets.isEmpty
+        error = nil
+        defer { if !Task.isCancelled && session == model.cacheID { loading = false } }
         do {
-            let result = try await model.gallery()
-            guard !Task.isCancelled else { return }
-            let updated = result.sorted { $0.modified == $1.modified ? $0.name < $1.name : $0.modified > $1.modified }
-            guard updated != assets else { return }
-            assets = updated
-            if !albums.contains(album) { album = "全部相册" }
-            resetGallery()
-        } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+            let result = try await index.read("") { try await model.gallery() }
+            guard !Task.isCancelled, session == model.cacheID else { return }
+            display(result)
+        } catch is CancellationError {
+        } catch {
+            if !Task.isCancelled && session == model.cacheID { self.error = error.localizedDescription }
+        }
+    }
+
+    private func display(_ updated: [MediaAsset]) {
+        // The bridge already orders by descending timestamp, then name.
+        guard updated != assets else { return }
+        assets = updated
+        if !albums.contains(album) { album = "全部相册" }
+        resetGallery()
     }
 
     private func exportItems(_ items: [MediaAsset]) {
@@ -639,7 +697,10 @@ private struct GalleryPreview: View {
         .contentShape(Rectangle())
         .task(id: asset.id) {
             guard asset.canPreview else { return }
-            image = await PreviewStore.shared.image(for: asset, edge: 1800, using: model)
+            image = model.previews.tile(for: asset)
+            if let full = await model.previews.image(for: asset, edge: PreviewStore.detailEdge), !Task.isCancelled {
+                image = full
+            }
             unavailable = image == nil
         }
     }
@@ -932,24 +993,32 @@ struct FilesPage: View {
     private func navigate(_ move: (inout FileHistory) -> Void) {
         cancelPreview()
         searching = false
-        loading = true
-        entries = []
         error = nil
         move(&history)
+        let cached = model.folderIndex.cached(folder)
+        entries = cached ?? []
+        loading = cached == nil
     }
 
     private func refresh() async {
-        let current = folder
-        loading = true
+        let current = folder, session = model.cacheID
+        let index = model.folderIndex
+        if let cached = index.cached(current) {
+            entries = cached
+            loading = false
+        } else {
+            loading = true
+        }
         error = nil
-        defer { if current == folder && !Task.isCancelled { loading = false } }
+        defer { if current == folder && session == model.cacheID && !Task.isCancelled { loading = false } }
         do {
-            let contents = try await model.files(current)
-            guard current == folder, !Task.isCancelled else { return }
+            let contents = try await index.read(current) { try await model.files(current) }
+            guard current == folder, session == model.cacheID, !Task.isCancelled else { return }
             entries = contents
             history.current.selection.formIntersection(contents.map(\.id))
+        } catch is CancellationError {
         } catch {
-            guard current == folder, !Task.isCancelled else { return }
+            guard current == folder, session == model.cacheID, !Task.isCancelled else { return }
             entries = []
             self.error = error.localizedDescription
         }

@@ -18,7 +18,10 @@ import java.util.regex.Pattern;
 public final class PhoneGallery {
     private static final String ROOT = "/mnt/data/100/media_fuse/Photo";
     private static final String INDEX = "cd " + ROOT + " && find . -type f -exec stat -c '%s %Y %n' {} + && echo PURA_INDEX_DONE";
-    private static final Pattern ROW = Pattern.compile("([0-9]+) ([0-9]+) \\./([^/]+)/([^/]+)");
+    private static final String DISPLAY_INDEX = "cd " + ROOT
+            + " && find . -mindepth 2 -maxdepth 2 -type f -printf '%s %T@ %p\\n'"
+            + " && echo PURA_INDEX_DONE || echo PURA_INDEX_UNAVAILABLE";
+    private static final Pattern ROW = Pattern.compile("([0-9]+) ([0-9]+)(?:\\.[0-9]+)? \\./([^/]+)/([^/]+)");
     private static final Set<String> VIDEOS = Set.of("mp4", "m4v", "mov", "3gp", "mkv", "webm");
     private static final Set<String> PICTURES = Set.of("png","jpeg","jpg","heic","heif","gif","webp","bmp","tif","tiff","dng","avif");
     private final HdcClient hdc;
@@ -70,6 +73,18 @@ public final class PhoneGallery {
 
     public List<Asset> list() throws IOException {
         return parse(HdcTransfer.run(hdc, serial, 90, "shell", INDEX));
+    }
+
+    // The desktop only displays album/file pairs. Toybox can emit both fields
+    // during traversal, avoiding another stat per file. Keep the original index
+    // for imports and for devices without the required find format.
+    public List<Asset> displayList() throws IOException {
+        String listing = HdcTransfer.run(hdc, serial, 90, "shell", DISPLAY_INDEX);
+        if (!listing.stripTrailing().endsWith("PURA_INDEX_DONE") || listing.lines()
+                .anyMatch(line -> !line.equals("PURA_INDEX_DONE") && !ROW.matcher(line).matches())) {
+            return list();
+        }
+        return parse(listing);
     }
 
     public static String digest(Path path) throws IOException {

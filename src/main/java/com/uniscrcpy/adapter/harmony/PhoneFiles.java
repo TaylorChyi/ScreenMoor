@@ -63,11 +63,19 @@ public final class PhoneFiles {
 
     public List<Entry> list(String absoluteFolder) throws IOException {
         String folder = path(absoluteFolder);
-        if (!info(folder).equals("D")) throw new IOException("文档文件夹不存在");
-        // Toybox find supports %P (relative name), %M (type/mode), %s (bytes).
-        // One device round trip avoids hundreds of shell processes in large folders.
-        String raw = run(60, "shell", "find " + quote(folder)
-                + " -mindepth 1 -maxdepth 1 -printf '%P|%M|%s\\n'");
+        // Check each component from its verified parent in a single shell. Never
+        // follow a symlink, even in a cached folder that has since been replaced.
+        StringBuilder command = new StringBuilder();
+        for (String part : folder.substring(ROOT.length()).split("/", -1)) {
+            String target = quote(part.isEmpty() ? ROOT : "./" + part);
+            command.append("[ ! -L ").append(target).append(" ] && cd ").append(target)
+                    .append(" || { echo PURA_FOLDER_ERROR; exit 1; }; ");
+        }
+        command.append("find . -mindepth 1 -maxdepth 1 -printf '%P|%M|%s\\n' && echo PURA_FOLDER_DONE");
+        String raw = run(60, "shell", command.toString()).replace("\r\n", "\n");
+        String end = "PURA_FOLDER_DONE\n";
+        if (!raw.endsWith(end)) throw new IOException("无法读取文件夹，请检查路径和 USB 连接");
+        raw = raw.substring(0, raw.length() - end.length());
         if (raw.isEmpty()) return List.of();
         List<Entry> entries = new ArrayList<>();
         for (String line : raw.split("\n")) {

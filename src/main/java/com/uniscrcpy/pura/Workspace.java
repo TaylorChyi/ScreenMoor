@@ -26,6 +26,7 @@ public final class Workspace extends Application {
     // With IOKit the Swift host restarts this worker on every attachment change.
     private final boolean nativeUSB = Boolean.getBoolean("screenmoor.nativeUSB");
     private long nextTransportCheck;
+    private boolean awaitingFirstGallery;
     private final UsbAttachment attachment = nativeUSB
             ? new UsbAttachment(() -> null) : new UsbAttachment();
     private volatile boolean awaitingUnlock;
@@ -78,6 +79,12 @@ public final class Workspace extends Application {
             host.fail(q,"连接已改变，请刷新后重试");
             return;
         }
+        if (q.op().equals("discard-gallery-index") || q.op().equals("upload-gallery")) {
+            awaitingFirstGallery = false;
+            host.discardScan();
+            if (q.op().equals("discard-gallery-index")) return;
+        }
+        if (q.op().equals("gallery")) awaitingFirstGallery = false;
         switch (q.op()) {
             case "start" -> {
                 if (window!=null) window.requestFocus();
@@ -171,6 +178,8 @@ public final class Workspace extends Application {
     }
 
     private void stopSync() {
+        awaitingFirstGallery = false;
+        host.discardScan();
         syncId++;
         nextScan = Long.MAX_VALUE;
         if (importing != null) importing.cancel(true);
@@ -181,6 +190,8 @@ public final class Workspace extends Application {
     private void startSync(String trigger) {
         if (phone == null || !autoDevice || syncing || closing) return;
         long token = ++syncId;
+        awaitingFirstGallery = trigger.equals("connection");
+        host.discardScan();
         String serial = phone.serial();
         syncing = true;
         report.scan(trigger);
@@ -191,7 +202,10 @@ public final class Workspace extends Application {
             String result;
             try {
                 result = PhotoSync.sync(new PhoneGallery(hdc,serial),serial,() -> token == syncId,
-                        update -> Platform.runLater(() -> { if (token == syncId) { syncStatus=update; publish(); } }));
+                        update -> Platform.runLater(() -> { if (token == syncId) { syncStatus=update; publish(); } }),
+                        items -> Platform.runLater(() -> {
+                            if (token == syncId && awaitingFirstGallery) host.offerScan(connectionId, items);
+                        }));
             } catch (Exception ex) {
                 result = "同步中断，请检查 USB 和照片权限后重试";
                 System.err.println("ScreenMoor Photos: " + ex.getClass().getSimpleName());

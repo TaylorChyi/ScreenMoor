@@ -105,7 +105,7 @@ enum DesktopTest {
         precondition(selection.indices.isEmpty && selection.current == nil)
     }
 
-    @MainActor static func main() throws {
+    @MainActor static func main() async throws {
         precondition(GalleryImport.destination("全部相册") == "ScreenMoor")
         precondition(GalleryImport.destination("旅行") == "旅行")
         precondition(GalleryImport.types.contains(.png) && !GalleryImport.types.contains(.movie))
@@ -186,8 +186,88 @@ enum DesktopTest {
         let image = try DesktopModel.thumbnail(URL(fileURLWithPath: "src/main/resources/icon.png"), edge: 41)
         precondition(max(image.width,image.height) <= 41)
         try checkFileListing()
+        try await checkBrowserIndex()
+        await checkPreviews()
         precondition(m.shutdown {} == true)
         print("ScreenMoor desktop, USB attachment, session isolation and ImageIO: PASS")
+    }
+
+    @MainActor private static func checkBrowserIndex() async throws {
+        let model = DesktopModel()
+        let index = model.folderIndex
+        let folder = PhoneFile(name: "Download", directory: true, size: 0)
+        var reads = 0
+        let load: @MainActor () async throws -> [PhoneFile] = { reads += 1; return [folder] }
+        async let a = index.read("", load: load)
+        async let b = index.read("", load: load)
+        let pair = try await (a, b)
+        precondition(pair.0 == [folder] && pair.1 == [folder] && reads == 1)
+        _ = try await index.read("Download") { [] }
+        precondition(index.cached("Download") == [])
+        for _ in 0..<100 {
+            _ = try await index.read("", load: load)
+            _ = try await index.read("Download", load: load)
+        }
+        precondition(reads == 1)
+        let later = ContinuousClock.now.advanced(by: .seconds(9))
+        precondition(index.cached("", now: later) == [folder])
+        precondition(index.cached("", now: later.advanced(by: .seconds(60))) == nil)
+        _ = try await index.read("", now: later, load: load)
+        precondition(reads == 2)
+        index.clear()
+        _ = try await index.read("", load: load)
+        precondition(reads == 3)
+        let pending = Task { try await index.read("old") { () async throws -> [PhoneFile] in
+            index.clear()
+            return [folder]
+        } }
+        do { _ = try await pending.value; preconditionFailure("invalidated listing returned") }
+        catch is CancellationError {}
+        precondition(index.cached("old") == nil)
+        for i in 0..<33 { _ = try await index.read(String(i)) { [] } }
+        precondition(index.cached("0") == nil && index.cached("32") == [])
+        model.attachment(0)
+        precondition(index.cached("32") == nil)
+        print("Folder index: 100 round trips with zero extra loads, expiry and invalidation PASS")
+    }
+
+    @MainActor private static func checkPreviews() async {
+        let items = (0..<6).map { MediaAsset(album: "Test", name: "\($0).jpg", video: false, size: 1, modified: 1) }
+        var starts: [MediaAsset] = []
+        var blocked: [CheckedContinuation<Void, Never>] = []
+        let sample = NSImage(size: NSSize(width: 10, height: 10))
+        let store = PreviewStore { item, _ in
+            starts.append(item)
+            if starts.count <= 3 { await withCheckedContinuation { blocked.append($0) } }
+            return sample
+        }
+        let jobs = items.prefix(3).map { item in Task { await store.image(for: item, edge: PreviewStore.tileEdge) } }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while blocked.count < 3 {
+            precondition(ContinuousClock.now < deadline, "preview workers did not start")
+            await Task.yield()
+        }
+        let duplicate = Task { await store.image(for: items[0], edge: PreviewStore.tileEdge) }
+        let obsolete = Task { await store.image(for: items[3], edge: PreviewStore.tileEdge) }
+        let tile = Task { await store.image(for: items[4], edge: PreviewStore.tileEdge) }
+        let detail = Task { await store.image(for: items[5], edge: PreviewStore.detailEdge) }
+        while store.queuedCount < 3 {
+            precondition(ContinuousClock.now < deadline, "preview requests did not queue")
+            await Task.yield()
+        }
+        obsolete.cancel()
+        let discarded = await obsolete.value
+        precondition(discarded == nil && starts.count == 3 && store.queuedCount == 2)
+        blocked.removeFirst().resume()
+        _ = await detail.value
+        _ = await tile.value
+        for waiter in blocked { waiter.resume() }
+        for job in jobs { _ = await job.value }
+        let shared = await duplicate.value
+        precondition(shared === sample && store.tile(for: items[0]) === sample)
+        _ = await store.image(for: items[0], edge: PreviewStore.tileEdge)
+        precondition(starts.count == 5 && starts.suffix(2) == [items[5], items[4]])
+        print("Preview concurrency, cancellation, detail priority and reuse PASS")
     }
 
     private static func checkFileListing() throws {

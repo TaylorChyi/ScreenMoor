@@ -76,6 +76,62 @@ class PuraMediaTest {
     }
 
     @Test
+    void nestedFolderUsesOneGuardedShellAndRequiresCompletion(@org.junit.jupiter.api.io.TempDir Path tmp) throws IOException {
+        // Execute only the generated guards in a synthetic Docs tree. macOS find
+        // lacks Toybox printf, so supply the final rows from a shell function.
+        Path docs = Files.createDirectories(tmp.resolve("Docs"));
+        Files.createDirectories(docs.resolve("A/B's trip"));
+        Files.createSymbolicLink(docs.resolve("alias"), docs.resolve("A"));
+        Files.createSymbolicLink(docs.resolve("A/alias"), docs.resolve("A/B's trip"));
+        Path hdc = Files.writeString(tmp.resolve("hdc"), """
+                #!/bin/sh
+                cd "$(dirname "$0")" || exit 1
+                echo call >> count
+                cmd=$(printf '%s' "$4" | sed 's|/storage/media/100/local/files/Docs|./Docs|g')
+                find() {
+                    printf 'sub|drwx|42\\nphoto|1.jpg|-rw|20\\nlink|lrw|1\\n'
+                    test ! -e ../../../incomplete
+                }
+                eval "$cmd"
+                exit 0
+                """);
+        assertTrue(hdc.toFile().setExecutable(true, true));
+        var files = new PhoneFiles(new HdcClient(hdc), "demo");
+        var folder = PhoneFiles.ROOT + "/A/B's trip";
+        assertEquals(List.of(new PhoneFiles.Entry("sub", true, 0),
+                new PhoneFiles.Entry("photo|1.jpg", false, 20)), files.list(folder));
+        assertEquals(1, Files.readAllLines(tmp.resolve("count")).size());
+        assertThrows(IOException.class, () -> files.list(PhoneFiles.ROOT + "/alias/B's trip"));
+        assertThrows(IOException.class, () -> files.list(PhoneFiles.ROOT + "/A/alias"));
+        assertThrows(IOException.class, () -> files.list(PhoneFiles.ROOT + "/missing"));
+        Files.createFile(tmp.resolve("incomplete"));
+        assertThrows(IOException.class, () -> files.list(folder));
+    }
+
+    @Test
+    void displayIndexUsesWholeSecondsAndFallsBackForUnsupportedFormat(@org.junit.jupiter.api.io.TempDir Path tmp) throws IOException {
+        Path hdc = Files.writeString(tmp.resolve("hdc"), """
+                #!/bin/sh
+                case "$4" in
+                    *-printf*) printf '99 123.999000000 ./Album/a.jpg\\nPURA_INDEX_DONE\\r\\n' ;;
+                    *) exit 1 ;;
+                esac
+                """);
+        assertTrue(hdc.toFile().setExecutable(true, true));
+        var gallery = new PhoneGallery(new HdcClient(hdc), "demo");
+        assertEquals(List.of(new PhoneGallery.Asset("Album", "a.jpg", 99, 123)), gallery.displayList());
+        Files.writeString(hdc, """
+                #!/bin/sh
+                case "$4" in
+                    *-printf*) echo '99 unsupported ./Album/a.jpg' ;;
+                    *) echo '99 123 ./Album/a.jpg' ;;
+                esac
+                echo PURA_INDEX_DONE
+                """);
+        assertEquals(gallery.list(), gallery.displayList());
+    }
+
+    @Test
     void filePathsRejectEscapeBeforeAnyDeviceCommand() {
         PhoneFiles files = new PhoneFiles(new HdcClient(Path.of("unused-hdc")), "TEST_SERIAL");
         for (String bad : List.of("/tmp", PhoneFiles.ROOT + "2", PhoneFiles.ROOT + "/../secret",

@@ -191,6 +191,55 @@ private struct Event: Decodable {
 }
 private struct Reply<T: Decodable>: Decodable { let value: T }
 
+// Keep decoded values on the UI side of the pipe so a revisit doesn't even
+// have to wait for the Java worker or JSON decoding. Share outstanding reads.
+@MainActor
+final class BrowserIndex<Item> {
+    private struct Snapshot {
+        let items: [Item]
+        let time: ContinuousClock.Instant
+    }
+    private var snapshots: [String: Snapshot] = [:]
+    private var active: [String: Task<[Item], Error>] = [:]
+
+    func cached(_ key: String, now: ContinuousClock.Instant = .now) -> [Item]? {
+        guard let s = snapshots[key], s.time.duration(to: now) < .seconds(60) else { return nil }
+        return s.items
+    }
+
+    func read(_ key: String, now: ContinuousClock.Instant = .now,
+              load: @escaping @MainActor () async throws -> [Item]) async throws -> [Item] {
+        try Task.checkCancellation()
+        if let s = snapshots[key], s.time.duration(to: now) < .seconds(8) { return s.items }
+        if let task = active[key] { return try await task.value }
+        let task = Task {
+            defer { if !Task.isCancelled { active[key] = nil } }
+            do {
+                try Task.checkCancellation()
+                let items = try await load()
+                try Task.checkCancellation()
+                snapshots[key] = Snapshot(items: items, time: .now)
+                if snapshots.count > 32, let oldest = snapshots.min(by: { $0.value.time < $1.value.time }) {
+                    snapshots[oldest.key] = nil
+                }
+                return items
+            } catch {
+                try Task.checkCancellation()
+                snapshots[key] = nil
+                throw error
+            }
+        }
+        active[key] = task
+        return try await task.value
+    }
+
+    func clear() {
+        for task in active.values { task.cancel() }
+        active.removeAll()
+        snapshots.removeAll()
+    }
+}
+
 @MainActor
 final class DesktopModel: ObservableObject {
     @Published private(set) var status = PhoneStatus()
@@ -237,6 +286,15 @@ final class DesktopModel: ObservableObject {
     @Published var detecting = false
     @Published var failed = false
     private(set) var cacheID = UUID()
+    let folderIndex = BrowserIndex<PhoneFile>()
+    let galleryIndex = BrowserIndex<MediaAsset>()
+    private(set) lazy var previews = makePreviews()
+    private func makePreviews() -> PreviewStore {
+        PreviewStore { [weak self, cacheID] asset, edge in
+            guard let self, self.cacheID == cacheID else { return nil }
+            return try? await self.preview(asset, edge: edge)
+        }
+    }
     var show: (() -> Void)?
     private let events = USBEvents()
     private var nativeUSB = true
@@ -293,6 +351,10 @@ final class DesktopModel: ObservableObject {
         requests.removeAll()
         for call in old.values { call.resume(throwing: DesktopError("手机连接已改变")) }
         cacheID = UUID()
+        folderIndex.clear()
+        galleryIndex.clear()
+        previews = makePreviews()
+        imageSources.removeAllObjects()
         versionTaps = 0
         metrics = nil
         refreshingMetrics = false
@@ -465,32 +527,74 @@ final class DesktopModel: ObservableObject {
     func gallery() async throws -> [MediaAsset] { try await query(Request(op: "gallery")) }
     func files(_ folder: String) async throws -> [PhoneFile] { try await query(Request(op: "files", folder: folder)) }
 
+    // Only retain a small working set of compressed bytes in memory for switching
+    // from a tile to its detail view. Originals for export always come from USB.
+    private let imageSources: NSCache<NSString, NSData> = {
+        let cache = NSCache<NSString, NSData>()
+        cache.totalCostLimit = 32 * 1024 * 1024
+        cache.countLimit = 24
+        return cache
+    }()
+
     nonisolated static func thumbnail(_ source: URL, edge: Int) throws -> CGImage {
+        try thumbnail(CGImageSourceCreateWithURL(source as CFURL, nil), edge: edge)
+    }
+
+    nonisolated static func thumbnail(_ source: CGImageSource?, edge: Int) throws -> CGImage {
         let options: [CFString:Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceThumbnailMaxPixelSize: edge,
             kCGImageSourceShouldCacheImmediately: true
         ]
-        guard let data = CGImageSourceCreateWithURL(source as CFURL, nil),
+        guard let data = source,
               let image = CGImageSourceCreateThumbnailAtIndex(data, 0, options as CFDictionary)
         else { throw DesktopError("此格式暂时无法预览，请保存原件") }
         return image
     }
 
     func preview(_ asset: MediaAsset, edge: Int) async throws -> NSImage {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ScreenMoor-\(UUID())")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false,
-                                                attributes: [.posixPermissions: 0o700])
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let file = dir.appendingPathComponent("original")
-        let _: Bool = try await query(Request(op: "preview", items: [.init(asset)], destination: file.path))
-        let cg = try await Task.detached(priority: .utility) { try Self.thumbnail(file, edge: edge) }.value
+        let session = cacheID
+        let key = asset.id as NSString
+        let cg: CGImage
+        if let bytes = imageSources.object(forKey: key) as Data? {
+            cg = try await Task.detached(priority: .userInitiated) {
+                try Self.thumbnail(CGImageSourceCreateWithData(bytes as CFData, nil), edge: edge)
+            }.value
+        } else {
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ScreenMoor-\(UUID())")
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false,
+                                                    attributes: [.posixPermissions: 0o700])
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let file = dir.appendingPathComponent("original")
+            let _: Bool = try await query(Request(op: "preview", items: [.init(asset)], destination: file.path))
+            let result = try await Task.detached(priority: .userInitiated) { () -> (CGImage, Data?) in
+                if let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 8 * 1024 * 1024,
+                   let bytes = try? Data(contentsOf: file, options: .uncached) {
+                    let image = try Self.thumbnail(CGImageSourceCreateWithData(bytes as CFData, nil), edge: edge)
+                    return (image, bytes)
+                }
+                return (try Self.thumbnail(file, edge: edge), nil)
+            }.value
+            if let bytes = result.1, session == cacheID {
+                imageSources.setObject(bytes as NSData, forKey: key, cost: bytes.count)
+            }
+            cg = result.0
+        }
+        guard session == cacheID else { throw CancellationError() }
         return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
     }
 
     private func transfer(_ req: Request) async {
         guard !transferring else { return }
+        // A partial upload can change a directory too.
+        let session = cacheID
+        defer {
+            if session == cacheID {
+                if req.op == "upload" { folderIndex.clear() }
+                if req.op == "upload-gallery" { galleryIndex.clear() }
+            }
+        }
         batchTransferActive = true
         transferring = true
         defer {

@@ -68,7 +68,8 @@ final class PhotoSync {
         return configuredLibrary(LIBRARY_CONFIG) != null;
     }
 
-    static String sync(PhoneGallery gallery, String serial, BooleanSupplier active, Consumer<String> progress) throws Exception {
+    static String sync(PhoneGallery gallery, String serial, BooleanSupplier active, Consumer<String> progress,
+                       Consumer<List<Asset>> indexed) throws Exception {
         var library = configuredLibrary(LIBRARY_CONFIG);
         if (library == null) return "请配置可用的系统照片图库路径：~/.puralink/photos-library.path";
         Files.createDirectories(ROOT,PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
@@ -76,6 +77,7 @@ final class PhotoSync {
         var log = new Receipts(ROOT.resolve("imported.sha256"));
         var pending = new ArrayList<Asset>();
         var all = gallery.list();
+        indexed.accept(all);
         for (var a : all) if (!log.known(key(serial,a))) pending.add(a);
         if (all.isEmpty()) return "暂无可同步的本地照片或视频";
         if (!active.getAsBoolean()) return "同步已暂停";
