@@ -57,3 +57,7 @@ for lang in zh en; do
         echo "$lang · $chapter"
     done
 done
+
+# GitHub renders the GIFs directly, without the local preview's CSS.
+"${JAVA_HOME:+$JAVA_HOME/bin/}java" -Djava.awt.headless=true scripts/RoundDemo.java \
+    docs/media/screenmoor{,-en}.gif docs/media/demo-{start,mirror,photos,files,faq,credits}-{zh,en}.gif

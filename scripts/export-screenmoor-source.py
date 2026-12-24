@@ -23,7 +23,7 @@ REQUIRED = {
     "src/main/resources/css/screenmoor-mirror.css", "src/main/swift/ScreenMoorMark.swift",
     "scripts/WorkspaceCapture.swift", "scripts/MirrorCapture.java", "scripts/MakePromo.swift",
     "scripts/render-media.sh", "scripts/export-screenmoor-source.py", "scripts/capture-workspace.sh",
-    "scripts/workspace-demo.py", "scripts/DemoChapters.swift", "scripts/USBCat.swift",
+    "scripts/workspace-demo.py", "scripts/DemoChapters.swift", "scripts/USBCat.swift", "scripts/RoundDemo.java",
 }
 MEDIA = {"screenmoor-zh.png", "usb-cat.png", "usb-cat-loop.gif", "screenmoor.gif", "workspace.png", "mirror.png", "workspace-dark.png", "screenmoor-social.png", "screenmoor-en.gif", "workspace-en.png", "workspace-dark-en.png", "mirror-en.png"}
 MEDIA.update(f"demo-{key}-{lang}.gif" for key in ("start", "mirror", "photos", "files", "faq", "credits") for lang in ("zh", "en"))
@@ -33,7 +33,7 @@ MEDIA.update(f"nav-{key}-{lang}.svg" for key in ("mirror", "photos", "files", "l
 SCRIPTS = {
     "build-puralink.sh", "check-puralink-mcp.py", "install-puralink-watch.sh",
     "install-puralink.sh", "puralink-watch-test.sh", "puralink-watch.sh",
-    "screenmoor-icon.swift", "WorkspaceCapture.swift", "MirrorCapture.java",
+    "screenmoor-icon.swift", "WorkspaceCapture.swift", "MirrorCapture.java", "RoundDemo.java",
     "MakePromo.swift", "render-media.sh", "export-screenmoor-source.py", "capture-workspace.sh", "workspace-demo.py", "DemoChapters.swift", "USBCat.swift",
 }
 JAVA_PACKAGES = ("adapter", "core", "device", "diag", "pura", "ui", "util")
