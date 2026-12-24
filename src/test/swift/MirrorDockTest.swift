@@ -39,7 +39,7 @@ import AppKit
             window.contentView?.layoutSubtreeIfNeeded()
             precondition(backdrop.isHidden == !visible)
             if visible { precondition(backdrop.frame.height > 0 && backdrop.frame.width == viewport.width) }
-            precondition(window.titleVisibility == (visible ? .visible : .hidden))
+            precondition(window.titleVisibility == .hidden)
             precondition(window.titlebarAppearsTransparent == !visible)
             precondition(window.frame == frame && window.contentView!.bounds == viewport)
             for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {

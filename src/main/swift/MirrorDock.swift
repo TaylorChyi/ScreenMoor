@@ -53,7 +53,7 @@ private final class MirrorDock: NSObject {
         titleBackdrop?.isHidden = !visible
         mirror.titlebarSeparatorStyle = visible ? .automatic : .none
         mirror.titlebarAppearsTransparent = !visible
-        mirror.titleVisibility = visible ? .visible : .hidden
+        mirror.titleVisibility = .hidden
         for type in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
             mirror.standardWindowButton(type)?.isHidden = !visible
         }
