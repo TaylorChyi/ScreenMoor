@@ -72,7 +72,19 @@ final class PhotoSync {
         return configuredLibrary(LIBRARY_CONFIG) != null;
     }
 
-    static String sync(PhoneGallery gallery, String serial, BooleanSupplier active, Consumer<String> progress,
+    // Only suppress prompts. PhotoKit remains the authority on access.
+    static boolean shouldPrompt(Path root, String serial, boolean previousImport, boolean manual) throws Exception {
+        var digest = MessageDigest.getInstance("SHA-256").digest(serial.getBytes(StandardCharsets.UTF_8));
+        var marker = root.resolve("photos-requested-" + HexFormat.of().formatHex(digest));
+        try {
+            Files.createFile(marker);
+            return manual || !previousImport;
+        } catch (FileAlreadyExistsException alreadyAsked) {
+            return manual;
+        }
+    }
+
+    static String sync(PhoneGallery gallery, String serial, boolean manual, BooleanSupplier active, Consumer<String> progress,
                        Consumer<List<Asset>> indexed) throws Exception {
         var library = configuredLibrary(LIBRARY_CONFIG);
         if (library == null) return "请配置可用的系统照片图库路径：~/.puralink/photos-library.path";
@@ -88,6 +100,14 @@ final class PhotoSync {
         int added = 0, skipped = all.size() - pending.size(), failed = 0;
         try (var bridge = new Photos()) {
             bridge.send(pending.stream().map(a -> Map.of("name", a.name(), "size", a.size())).toList());
+            var status = bridge.read();
+            if (!status.equals("undetermined") && !status.equals("determined")) throw new IOException();
+            if (!active.getAsBoolean()) return "同步已暂停";
+            boolean ask = shouldPrompt(ROOT, serial, skipped > 0, manual);
+            if (status.equals("undetermined")) {
+                if (!ask) return pending.isEmpty() ? "无新增" : "按 ⌘R 授权访问 Apple 照片以继续同步";
+                bridge.send(true);
+            }
             while (true) {
                 var reply = bridge.read();
                 if (reply.equals("ready")) break;

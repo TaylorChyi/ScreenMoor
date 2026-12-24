@@ -173,10 +173,14 @@ final class Library {
 func run() {
     guard let manifest = read([Candidate].self) else { return }
     if PHPhotoLibrary.authorizationStatus(for: .readWrite) == .notDetermined {
+        reply("undetermined")
+        guard read(Bool.self) == true else { return }
         reply("authorizing")
         let answer = DispatchSemaphore(value: 0)
         PHPhotoLibrary.requestAuthorization(for: .readWrite) { _ in answer.signal() }
         answer.wait()
+    } else {
+        reply("determined")
     }
     guard PHPhotoLibrary.authorizationStatus(for: .readWrite) == .authorized else { reply("denied"); return }
     if manifest.isEmpty { reply(Library.counts()); return }

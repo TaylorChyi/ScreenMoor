@@ -207,7 +207,7 @@ public final class Workspace extends Application {
         importing = imports.submit(() -> {
             String result;
             try {
-                result = PhotoSync.sync(new PhoneGallery(hdc,serial),serial,() -> token == syncId,
+                result = PhotoSync.sync(new PhoneGallery(hdc,serial),serial,trigger.equals("manual"),() -> token == syncId,
                         update -> Platform.runLater(() -> { if (token == syncId) { syncStatus=update; publish(); } }),
                         items -> Platform.runLater(() -> {
                             if (token == syncId && awaitingFirstGallery) host.offerScan(connectionId, items);

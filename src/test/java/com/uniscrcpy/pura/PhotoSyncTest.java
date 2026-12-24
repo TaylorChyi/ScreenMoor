@@ -9,6 +9,18 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 class PhotoSyncTest {
+    @Test void automaticPermissionRequestIsOncePerPhone(@TempDir Path tmp) throws Exception {
+        assertTrue(PhotoSync.shouldPrompt(tmp, "phone-one", false, false));
+        assertFalse(PhotoSync.shouldPrompt(tmp, "phone-one", false, false));
+        assertTrue(PhotoSync.shouldPrompt(tmp, "phone-two", false, false));
+        assertFalse(PhotoSync.shouldPrompt(tmp, "legacy", true, false));
+        assertFalse(PhotoSync.shouldPrompt(tmp, "legacy", false, false));
+        assertTrue(PhotoSync.shouldPrompt(tmp, "legacy", true, true));
+        try (var files = Files.list(tmp)) {
+            assertTrue(files.allMatch(f -> f.getFileName().toString().matches("photos-requested-[a-f0-9]{64}")));
+        }
+    }
+
     @Test void libraryConfigRequiresOneAbsoluteAvailableBundle(@TempDir Path tmp) throws Exception {
         var config = tmp.resolve("photos-library.path");
         var library = Files.createDirectory(tmp.resolve("My Photos.photoslibrary"));
