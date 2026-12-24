@@ -54,9 +54,17 @@ struct AppHelp: View {
     }
 
     var body: some View {
+        GeometryReader { window in
+            // The mark's visible ink starts 20 pt below the toolbar's top edge.
+            columns(topInset: max(0, window.safeAreaInsets.top - 20))
+        }
+    }
+
+    private func columns(topInset: CGFloat) -> some View {
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 2) {
-                WorkspaceBrand().padding(.leading, 6).padding(.top, 58).padding(.bottom, 23)
+                WorkspaceToolbar(horizontalInset: 6) { WorkspaceBrand() }
+                    .padding(.top, topInset).padding(.bottom, 11)
                 Text(ui("使用帮助", "Help topics"))
                     .font(.system(size: 12, weight: .medium)).foregroundStyle(ink.muted)
                     .padding(.leading, 12).padding(.bottom, 6).accessibilityAddTraits(.isHeader)
@@ -75,6 +83,7 @@ struct AppHelp: View {
             .padding(.horizontal, 11).frame(width: 202).background(ink.side)
             ink.line.frame(width: 1)
             article(HelpArticle.content(page))
+                .padding(.top, topInset)
         }
         .environment(\.locale, Locale(identifier: InterfaceSettings.shared.effectiveLanguage.rawValue))
         .background(ink.paper).foregroundStyle(ink.text)

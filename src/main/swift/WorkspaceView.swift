@@ -258,6 +258,7 @@ private extension EnvironmentValues {
 struct WorkspaceToolbar<Content: View>: View {
     @Environment(\.collapsedSidebar) private var collapsedSidebar
     @Environment(\.toolbarLoading) private var loading
+    var horizontalInset: CGFloat = 24
     @ViewBuilder let content: () -> Content
 
     var body: some View {
@@ -271,8 +272,8 @@ struct WorkspaceToolbar<Content: View>: View {
             content()
         }
         .frame(minHeight: 34)
-        .padding(.leading, collapsedSidebar == nil ? 24 : SidebarToggle.leading)
-        .padding(.trailing, 24).padding(.top, 16).padding(.bottom, 12)
+        .padding(.leading, collapsedSidebar == nil ? horizontalInset : SidebarToggle.leading)
+        .padding(.trailing, horizontalInset).padding(.top, 16).padding(.bottom, 12)
     }
 }
 
