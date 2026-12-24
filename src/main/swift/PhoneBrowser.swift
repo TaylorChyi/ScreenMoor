@@ -552,16 +552,14 @@ struct GalleryPage: View {
     }
 
     @ViewBuilder private var kindPicker: some View {
-        let picker = Picker(ui("类型", "Type"), selection: $kind) {
-            ForEach(kinds, id: \.value) { option in
-                Text(option.title).tag(option.value)
-            }
-        }.labelsHidden()
-
         if compact {
             let title = kinds.first { $0.value == kind }?.title ?? kind
             Menu {
-                picker.pickerStyle(.inline)
+                Picker(ui("类型", "Type"), selection: $kind) {
+                    ForEach(kinds, id: \.value) { option in
+                        Text(option.title).tag(option.value)
+                    }
+                }.pickerStyle(.inline).labelsHidden()
             } label: {
                 HStack(spacing: 8) {
                     Text(title)
@@ -571,7 +569,26 @@ struct GalleryPage: View {
             .menuStyle(.button).menuIndicator(.hidden).buttonStyle(WorkspaceAction())
             .accessibilityLabel(ui("类型", "Type")).accessibilityValue(title)
         } else {
-            picker.pickerStyle(.segmented).controlSize(.large)
+            HStack(spacing: 0) {
+                ForEach(kinds, id: \.value) { option in
+                    let selected = kind == option.value
+                    Button { kind = option.value } label: {
+                        Text(option.title)
+                            .fontWeight(.medium)
+                            .padding(.horizontal, 10)
+                            .frame(minWidth: 52, maxWidth: .infinity, minHeight: 30)
+                            .background(selected ? ink.text.opacity(ink.dark ? 0.16 : 0.12) : .clear,
+                                        in: RoundedRectangle(cornerRadius: 6))
+                    }
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                }
+            }
+            .buttonStyle(HoverRow())
+            .foregroundStyle(ink.text)
+            .padding(2)
+            .background(ink.text.opacity(0.065), in: RoundedRectangle(cornerRadius: 8))
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(ui("类型", "Type"))
         }
     }
 
