@@ -70,7 +70,9 @@ Drag a PDF from Finder into Phone files, or drag a document back to Finder to sa
 <details>
 <summary>Find files, preview them and browse folders</summary>
 
-Right-click a file or folder for available actions. Double-click a folder to enter it or click the path at the bottom to go back up. Double-click a file for Quick Look without saving it to Downloads. To edit a PDF or other common document, right-click and choose Save to Downloads and Open. The copy stays in Downloads/ScreenMoor. Hover over Phone files in the sidebar and click Refresh to reload the current folder. Select a file and press Space for Quick Look. Save files over 64 MB to your Mac first.
+Right-click a file or folder for available actions. Double-click a folder to enter it or click the path at the bottom to go back up. Double-click a file for Quick Look without saving it to Downloads. To edit a PDF or other common document, right-click and choose Save to Downloads and Open. The copy stays in Downloads/ScreenMoor. Hover over Phone files in the sidebar and click Refresh to reload the current folder. You can also press Space to preview the selected file.
+
+In Phone files, stream compatible MP4, MOV and M4V videos over USB. Drag the playhead to jump ahead without downloading the entire video. Keep the phone connected during playback. For formats that require a complete local copy, save files over 64 MB to your Mac first.
 
 In Phone files, press Return to rename an item or ⇧⌘N to create a folder. Drag one or more items onto a folder to move them. You can also press ⌘C, open the destination and press ⌥⌘V, or use ⌘X and ⌘V. A name conflict stops the move.
 

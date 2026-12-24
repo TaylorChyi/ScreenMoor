@@ -278,6 +278,12 @@ private struct Request: Encodable {
     var paths: [String]?
     var items: [Original]?
     var destination: String?
+    struct ByteRange: Encodable {
+        let version: String
+        let offset: Int64
+        let count: Int
+    }
+    var range: ByteRange?
     var id: Int = 0
     var session: Int = 0
 }
@@ -511,9 +517,11 @@ final class DesktopModel: ObservableObject {
     private(set) var cacheID = UUID()
     let folderIndex = BrowserIndex<PhoneFile>()
     private let documents = DocumentCache()
+    private var mediaPages: (path: Data, version: String, cache: StreamPages)?
     func clearFiles() {
         folderIndex.clear()
         documents.clear()
+        mediaPages = nil
     }
     let galleryIndex = BrowserIndex<MediaAsset>()
     var importedPreviews: any ImportedPreviewSource = ImportedPreviews()
@@ -1002,6 +1010,43 @@ final class DesktopModel: ObservableObject {
                                             folder: folder, paths: [file.name], destination: url.path))
         }
         guard session == cacheID else { throw DesktopError(ui("手机连接已改变", "Phone connection changed")) }
+    }
+
+    func streamFile(_ file: PhoneFile, from folder: String, session: UUID) async throws -> PhoneStream {
+        try validateFile(file, in: folder, session: session)
+        guard !file.directory, PhoneStream.supports(file.name) else { throw CocoaError(.fileReadUnsupportedScheme) }
+        let version: String = try await query(Request(op: "file-version", folder: folder, paths: [file.name]))
+        guard session == cacheID else { throw CancellationError() }
+        guard let size = Int64(version.prefix { $0 != "|" }), size > 0 else {
+            throw DesktopError(ui("无法读取媒体文件", "Cannot read this media file"))
+        }
+        let path = Data((folder + "/" + file.name).utf8)
+        let pages: StreamPages
+        if let recent = mediaPages, recent.path == path, recent.version == version {
+            pages = recent.cache
+        } else {
+            pages = StreamPages()
+            mediaPages = (path, version, pages)
+        }
+        return try PhoneStream(name: file.name, size: size, pages: pages) { [weak self] offset, count in
+            guard let self else { throw CancellationError() }
+            return try await self.readBlock(file, folder: folder, session: session,
+                                            range: .init(version: version, offset: offset, count: count))
+        }
+    }
+
+    private func readBlock(_ file: PhoneFile, folder: String, session: UUID,
+                           range: Request.ByteRange) async throws -> Data {
+        try Task.checkCancellation()
+        guard session == cacheID, status.online else { throw CancellationError() }
+        // A private, bounded block keeps binary data out of the JSON event pipe.
+        let block = try FilePreview(PhoneFile(name: "block", directory: false, size: Int64(range.count)))
+        let _: Bool = try await query(Request(op: "file-range", folder: folder, paths: [file.name],
+                                              destination: block.url.path, range: range))
+        guard session == cacheID else { throw CancellationError() }
+        return try await Task.detached(priority: .userInitiated) {
+            try Data(contentsOf: block.url, options: .uncached)
+        }.value
     }
 
     func previewFile(_ file: PhoneFile, from folder: String, session: UUID) async throws -> FilePreview {

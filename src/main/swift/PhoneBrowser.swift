@@ -1031,6 +1031,71 @@ final class FilePreview: Sendable {
     deinit { try? FileManager.default.removeItem(at: directory) }
 }
 
+struct StreamPreview: View {
+    let file: PhoneFile
+    let open: @MainActor () async throws -> PhoneStream
+    @Environment(\.dismiss) private var dismiss
+    @State private var stream: PhoneStream?
+    @State private var player: AVPlayer?
+    @State private var failed = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                Button { dismiss() } label: {
+                    Image(systemName: "xmark.circle.fill").font(.title3)
+                }
+                .buttonStyle(.plain).keyboardShortcut(.cancelAction)
+                .help(ui("关闭预览", "Close preview"))
+                Text(file.name).font(.headline).lineLimit(1).truncationMode(.middle)
+                Spacer()
+                Text(formattedSize(file.size)).foregroundStyle(.secondary).monospacedDigit()
+            }
+            .padding(.horizontal, 16).frame(height: 44)
+            ZStack {
+                Color.black
+                if failed {
+                    ContentUnavailableView(ui("无法播放", "Unable to play"), systemImage: "play.slash",
+                        description: Text(ui("请检查 USB 连接和文件格式，或将文件存到 Mac 后打开。",
+                                             "Check the USB connection and file format, or save the file to your Mac.")))
+                } else if let player, let item = player.currentItem {
+                    VideoPlayer(player: player)
+                        .onReceive(item.publisher(for: \.status)) { if $0 == .failed { failed = true } }
+                        .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.failedToPlayToEndTimeNotification,
+                                                                          object: item)) { _ in failed = true }
+                } else {
+                    ProgressView(ui("正在读取手机文件", "Reading from phone")).foregroundStyle(.white)
+                }
+            }
+            .environment(\.colorScheme, .dark)
+        }
+        .frame(width: 768, height: 476)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .task {
+            do {
+                let source = try await open()
+                guard !Task.isCancelled else { source.stop(); return }
+                stream = source
+                let video = source.makePlayer()
+                player = video
+                video.play()
+            } catch {
+                if !Task.isCancelled { failed = true }
+            }
+        }
+        .onChange(of: failed) { if failed { stop() } }
+        .onDisappear { stop() }
+    }
+
+    private func stop() {
+        player?.pause()
+        player?.replaceCurrentItem(with: nil)
+        stream?.stop()
+        player = nil
+        stream = nil
+    }
+}
+
 private struct FileRequest: Equatable {
     let folder: String
     let refreshID: UUID
@@ -1051,6 +1116,7 @@ struct FilesPage: View {
     @State private var loading = true
     @State private var refreshing = false
     @State private var error: String?
+    @State private var mediaItem: PhoneFile?
     @State private var previewItem: PhoneFile?
     @State private var preview: FilePreview?
     @State private var previewURL: URL?
@@ -1083,7 +1149,7 @@ struct FilesPage: View {
                       }, newFolder: newFolder, quickLook: quickLook, showMenu: { fileMenu = $0 })
                 .workspaceMenu(fileMenu) { fileMenu = nil }
                 .onChange(of: loading) { fileMenu = nil }
-                .onChange(of: session) { fileMenu = nil }
+                .onChange(of: session) { fileMenu = nil; cancelPreview() }
                 .onChange(of: source) { fileMenu = nil }
                 .onDisappear { fileMenu = nil }
                 .disabled(loading || error != nil)
@@ -1122,8 +1188,13 @@ struct FilesPage: View {
                 cancelPreview()
             }
         }
+        .sheet(item: $mediaItem) { file in
+            StreamPreview(file: file) {
+                try await model.streamFile(file, from: source, session: session)
+            }
+        }
         .quickLookPreview($previewURL)
-        .onChange(of: previewURL) { if previewURL == nil { cancelPreview() } }
+        .onChange(of: previewURL) { if previewURL == nil, mediaItem == nil { cancelPreview() } }
         .onChange(of: selected) {
             if let previewItem, selected != [previewItem.id] { cancelPreview() }
         }
@@ -1268,6 +1339,7 @@ struct FilesPage: View {
     }
 
     private func cancelPreview() {
+        mediaItem = nil
         previewItem = nil
         previewURL = nil
         preview = nil
@@ -1295,6 +1367,11 @@ struct FilesPage: View {
     }
 
     private func quickLook(_ file: PhoneFile) {
+        if !file.directory, PhoneStream.supports(file.name) {
+            cancelPreview()
+            mediaItem = file
+            return
+        }
         if previewItem == file { cancelPreview() }
         else { previewItem = file }
     }

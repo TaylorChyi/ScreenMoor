@@ -116,6 +116,49 @@ public final class PhoneFiles {
         return stamp;
     }
 
+    // Only a single bounded range travels via HDC. The random private block
+    // is removed after recv. The shell also expires it if the cable is pulled.
+    public void readRange(String remote, String version, long offset, int count, Path local) throws IOException {
+        path(remote);
+        if (version == null || version.length() > 256 || !version.matches("[0-9]+[|][0-9]+[|][^|\\r\\n]+[|][^|\\r\\n]+"))
+            throw new IOException("文件版本无效");
+        long size;
+        try { size = Long.parseLong(version.substring(0, version.indexOf('|'))); }
+        catch (NumberFormatException e) { throw new IOException("文件版本无效"); }
+        if (offset < 0 || count <= 0 || count > 2 * 1024 * 1024 || offset > size - count)
+            throw new IOException("文件读取范围无效");
+
+        int slash = remote.lastIndexOf('/');
+        String leaf = quote("./" + remote.substring(slash + 1));
+        String block = "/data/local/tmp/screenmoor-" + java.util.UUID.randomUUID() + ".part";
+        String verify = "[ ! -L " + leaf + " ] && [ -f " + leaf
+                + " ] && [ \"$(stat -c '%s|%i|%y|%z' " + leaf + ")\" = " + quote(version) + " ] || exit 1; ";
+        String command = enterFolder(remote.substring(0, slash)) + verify
+                + "set -- $(stat -f -c '%a %S' /data/local/tmp); "
+                // The device shell can use signed 32-bit arithmetic. Compare free blocks.
+                + "[ $# -eq 2 ] && [ $2 -gt 0 ] && [ $1 -gt $((" + (count + 64L * 1024 * 1024)
+                + " / $2)) ] || exit 1; "
+                + "umask 077; (set -C; : > " + block + ") || exit 1; "
+                + "trap 'rm -f " + block + "' EXIT HUP TERM; "
+                + "dd if=" + leaf + " of=" + block + " bs=65536 iflag=skip_bytes,count_bytes skip=" + offset
+                + " count=" + count + " status=none || exit 1; " + verify
+                + "[ \"$(stat -c %s " + block + ")\" = " + count + " ] || exit 1; echo SM_READY; "
+                + "i=0; while [ -e " + block + " ] && [ $i -lt 60 ]; do sleep 0.25; i=$((i+1)); done";
+        // Reserve the name exclusively in the Swift host's private temporary directory.
+        Files.createFile(local);
+        try {
+            HdcTransfer.withReadyBlock(hdc, serial, command, () -> {
+                try { run(10, "file", "recv", block, local.toString()); }
+                finally { run(3, "shell", "rm -f " + block); }
+            });
+            if (!Files.isRegularFile(local, LinkOption.NOFOLLOW_LINKS) || Files.size(local) != count)
+                throw new IOException("手机返回的数据不完整");
+        } catch (IOException e) {
+            Files.deleteIfExists(local);
+            throw e;
+        }
+    }
+
     public void download(String remote, Path newLocalFile) throws IOException {
         readFile(remote, newLocalFile, Long.MAX_VALUE);
     }

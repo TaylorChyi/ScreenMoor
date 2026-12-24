@@ -321,6 +321,7 @@ enum DesktopTest {
         try checkFileActions(in: directory)
         try await checkScratch(in: directory)
         try await checkCacheBounds()
+        try await PhoneStreamTest.run()
         try await checkDocumentCache()
         try await checkBrowserIndex()
         let clip = MediaAsset(album: "Camera", name: "clip.mp4", video: true, size: 21_600_000, modified: 1)

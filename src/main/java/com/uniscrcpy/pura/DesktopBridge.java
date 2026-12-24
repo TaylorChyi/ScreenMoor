@@ -13,8 +13,14 @@ import java.util.function.Consumer;
 
 /** Private stdio pipe from the signed Swift host. Never exposed via MCP or the command socket. */
 final class DesktopBridge {
+    record Range(String version, long offset, int count) {}
     record Request(long id, String op, long session, String folder, List<String> paths,
-                   List<Asset> items, String destination) {}
+                   List<Asset> items, String destination, Range range) {
+        Request(long id, String op, long session, String folder, List<String> paths,
+                List<Asset> items, String destination) {
+            this(id, op, session, folder, paths, items, destination, null);
+        }
+    }
     // Only send display fields to the desktop. DeviceInfo also contains the USB serial.
     record Details(String brand, String modelNumber, String system, String osVersion) {
         static Details from(AutoConnect.Identity phone) {
@@ -108,7 +114,7 @@ final class DesktopBridge {
         var recent = "gallery".equals(q.op()) ? takeScan(q.session(), System.nanoTime()) : null;
         var worker = switch (q.op()) {
             case "preview" -> images;
-            case "file-version", "file-preview", "file-open" -> documents;
+            case "file-version", "file-preview", "file-open", "file-range" -> documents;
             case "gallery", "files" -> listings;
             default -> tasks;
         };
@@ -159,11 +165,17 @@ final class DesktopBridge {
                 var component = PhoneMcp.component(name);
                 files.download(dir+"/"+component,Path.of(q.destination()).resolve(component));
             });
-            case "file-version", "file-preview", "file-open" -> {
+            case "file-version", "file-preview", "file-open", "file-range" -> {
                 if (q.paths() == null || q.paths().size() != 1) throw new IOException("文件参数无效");
                 var remote = dir + "/" + PhoneMcp.component(q.paths().getFirst());
                 if ("file-version".equals(q.op())) yield files.fileVersion(remote);
                 if (q.destination() == null) throw new IOException("文件参数无效");
+                if ("file-range".equals(q.op())) {
+                    var range = q.range();
+                    if (range == null) throw new IOException("文件读取范围无效");
+                    files.readRange(remote, range.version(), range.offset(), range.count(), Path.of(q.destination()));
+                    yield true;
+                }
                 yield files.readFile(remote, Path.of(q.destination()),
                         "file-preview".equals(q.op()) ? 64L * 1024 * 1024 : Long.MAX_VALUE);
             }
