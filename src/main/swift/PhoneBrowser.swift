@@ -451,6 +451,7 @@ private struct PreviewIcon: View {
 }
 
 private struct GalleryTile: View {
+    @Environment(\.colorScheme) private var scheme
     let model: DesktopModel
     let asset: MediaAsset
     let animate: Bool
@@ -489,8 +490,9 @@ private struct GalleryTile: View {
         }
         .overlay {
             if selected {
-                galleryMediaShape.strokeBorder(.white, lineWidth: 4)
-                galleryMediaShape.strokeBorder(Color.accentColor, lineWidth: 3)
+                let ink = Ink(dark: scheme == .dark)
+                galleryMediaShape.strokeBorder(ink.paper, lineWidth: 4)
+                galleryMediaShape.strokeBorder(ink.text, lineWidth: 3)
             }
             GalleryClick(click: click)
         }
