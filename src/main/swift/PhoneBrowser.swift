@@ -378,8 +378,9 @@ private struct PreviewIcon: View {
         TimelineView(.animation(minimumInterval: 1.0 / 20, paused: !moving)) { tick in
             let period = 2.2 + Double((seed >> 8) & 7) * 0.1
             let phase = tick.date.timeIntervalSinceReferenceDate / period + Double(seed & 255) / 256
-            let lift = moving ? max(0, sin(phase * 2 * .pi)) : 0
-            artwork(lift: lift * lift)
+            let angle = phase * 2 * .pi
+            let lift = moving ? (1 - cos(angle)) / 2 : 0
+            artwork(lift: lift, travel: moving && video ? sin(angle) : 0)
         }
         .frame(width: 40, height: 36)
         .onScrollVisibilityChange { visible = $0 }
@@ -387,18 +388,21 @@ private struct PreviewIcon: View {
         .accessibilityHidden(true)
     }
 
-    private func artwork(lift: Double) -> some View {
+    private func artwork(lift: Double, travel: Double) -> some View {
         let ink = Ink(dark: scheme == .dark)
         let line = GraphicsContext.Shading.color(ink.text.opacity(ink.dark ? 0.48 : 0.42))
         return Canvas { context, _ in
-            context.translateBy(x: 20, y: 18 - lift)
-            context.rotate(by: .degrees(-5 + 6 * lift))
+            context.translateBy(x: 20, y: 18 - 3 * lift)
+            context.rotate(by: .degrees(-5 + 10 * lift))
             let frame = CGRect(x: -15, y: -11, width: 30, height: 22)
             context.stroke(Path(roundedRect: frame, cornerRadius: 4.5), with: line, lineWidth: 1.7)
             if video {
+                context.translateBy(x: 3.5 * travel, y: 0)
+                let scale = 1 + 0.25 * lift
+                context.scaleBy(x: scale, y: scale)
                 var play = Path()
                 play.move(to: CGPoint(x: -3, y: -5))
-                play.addLine(to: CGPoint(x: 5 + lift, y: 0))
+                play.addLine(to: CGPoint(x: 5, y: 0))
                 play.addLine(to: CGPoint(x: -3, y: 5))
                 play.closeSubpath()
                 context.fill(play, with: line)
@@ -410,7 +414,7 @@ private struct PreviewIcon: View {
                 hills.addLine(to: CGPoint(x: 5, y: -2))
                 hills.addLine(to: CGPoint(x: 11, y: 5))
                 context.stroke(hills, with: line, style: StrokeStyle(lineWidth: 1.7, lineCap: .round, lineJoin: .round))
-                let sun = CGRect(x: -10 + 3 * lift, y: -6 - 2.5 * lift, width: 4.5, height: 4.5)
+                let sun = CGRect(x: -10 + 6 * lift, y: -6 - 2.5 * lift, width: 4.5, height: 4.5)
                 context.fill(Path(ellipseIn: sun), with: line)
             }
         }
