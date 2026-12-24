@@ -557,14 +557,16 @@ struct GalleryPage: View {
     }
 
     @ViewBuilder private var kindPicker: some View {
+        let picker = Picker(ui("类型", "Type"), selection: $kind) {
+            ForEach(kinds, id: \.value) { option in
+                Text(option.title).tag(option.value)
+            }
+        }.labelsHidden()
+
         if compact {
             let title = kinds.first { $0.value == kind }?.title ?? kind
             Menu {
-                Picker(ui("类型", "Type"), selection: $kind) {
-                    ForEach(kinds, id: \.value) { option in
-                        Text(option.title).tag(option.value)
-                    }
-                }.pickerStyle(.inline).labelsHidden()
+                picker.pickerStyle(.inline)
             } label: {
                 HStack(spacing: 8) {
                     Text(title)
@@ -574,27 +576,8 @@ struct GalleryPage: View {
             .menuStyle(.button).menuIndicator(.hidden).buttonStyle(WorkspaceAction())
             .accessibilityLabel(ui("类型", "Type")).accessibilityValue(title)
         } else {
-            HStack(spacing: 2) {
-                ForEach(kinds, id: \.value) { option in
-                    kindOption(option.title, tag: option.value)
-                }
-            }
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel(ui("类型", "Type"))
+            picker.pickerStyle(.segmented).controlSize(.large)
         }
-    }
-
-    private func kindOption(_ title: String, tag: String) -> some View {
-        Button { kind = tag } label: {
-            Text(title)
-                .font(.system(size: 13, weight: kind == tag ? .semibold : .regular))
-                .foregroundStyle(kind == tag ? ink.text : ink.muted)
-                .padding(.horizontal, 9).frame(height: 34)
-                .background(kind == tag ? ink.text.opacity(0.065) : .clear,
-                            in: RoundedRectangle(cornerRadius: 8))
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(kind == tag ? .isSelected : [])
     }
 
     private var importMenu: some View {
