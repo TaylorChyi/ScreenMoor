@@ -38,11 +38,10 @@ struct AppHelp: View {
                             Text(HelpArticle.category(item))
                         }
                         .font(.system(size: 13, weight: selected ? .semibold : .regular))
-                        .foregroundStyle(selected ? ink.green : ink.muted)
+                        .foregroundStyle(selected ? ink.text : ink.muted)
                         .frame(maxWidth: .infinity, minHeight: 34).contentShape(Rectangle())
-                        .background(selected ? ink.green.opacity(0.11) : .clear, in: RoundedRectangle(cornerRadius: 8))
                     }
-                    .buttonStyle(HoverRow())
+                    .buttonStyle(HoverRow(selected: selected))
                     .accessibilityAddTraits(selected ? .isSelected : [])
                 }
             }
@@ -62,7 +61,7 @@ struct AppHelp: View {
                             let step = content.steps[index]
                             HStack(alignment: .firstTextBaseline, spacing: 12) {
                                 Image(systemName: step.symbol).font(.system(size: 15, weight: .medium))
-                                    .foregroundStyle(ink.green).frame(width: 20).accessibilityHidden(true)
+                                    .foregroundStyle(ink.muted).frame(width: 20).accessibilityHidden(true)
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(step.label).font(.system(size: 14, weight: .semibold))
                                     Text(step.detail).foregroundStyle(ink.muted).lineSpacing(2)
@@ -106,12 +105,12 @@ struct AppHelp: View {
             } label: {
                 HStack(spacing: 10) {
                     Text(entry.title).multilineTextAlignment(.leading)
-                        .foregroundStyle(open ? ink.green : ink.text)
+                        .foregroundStyle(ink.text)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
                     Image(systemName: "chevron.right")
                         .rotationEffect(.degrees(open ? 90 : 0))
-                        .font(.system(size: 11, weight: .medium)).foregroundStyle(ink.muted)
+                        .font(.system(size: 11, weight: .medium)).foregroundStyle(open ? ink.text : ink.muted)
                         .frame(width: 14).accessibilityHidden(true)
                 }
                 .padding(.horizontal, 8).padding(.vertical, 10).contentShape(Rectangle())

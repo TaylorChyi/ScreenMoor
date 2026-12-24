@@ -471,6 +471,7 @@ private struct SidebarPreferences: View {
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
+        let ink = Ink(dark: scheme == .dark)
         let language = settings.effectiveLanguage
         let theme: InterfaceTheme = scheme == .dark ? .dark : .light
         VStack(spacing: 2) {
@@ -481,6 +482,7 @@ private struct SidebarPreferences: View {
             }
             Button { model.showingHelp = true } label: {
                 row("questionmark.circle", ui("帮助", "Help"))
+                    .foregroundStyle(model.showingHelp ? ink.text : ink.muted)
             }
             .buttonStyle(HoverRow(selected: model.showingHelp))
             .accessibilityAddTraits(model.showingHelp ? .isSelected : [])
@@ -506,7 +508,7 @@ private struct SidebarPreferences: View {
             .accessibilityValue(theme.title)
         }
         .buttonStyle(HoverRow())
-        .foregroundStyle(Ink(dark: scheme == .dark).muted)
+        .foregroundStyle(ink.muted)
     }
 
     private func row(_ symbol: String, _ title: String, menu: Bool = false) -> some View {
