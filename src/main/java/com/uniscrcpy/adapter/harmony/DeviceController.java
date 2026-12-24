@@ -90,12 +90,6 @@ public final class DeviceController implements com.uniscrcpy.adapter.ControlChan
     private final DeviceShell shell;
     /** 当前显示尺寸（双端钳制滚轮手势窗口用；可空=不钳底/顶以外边界）。 */
     private final int[] screenSize;
-    /**
-     * 滚轮手势专用执行器（单线程串行）。**独立于共享控制执行器是关键**：滚轮手势
-     * shell 同步阻塞 0.4-1.2s，若占用共享执行器会饿死后退/主页键（Pura X 实测
-     * 「按后退/主页都不管用」+ 积压批次乱序执行 =「反向」观感 + 停手后队列继续滚）。
-     */
-    private volatile java.util.concurrent.ExecutorService wheelExecutor;
     /** 控制器侧滚轮 tick 累计（InputForwarder 已粗合并；此处单飞合并防手势堆积）。 */
     private final java.util.concurrent.atomic.AtomicInteger wheelPending =
             new java.util.concurrent.atomic.AtomicInteger();
@@ -169,9 +163,7 @@ public final class DeviceController implements com.uniscrcpy.adapter.ControlChan
         lastWheelAtMs = now;
         updateWheelScale(now);
         enqueueWheelTicks(ticks);
-        if (wheelRunning.compareAndSet(false, true)) {
-            wheelExecutor().execute(this::drainWheel);
-        }
+        startWheelIfIdle();
     }
 
     /**
@@ -349,21 +341,11 @@ public final class DeviceController implements com.uniscrcpy.adapter.ControlChan
     /** 最近一次滚轮输入的到达时刻（ms）；0 = 已收到停止信号。 */
     private volatile long lastWheelAtMs;
 
-    private java.util.concurrent.ExecutorService wheelExecutor() {
-        java.util.concurrent.ExecutorService ex = wheelExecutor;
-        if (ex == null) {
-            synchronized (this) {
-                if (wheelExecutor == null) {
-                    wheelExecutor = java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
-                        Thread t = new Thread(r, "harmony-wheel");
-                        t.setDaemon(true);
-                        return t;
-                    });
-                }
-                ex = wheelExecutor;
-            }
+    // 手势串行执行，不阻塞返回或主页键。队列排空即退出，避免每次重连留下空闲线程。
+    private void startWheelIfIdle() {
+        if (wheelRunning.compareAndSet(false, true)) {
+            Thread.ofVirtual().name("harmony-wheel").start(this::drainWheel);
         }
-        return ex;
     }
 
     /**
@@ -418,9 +400,8 @@ public final class DeviceController implements com.uniscrcpy.adapter.ControlChan
             wheelRunning.set(false);
         }
         // 注意不能写在 try 内 return 之后（finally 后不会再执行）：否则临界窗口新到的 tick 会丢唤醒
-        if (lastWheelAtMs != 0 && wheelPending.get() != 0
-                && wheelRunning.compareAndSet(false, true)) {
-            wheelExecutor().execute(this::drainWheel);
+        if (lastWheelAtMs != 0 && wheelPending.get() != 0) {
+            startWheelIfIdle();
         }
     }
 

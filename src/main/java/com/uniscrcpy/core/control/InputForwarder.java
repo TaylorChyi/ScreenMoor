@@ -41,6 +41,7 @@ public final class InputForwarder {
     private boolean pressing;
     private MouseButton pressingButton;
     private long lastMoveMs;
+    private boolean scrollGestureActive;
     /**
      * 基准自愈开关（Android mapperFollowsFrame=true）：开启时最新帧几何同时用于
      * 校正 mapper 尺寸基准（折叠屏展开/收起切换显示分辨率——渲染停顿期 frameHook
@@ -92,6 +93,8 @@ public final class InputForwarder {
         node.setOnMousePressed(this::onPressed);
         node.setOnMouseDragged(this::onDragged);
         node.setOnMouseReleased(this::onReleased);
+        node.setOnScrollStarted(e -> scrollGestureActive = true);
+        node.setOnScrollFinished(e -> scrollGestureActive = false);
         node.setOnScroll(this::onScroll);
     }
 
@@ -188,8 +191,16 @@ public final class InputForwarder {
     }
 
     private void onScroll(ScrollEvent e) {
-        int[] p = mapper.toDevice(e.getX(), e.getY(), viewWidth.getAsDouble(), viewHeight.getAsDouble());
         double delta = e.getDeltaY();
+        if (delta == 0 && e.getDeltaX() != 0) {
+            return; // 纯横滑不改变竖向手势的落点或停止状态
+        }
+        // 触控板 deltaY 是内容的位移（正值向下），而 WheelGesture 正格向上拖动。
+        // macOS 可能不报告触点数，且惯性在 FINISHED 后到达。独立鼠标滚轮沿用原方向。
+        if (scrollGestureActive || e.isInertia() || e.getTouchCount() > 0) {
+            delta = -delta;
+        }
+        int[] p = mapper.toDevice(e.getX(), e.getY(), viewWidth.getAsDouble(), viewHeight.getAsDouble());
         log.debug("scroll delta={} scene=({},{}) -> device=({},{})", delta, e.getX(), e.getY(), p[0], p[1]);
         lastWheelX = p[0];
         lastWheelY = p[1];
@@ -241,20 +252,13 @@ public final class InputForwarder {
     /** 执行器线程：取走累计 tick 一次下发；执行中新到的 tick 由本轮尾部再调度承接。 */
     private void flushWheel() {
         try {
-            int ticks = pendingWheelTicks.getAndSet(0);
-            if (ticks != 0) {
-                int merged = Math.max(-MAX_WHEEL_MERGE, Math.min(MAX_WHEEL_MERGE, ticks));
-                int residue = ticks - merged;
-                if (residue != 0) {
-                    // 超出单次合并上限的 tick 放回队列由下一轮承接（此前直接丢弃 → 快滚少滚）
-                    while (true) {
-                        int cur = pendingWheelTicks.get();
-                        int next = (cur != 0 && (cur > 0) != (residue > 0)) ? residue : cur + residue;
-                        if (pendingWheelTicks.compareAndSet(cur, next)) {
-                            break;
-                        }
-                    }
-                }
+            // 只取走本次要发的格数，避免回填旧余量时覆盖刚到的反向手势。
+            int ticks, merged;
+            do {
+                ticks = pendingWheelTicks.get();
+                merged = Math.clamp(ticks, -MAX_WHEEL_MERGE, MAX_WHEEL_MERGE);
+            } while (!pendingWheelTicks.compareAndSet(ticks, ticks - merged));
+            if (merged != 0) {
                 controller.mouseWheel(lastWheelX, lastWheelY, merged);
             }
         } catch (RuntimeException ex) {

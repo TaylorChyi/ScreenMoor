@@ -8,6 +8,7 @@ import com.uniscrcpy.adapter.harmony.StubJar;
 import com.uniscrcpy.adapter.harmony.HosScrcpyBridge;
 import com.uniscrcpy.adapter.VideoConfig;
 import javafx.application.Platform;
+import javafx.event.EventType;
 import javafx.scene.input.MouseButton;
 import javafx.scene.input.MouseEvent;
 import javafx.scene.input.ScrollEvent;
@@ -18,6 +19,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -74,12 +77,20 @@ class InputForwarderTest {
         StubJar.clearLog();
     }
 
-    private static MouseEvent mouse(javafx.event.EventType<MouseEvent> type,
+    private static MouseEvent mouse(EventType<MouseEvent> type,
                                     double x, double y, MouseButton button) {
         return new MouseEvent(type, x, y, x, y, button, 1,
                 false, false, false, false,
                 button == MouseButton.PRIMARY, false, button == MouseButton.SECONDARY,
                 false, false, false, null);
+    }
+
+    private static ScrollEvent scroll(EventType<ScrollEvent> type, double dx, double dy,
+                                      int touches, boolean inertia) {
+        return new ScrollEvent(type, 600, 1400, 600, 1400,
+                false, false, false, false, false, inertia,
+                dx, dy, dx, dy, ScrollEvent.HorizontalTextScrollUnits.NONE, 0,
+                ScrollEvent.VerticalTextScrollUnits.NONE, 0, touches, null);
     }
 
     private static void onFx(javafx.event.Event event, Pane pane) throws InterruptedException {
@@ -152,28 +163,64 @@ class InputForwarderTest {
         assertThat(StubJar.log()).doesNotContain("mouseDown:mouseMiddle");
     }
 
-    @Test
-    @DisplayName("scroll 连滚 tick 合并：两次上滚合并为一次 mouseWheel(2) 下发")
-    void scroll_coalescesWheelTicks() throws Exception {
-        // 自持 controller：滚轮手势在 DeviceController 专用线程异步执行，断言前需排空
+    private String forwardScroll(ScrollEvent... events) throws Exception {
         DeviceController ctl = stubController();
-        Pane pane = new Pane();
-        new InputForwarder(ctl, new CoordinateMapper(1272, 2860),
-                () -> 1272, () -> 2860, controlExecutor).attach(pane);
-        ScrollEvent up = new ScrollEvent(ScrollEvent.SCROLL, 10, 20, 10, 20,
-                false, false, false, false, false, false,
-                0, 10, 0, 10, ScrollEvent.HorizontalTextScrollUnits.NONE, 1,
-                ScrollEvent.VerticalTextScrollUnits.NONE, 1, 0, null);
-        // 两个滚轮事件下发到鸿蒙侧，由内核拖动手势承接（不使用阻塞的 uitest drag）。
-        // 是否合并为一条取决于事件到达时上一次 flush 是否已完成，此处不作数量断言；
-        // 合并与余量承接由 DeviceControllerTest 覆盖。
-        onFx(up, pane);
-        onFx(up, pane);
+        Pane pane = paneWith(new InputForwarder(ctl, new CoordinateMapper(1272, 2860),
+                () -> 1272, () -> 2860, controlExecutor));
+        for (ScrollEvent event : events) {
+            onFx(event, pane);
+        }
         drainControlExecutor();
         ctl.drainWheelForTest();
-        assertThat(StubJar.log())
+        return StubJar.log();
+    }
+
+    @Test
+    @DisplayName("连续滚轮事件通过内核拖动下发")
+    void scroll_forwardsWheelTicks() throws Exception {
+        ScrollEvent up = scroll(ScrollEvent.SCROLL, 0, 10, 0, false);
+        assertThat(forwardScroll(up, up))
                 .contains("shell:uinput -T -m ")
                 .doesNotContain("uitest uiInput drag");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"-8, 1500, 1300", "8, 1300, 1500"})
+    @DisplayName("触控板双指滚动：手机拖动方向跟随内容位移，即使系统没有报告触点数")
+    void trackpadGesture_followsContentDelta(double dy, int fromY, int toY) throws Exception {
+        String log = forwardScroll(
+                scroll(ScrollEvent.SCROLL_STARTED, 0, 0, 0, false),
+                scroll(ScrollEvent.SCROLL, 0, dy, 0, false),
+                scroll(ScrollEvent.SCROLL_FINISHED, 0, 0, 0, false));
+        assertThat(log).contains("shell:uinput -T -m 600 " + fromY + " 600 " + toY + " -k");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"2, false, 1300, 1500", "0, true, 1300, 1500", "0, false, 1500, 1300"})
+    @DisplayName("触点和手势结束后的惯性保持触控板方向，独立滚轮保留原方向")
+    void scroll_afterGesture_distinguishesWheel(int touches, boolean inertia, int fromY, int toY)
+            throws Exception {
+        String log = forwardScroll(
+                scroll(ScrollEvent.SCROLL_STARTED, 0, 0, 0, false),
+                scroll(ScrollEvent.SCROLL_FINISHED, 0, 0, 0, false),
+                scroll(ScrollEvent.SCROLL, 0, 8, touches, inertia));
+        assertThat(log).contains("shell:uinput -T -m 600 " + fromY + " 600 " + toY + " -k");
+    }
+
+    @Test
+    @DisplayName("触控板纯左右滑动不向手机发送竖向拖动或停止信号")
+    void horizontalScroll_doesNotInterruptVerticalScroll() throws Exception {
+        InputForwarder forwarder = new InputForwarder(stubController(), new CoordinateMapper(1272, 2860),
+                () -> 1272, () -> 2860, controlExecutor);
+        var activity = new CountDownLatch(1);
+        forwarder.setActivityHook(activity::countDown);
+        Pane pane = paneWith(forwarder);
+        onFx(scroll(ScrollEvent.SCROLL, -8, 0, 2, false), pane);
+        onFx(scroll(ScrollEvent.SCROLL, 8, 0, 2, false), pane);
+        assertThat(activity.getCount()).isOne();
+        onFx(scroll(ScrollEvent.SCROLL, 0, 0, 2, false), pane);
+        assertThat(activity.getCount()).isZero();
+        drainControlExecutor();
     }
 
     @Test
@@ -195,10 +242,7 @@ class InputForwarderTest {
         Pane pane = new Pane();
         new InputForwarder(counting, new CoordinateMapper(1272, 2860),
                 () -> 1272, () -> 2860, controlExecutor).attach(pane);
-        ScrollEvent up = new ScrollEvent(ScrollEvent.SCROLL, 10, 20, 10, 20,
-                false, false, false, false, false, false,
-                0, 10, 0, 10, ScrollEvent.HorizontalTextScrollUnits.NONE, 1,
-                ScrollEvent.VerticalTextScrollUnits.NONE, 1, 0, null);
+        ScrollEvent up = scroll(ScrollEvent.SCROLL, 0, 10, 0, false);
         for (int i = 0; i < 5; i++) {
             onFx(up, pane);
         }

@@ -11,8 +11,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -136,6 +141,42 @@ class DeviceControllerTest {
         assertThat(StubJar.log())
                 .contains("shell:uinput -T -m 600 2518 600 340 -k 120 120")
                 .contains("shell:uinput -T -m 600 1796 600 1004 -k 120 120");
+    }
+
+    @Test
+    @DisplayName("执行中反向时丢弃旧方向余量，排空后释放手势线程")
+    void wheel_reversalDropsCarryAndReleasesWorker() throws Exception {
+        var commands = new CopyOnWriteArrayList<String>();
+        var worker = new CompletableFuture<Thread>();
+        var release = new CountDownLatch(1);
+        HdcClient hdc = new HdcClient(Path.of("/nonexistent-hdc")) {
+            @Override
+            public String shell(String sn, String command, long timeoutSec) {
+                commands.add(command);
+                worker.complete(Thread.currentThread());
+                try {
+                    release.await(timeoutSec, TimeUnit.SECONDS);
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                }
+                return "ok";
+            }
+        };
+        DeviceController ctl = new DeviceController(null, hdc, "SN99", new int[]{1272, 2860});
+        ctl.pinWheelScaleForTest(1.0);
+        Thread thread;
+        try {
+            ctl.mouseWheel(600, 1400, 15); // 首段 11 格执行中，剩余 4 格
+            thread = worker.get(5, TimeUnit.SECONDS);
+            ctl.mouseWheel(600, 1400, 2);
+            ctl.mouseWheel(600, 1400, -1);
+        } finally {
+            release.countDown();
+        }
+        assertThat(thread.join(Duration.ofSeconds(2))).isTrue();
+        assertThat(commands).containsExactly(
+                "uinput -T -m 600 2518 600 340 -k 120 120",
+                "uinput -T -m 600 1301 600 1499 -k 120 120");
     }
 
     @Test
