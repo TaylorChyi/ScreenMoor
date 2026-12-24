@@ -12,12 +12,20 @@ public final class PhoneFiles {
 
     private final HdcClient hdc;
     private final String serial;
+    private final MtpAccess mtp;
 
     public PhoneFiles(HdcClient hdc, String serial) {
+        this(hdc, serial, MtpAccess.SHARED);
+    }
+
+    PhoneFiles(HdcClient hdc, String serial, MtpAccess mtp) {
         this.hdc = java.util.Objects.requireNonNull(hdc);
+        this.mtp = mtp;
         if (serial == null || !serial.matches("[a-zA-Z0-9.:_-]+")) throw new IllegalArgumentException("设备标识无效");
         this.serial = serial;
     }
+
+    public static void connectionChanged() { MtpAccess.SHARED.detach(); }
 
     private static String path(String value) throws IOException {
         if (value == null || !value.startsWith(ROOT) || !(value.equals(ROOT) || value.startsWith(ROOT + "/")))
@@ -76,6 +84,19 @@ public final class PhoneFiles {
 
     public List<Entry> list(String folder) throws IOException {
         StringBuilder command = enterFolder(folder);
+        // The MTP root can also contain galleries and omit public directories.
+        // Keep the Docs root authoritative and verify each subfolder is public.
+        if (!ROOT.equals(folder)) {
+            List<Entry> entries = mtp.attempt(hdc, serial, device -> device.list(relative(folder)));
+            if (entries != null) {
+                // Firmware can silently omit public entries or add virtual folders.
+                // Check the direct, non-hidden regular file/directory count without
+                // transferring names twice. Mismatches fall through to the Docs list.
+                String count = shell(command + "find . -mindepth 1 -maxdepth 1 ! -name '.*' "
+                        + "\\( -type f -o -type d \\) -printf 1 | wc -c");
+                if (count.equals(Integer.toString(entries.size()))) return entries;
+            }
+        }
         command.append("find . -mindepth 1 -maxdepth 1 -printf '%P|%M|%s\\n' && echo PURA_FOLDER_DONE");
         String raw = run(60, "shell", command.toString()).replace("\r\n", "\n");
         String end = "PURA_FOLDER_DONE\n";
@@ -116,8 +137,20 @@ public final class PhoneFiles {
         return stamp;
     }
 
-    // Only a single bounded range travels via HDC. The random private block
-    // is removed after recv. The shell also expires it if the cable is pulled.
+    private static String relative(String absolute) {
+        return absolute.substring(ROOT.length() + 1);
+    }
+
+    private byte[] partial(String remote, long size, long offset, int count, boolean whole) throws IOException {
+        return mtp.attempt(hdc, serial, device -> {
+            // A 32-bit device can still serve the beginning of a very large video.
+            // Never cast an out-of-range offset or restart an explicit download at 4 GiB.
+            if (!device.supports(offset, count) || (whole && !device.supports(0, size))) return null;
+            int handle = device.file(relative(remote), size);
+            return device.read(handle, offset, count);
+        });
+    }
+
     public void readRange(String remote, String version, long offset, int count, Path local) throws IOException {
         path(remote);
         if (version == null || version.length() > 256 || !version.matches("[0-9]+[|][0-9]+[|][^|\\r\\n]+[|][^|\\r\\n]+"))
@@ -128,6 +161,16 @@ public final class PhoneFiles {
         if (offset < 0 || count <= 0 || count > 2 * 1024 * 1024 || offset > size - count)
             throw new IOException("文件读取范围无效");
 
+        byte[] data = partial(remote, size, offset, count, false);
+        if (data != null) {
+            // Revalidate the precise Docs path and version before exposing any bytes.
+            if (!version.equals(fileVersion(remote))) throw new IOException("文件已更改，请刷新后重试");
+            Files.createFile(local);
+            try { Files.write(local, data, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS); }
+            catch (IOException e) { Files.deleteIfExists(local); throw e; }
+            return;
+        }
+        // HDC fallback only pulls this block. The phone also expires it on cable removal.
         int slash = remote.lastIndexOf('/');
         String leaf = quote("./" + remote.substring(slash + 1));
         String block = "/data/local/tmp/screenmoor-" + java.util.UUID.randomUUID() + ".part";
@@ -173,14 +216,32 @@ public final class PhoneFiles {
         if (Files.exists(local, LinkOption.NOFOLLOW_LINKS)) throw new IOException("本地已有同名文件");
         Path parent = local.getParent();
         if (!Files.isDirectory(parent, LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(parent)) throw new IOException("本地文件夹无效");
+        if (Files.getFileStore(parent).getUsableSpace() < bytes) throw new IOException("Mac 可用空间不足");
         Path temp = Files.createTempFile(parent, ".phone-download-", ".part");
         try {
-            run(600, "file", "recv", remote, temp.toString());
+            if (!copyViaMtp(remote, bytes, temp)) {
+                if (Thread.currentThread().isInterrupted()) throw new IOException("操作已取消");
+                Files.write(temp, new byte[0], StandardOpenOption.TRUNCATE_EXISTING, LinkOption.NOFOLLOW_LINKS);
+                run(600, "file", "recv", remote, temp.toString());
+            }
             if (!Files.isRegularFile(temp, LinkOption.NOFOLLOW_LINKS) || Files.size(temp) != bytes
                     || !version.equals(fileVersion(remote))) throw new IOException("下载文件已改变，请重试");
             Files.move(temp, local); // default move refuses an existing destination
             return version;
         } finally { Files.deleteIfExists(temp); }
+    }
+
+    private boolean copyViaMtp(String remote, long size, Path temp) throws IOException {
+        try (var out = Files.newOutputStream(temp)) {
+            for (long offset = 0; offset < size;) {
+                int count = (int)Math.min(MtpDevice.BLOCK, size - offset);
+                byte[] data = partial(remote, size, offset, count, true);
+                if (data == null) return false;
+                out.write(data);
+                offset += count;
+            }
+            return true;
+        }
     }
 
     public void upload(Path localFile, String absoluteRemoteFolder) throws IOException {

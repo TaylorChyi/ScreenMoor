@@ -62,6 +62,10 @@ scripts/install-puralink.sh
 
 Enable developer options and USB debugging on one Huawei HarmonyOS phone. Use a USB data cable, approve this Mac, unlock and wait on the home screen. Automatic detection requires a physical HDC connection. ADB-only and wireless connections are excluded.
 
+在手机的 USB 连接方式中选「传输文件」，选错后拔线重连再选。投屏和浏览文件可同时使用。公共文件子目录、预览和下载优先用只读 MTP。HDC 负责投屏、公共根目录、路径与版本校验、写入及读取回退。若手机仅提供 32 位偏移，触及 4 GiB 及以上位置的预览块自动通过 HDC 读取。不要重置整台 USB 设备来恢复 MTP。
+
+Choose **File transfer** in the phone’s USB options. If another mode was selected, reconnect the cable and choose File transfer. Mirroring and browsing can run together. Public subfolders, previews and downloads prefer read-only MTP. HDC handles mirroring, the public root, path and version checks, writes and read fallback. On phones with 32-bit MTP offsets, preview blocks reaching or exceeding 4 GiB use HDC. Never reset the composite USB device to recover MTP.
+
 测试插线自动投屏时，先在手机桌面等待。启动前会检查锁屏状态和前台应用。手机锁定、微信在前台或前台应用未知时会等待。模拟器不会触发自动接入。手动结束投屏后，按 ⌘P 重开。
 
 To test automatic mirroring, start on the phone’s home screen. ScreenMoor waits if the phone is locked, WeChat is in the foreground or the foreground app is unknown. Emulators do not trigger automatic connection. After manually closing the mirror, press ⌘P to reopen it.

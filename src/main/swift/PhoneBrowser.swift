@@ -1133,6 +1133,7 @@ struct FilesPage: View {
         let source = folder, session = model.cacheID
         VStack(spacing: 0) {
             toolbar(listing)
+            usbFileGuide
             FileTable(files: listing.folders + listing.files, selection: $history.current.selection,
                       location: source + "\0" + query, activate: activate, save: save, receive: receive,
                       send: { file, url in
@@ -1199,6 +1200,33 @@ struct FilesPage: View {
             if let previewItem, selected != [previewItem.id] { cancelPreview() }
         }
         .onDisappear { cancelPreview() }
+    }
+
+    private var usbFileGuide: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: "cable.connector")
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(ink.blue)
+                .frame(width: 22)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(ui("USB 连接方式请选择「传输文件」",
+                        "Choose File transfer for the USB connection"))
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(ink.text)
+                Text(ui("如果选错，请拔下数据线重新连接，再选择「传输文件」。投屏和文件浏览可以同时使用。",
+                        "If you chose another mode, unplug and reconnect the cable, then select File transfer. Mirroring and file browsing work together."))
+                    .font(.system(size: 12))
+                    .foregroundStyle(ink.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 13).padding(.vertical, 10)
+        .background(ink.blue.opacity(scheme == .dark ? 0.12 : 0.07),
+                    in: RoundedRectangle(cornerRadius: 10))
+        .padding(.horizontal, 24).padding(.bottom, 10)
     }
 
     @ViewBuilder private func placeholder(_ listing: FileListing) -> some View {

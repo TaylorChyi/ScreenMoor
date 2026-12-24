@@ -152,6 +152,7 @@ public final class Workspace extends Application {
                 if (closing) return;
                 if (window != null) window.closeSession();
                 connectionId++;
+                PhoneFiles.connectionChanged();
                 stopSync();
                 report.attachment(current != null);
                 startupRetries = 0;
@@ -299,6 +300,7 @@ public final class Workspace extends Application {
 
     @Override public void stop() {
         closing = true;
+        PhoneFiles.connectionChanged();
         if (window != null) window.closeSession();
         stopSync();
         imports.shutdownNow();

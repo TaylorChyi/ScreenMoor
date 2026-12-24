@@ -90,7 +90,7 @@ Press ⌘⌫ to delete selected files. **Confirming deletes them permanently fro
 **Available as source only.** The app uses Chinese. The English demos use sample screens and data. You’ll need an Apple Silicon Mac running macOS 27, a Huawei phone running HarmonyOS and a USB data cable. We developed ScreenMoor on a Pura X. Other models still need testing.
 
 1. **Install ScreenMoor.** Follow the [build guide](AGENTS.md#setup) and supply the [Huawei components](AGENTS.md#components) separately.
-2. **Connect your phone.** Open ScreenMoor and enable USB debugging on your phone. Plug it in, unlock it and authorise this Mac.
+2. **Connect your phone.** Open ScreenMoor and enable USB debugging on your phone. Plug it in, unlock it, authorise this Mac and choose **File transfer** in the phone’s USB options. If you chose another mode, unplug and reconnect the cable, then select File transfer. You can now mirror the screen and browse files at the same time without reconnecting.
 3. **Try mirroring.** Return to the phone’s home screen. When it appears on your Mac, open an app and scroll with your mouse.
 
 To import photos automatically, [set up your System Photo Library](AGENTS.md#photos). You can skip this step for mirroring and file transfers.
