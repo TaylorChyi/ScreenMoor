@@ -377,6 +377,7 @@ final class DesktopModel: ObservableObject {
     @Published var sidebar = true
     @Published var transferring = false
     private var activeFileCopies = 0
+    let galleryCopy = PassthroughSubject<Void, Never>()
     private var batchTransferActive = false
     @Published var notice = ""
     @Published var detecting = false
@@ -750,6 +751,26 @@ final class DesktopModel: ObservableObject {
         return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
     }
 
+    func copyToFinder(_ items: [MediaAsset], session: UUID, change: Int) async {
+        guard session == cacheID, !transferring, !items.isEmpty else { return }
+        batchTransferActive = true
+        transferring = true
+        defer {
+            batchTransferActive = false
+            transferring = activeFileCopies > 0
+        }
+        do {
+            try await GalleryClipboard.copy(items, board: .general, change: change) { index, asset, url in
+                guard session == self.cacheID else { throw CancellationError() }
+                self.notice = ui("正在复制原件 \(index + 1)/\(items.count)…", "Copying originals \(index + 1)/\(items.count)…")
+                try await self.copyAsset(asset, to: url, session: session)
+            }
+            notice = ui("已复制 \(items.count) 项，可在访达按 ⌘V 粘贴", "Copied \(items.count). Press ⌘V in Finder to paste.")
+        } catch {
+            if session == cacheID { notice = error.localizedDescription }
+        }
+    }
+
     private func transfer(_ req: Request) async {
         guard !transferring else { return }
         // A partial upload can change a directory too.
@@ -859,6 +880,10 @@ final class DesktopModel: ObservableObject {
     func export(_ selection: [MediaAsset], to folder: URL) async {
         await transfer(Request(op: "export", items: selection.map(Request.Original.init), destination: folder.path))
     }
+    func copyAsset(_ asset: MediaAsset, to url: URL, session: UUID) async throws {
+        let _: Bool = try await query(Request(op: "export-one", items: [Request.Original(asset)], destination: url.path))
+        guard session == cacheID else { throw DesktopError(ui("手机连接已改变", "Phone connection changed")) }
+    }
     func upload(_ urls: [URL], to folder: String) async {
         await transfer(Request(op: "upload", folder: folder, paths: urls.map(\.path)))
     }
@@ -867,5 +892,51 @@ final class DesktopModel: ObservableObject {
     }
     func download(_ selection: [PhoneFile], from folder: String, to destination: URL) async {
         await transfer(Request(op: "download", folder: folder, paths: selection.map(\.name), destination: destination.path))
+    }
+}
+
+@MainActor
+enum GalleryClipboard {
+    static func copy(_ items: [MediaAsset], board: NSPasteboard, change: Int,
+                     write: (Int, MediaAsset, URL) async throws -> Void) async throws {
+        guard !items.isEmpty else { return }
+        let files = FileManager.default
+        let folder = files.temporaryDirectory.appendingPathComponent("ScreenMoor-copy-" + UUID().uuidString)
+        try files.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        var published = false
+        defer { if !published { try? files.removeItem(at: folder) } }
+        func checkClipboard() throws {
+            guard board.changeCount == change else {
+                throw DesktopError(ui("剪贴板已更改，已取消复制", "Copy cancelled because the clipboard changed."))
+            }
+        }
+        var urls: [NSURL] = []
+        for (index, asset) in items.enumerated() {
+            try checkClipboard()
+            guard DesktopModel.validFileComponent(asset.name) else {
+                throw DesktopError(ui("文件名无效", "Invalid filename"))
+            }
+            let original = folder.appendingPathComponent(asset.name)
+            var target = original
+            var suffix = 2
+            while files.fileExists(atPath: target.path) {
+                let stem = original.deletingPathExtension().lastPathComponent
+                target = folder.appendingPathComponent("\(stem) \(suffix)").appendingPathExtension(original.pathExtension)
+                suffix += 1
+            }
+            try await write(index, asset, target)
+            urls.append(target as NSURL)
+        }
+        try checkClipboard()
+        board.clearContents()
+        guard board.writeObjects(urls) else { throw DesktopError(ui("无法写入剪贴板", "Could not write to the clipboard.")) }
+        published = true
+        // Keep URLs valid for repeated pastes. Allow an in-flight Finder copy to finish.
+        let generation = board.changeCount
+        Task {
+            while board.changeCount == generation { try? await Task.sleep(for: .seconds(10)) }
+            try? await Task.sleep(for: .seconds(60))
+            try? files.removeItem(at: folder)
+        }
     }
 }

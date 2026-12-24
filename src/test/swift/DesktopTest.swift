@@ -146,6 +146,47 @@ enum DesktopTest {
         precondition(panel.origin(button: CGRect(x: 780, y: 50, width: 40, height: 32), in: size) == CGPoint(x: 588, y: 88))
     }
 
+    @MainActor static func checkGalleryClipboard() async throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let items = ["Camera", "Trips"].map {
+            MediaAsset(album: $0, name: "旅行.jpg", video: false, size: 1, modified: 1)
+        }
+        var selection = GallerySelection()
+        selection.select(0)
+        precondition(selection.originals(in: items, previewing: false) == [items[0]])
+        selection.select(1, modifiers: .command)
+        precondition(selection.originals(in: items, previewing: false) == items)
+        precondition(selection.originals(in: items, previewing: true) == [items[1]])
+        for batch in [[items[1]], items] {
+            var folder: URL?
+            defer { if let folder { try? FileManager.default.removeItem(at: folder) } }
+            try await GalleryClipboard.copy(batch, board: board, change: board.changeCount) { _, asset, url in
+                folder = url.deletingLastPathComponent()
+                try Data(asset.album.utf8).write(to: url)
+            }
+            let urls = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as! [URL]
+            precondition(urls.count == batch.count)
+            for (url, asset) in zip(urls, batch) {
+                let data = try Data(contentsOf: url)
+                precondition(data == Data(asset.album.utf8))
+            }
+            if batch.count == 2 { precondition(urls.last?.lastPathComponent == "旅行 2.jpg") }
+        }
+        var partial: URL?
+        do {
+            try await GalleryClipboard.copy(items, board: board, change: board.changeCount) { _, _, url in
+                partial = url
+                try Data([1]).write(to: url)
+                board.clearContents()
+                board.setString("new", forType: .string)
+            }
+            preconditionFailure()
+        } catch is DesktopError {
+            precondition(board.string(forType: .string) == "new" && !FileManager.default.fileExists(atPath: partial!.path))
+        }
+    }
+
     static func checkGallerySelection() {
         var selection = GallerySelection()
         selection.select(2)
@@ -196,6 +237,7 @@ enum DesktopTest {
         checkGalleryLayout()
         checkAlbumMenu()
         checkGallerySelection()
+        try await checkGalleryClipboard()
         let pipe = Pipe()
         let done = DispatchSemaphore(value: 0)
         DispatchQueue.global().async {

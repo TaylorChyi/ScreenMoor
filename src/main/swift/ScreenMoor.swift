@@ -108,6 +108,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         NSApp.mainMenu = bar
     }
 
+    @objc func copy(_ sender: Any?) {
+        guard window.isKeyWindow, model.page == .gallery else { return }
+        model.galleryCopy.send()
+    }
+
     @objc func toggleSidebar() { model.sidebar.toggle() }
     @objc func selectPage(_ item: NSMenuItem) { model.page = Page.allCases[item.tag]; model.notice = "" }
     @objc func startMirror() { model.action("start") }
@@ -118,6 +123,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         guard !model.transferring else { return false }
         let state = model.status
         switch item.action {
+        case #selector(NSText.copy(_:)): return window.isKeyWindow && model.page == .gallery && state.online
         case #selector(selectPage(_:)):
             item.state = model.page == Page.allCases[item.tag] ? .on : .off
             return item.tag == 0 || state.online

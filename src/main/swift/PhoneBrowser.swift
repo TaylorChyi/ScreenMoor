@@ -177,6 +177,14 @@ struct GallerySelection {
     private(set) var current: Int?
     private var anchor: Int?
 
+    func originals(in items: [MediaAsset], previewing: Bool) -> [MediaAsset] {
+        if previewing {
+            guard let current, items.indices.contains(current) else { return [] }
+            return [items[current]]
+        }
+        return indices.compactMap { items.indices.contains($0) ? items[$0] : nil }
+    }
+
     mutating func select(_ index: Int, modifiers: NSEvent.ModifierFlags = []) {
         if modifiers.contains(.shift), let anchor {
             if !modifiers.contains(.command) { indices.removeAll() }
@@ -639,6 +647,7 @@ struct GalleryPage: View {
             $0.size.width < (InterfaceSettings.shared.effectiveLanguage == .en ? 880 : 780)
         } action: { compact = $0 }
         .focusable().focusEffectDisabled().focused($focused)
+        .onReceive(model.galleryCopy) { copyOriginals(items) }
         .onKeyPress { event in
             handle(event.key, modifiers: event.modifiers, count: items.count)
         }
@@ -663,6 +672,15 @@ struct GalleryPage: View {
         reveal = selection.current
     }
 
+    private func copyOriginals(_ items: [MediaAsset]) {
+        guard !loading, error == nil, !model.transferring else { return }
+        let originals = selection.originals(in: items, previewing: previewing)
+        guard !originals.isEmpty else { return }
+        let session = model.cacheID
+        let change = NSPasteboard.general.changeCount
+        Task { await model.copyToFinder(originals, session: session, change: change) }
+    }
+
     private func handle(_ key: KeyEquivalent, modifiers: EventModifiers, count: Int) -> KeyPress.Result {
         guard !model.transferring, !loading, error == nil, count > 0 else { return .ignored }
         switch key {
@@ -673,6 +691,8 @@ struct GalleryPage: View {
             if previewing { previewing = false } else { selection = GallerySelection() }
         case .leftArrow, .rightArrow:
             move(key == .leftArrow ? -1 : 1, count: count, extend: !previewing && modifiers.contains(.shift))
+        case "c" where modifiers == .command:
+            copyOriginals(filtered)
         case "a" where modifiers.contains(.command) && !previewing:
             selection.selectAll(count: count)
         default: return .ignored

@@ -100,7 +100,7 @@ final class DesktopBridge {
     }
     void fail(Request q, String message) { send(new Reply(q.id(),null,message)); }
     static boolean transfer(Request q) {
-        return Set.of("export","upload","upload-gallery","download",
+        return Set.of("export","export-one","upload","upload-gallery","download",
                 "file-create","file-rename","file-move","file-delete").contains(q.op());
     }
     void submit(Request q, HdcClient hdc, String serial, Runnable done) {
@@ -147,6 +147,12 @@ final class DesktopBridge {
             }
             case "export" -> each(q.items(),item ->
                     gallery.download(item,Path.of(q.destination()).resolve(item.name())));
+            case "export-one" -> {
+                if (q.items()==null || q.items().size()!=1 || q.destination()==null)
+                    throw new IOException("导出参数无效");
+                gallery.download(q.items().getFirst(),Path.of(q.destination()));
+                yield true;
+            }
             case "download" -> each(q.paths(),name -> {
                 var component = PhoneMcp.component(name);
                 files.download(dir+"/"+component,Path.of(q.destination()).resolve(component));
