@@ -11,7 +11,7 @@
     -pending: #a56525;
     -fx-font-family: "PingFang SC Regular";
     -fx-font-size: 13px;
-    -fx-background-color: -paper;
+    -fx-background-color: -video;
 }
 .mirror:dark, .mirror-menu.night {
     -paper: #252525;
@@ -24,7 +24,10 @@
     -live: #64c398;
     -pending: #dcaa61;
 }
-.mirror .video, .mirror .waiting { -fx-background-color: -video; }
+.mirror .video, .mirror .waiting {
+    -fx-background-color: -video;
+    -fx-alignment: center;
+}
 .mirror .heading { -fx-text-fill: -ink; -fx-font-family: "PingFang SC Semibold"; -fx-font-size: 18px; }
 .mirror .hint, .mirror .connection, .mirror-menu .readout { -fx-text-fill: -muted; -fx-font-size: 12px; }
 .mirror .notice {
@@ -34,13 +37,19 @@
     -fx-padding: 8 12;
     -fx-effect: dropshadow(gaussian, rgba(0,0,0,0.18), 12, 0, 0, 2);
 }
-.mirror .mirror-bar {
-    -fx-padding: 0 10 0 16;
-    -fx-background-color: -paper;
-    -fx-border-color: -rule transparent transparent transparent;
-    -fx-border-width: 1 0 0 0;
+.mirror .mirror-topbar {
+    -fx-padding: 5 6 5 8;
+    -fx-background-color: rgba(22, 22, 24, 0.76);
+    -fx-background-radius: 18;
+    -fx-border-color: rgba(255,255,255,0.16);
+    -fx-border-radius: 18;
+    -fx-effect: dropshadow(gaussian, rgba(0,0,0,0.32), 12, 0, 0, 3);
 }
-.mirror .connection Circle { -fx-fill: -pending; }
+.mirror .connection {
+    -fx-text-fill: white;
+    -fx-padding: 0 6 0 2;
+}
+.mirror .connection Circle { -fx-fill: #e5a94f; }
 .mirror .connection:live Circle { -fx-fill: -live; }
 .mirror .mirror-tool {
     -fx-background-color: transparent;
@@ -54,9 +63,9 @@
     -fx-content-display: graphic-only;
     -fx-cursor: hand;
 }
-.mirror .mirror-tool:hover { -fx-background-color: -hover; }
-.mirror .mirror-tool:armed { -fx-background-color: -pressed; }
-.mirror .mirror-tool:focus-visible { -fx-border-color: -muted; -fx-border-radius: 8; }
+.mirror .mirror-tool:hover { -fx-background-color: rgba(255,255,255,0.14); }
+.mirror .mirror-tool:armed { -fx-background-color: rgba(255,255,255,0.22); }
+.mirror .mirror-tool:focus-visible { -fx-border-color: rgba(255,255,255,0.7); -fx-border-radius: 8; }
 .mirror .mirror-tool:disabled { -fx-opacity: 0.33; }
 .mirror .glyph {
     -fx-stroke: -ink;
@@ -65,6 +74,7 @@
     -fx-stroke-line-join: round;
     -fx-fill: transparent;
 }
+.mirror .mirror-topbar .glyph { -fx-stroke: white; }
 .mirror #more .glyph { -fx-stroke-width: 3.25; }
 .mirror-menu {
     -fx-background-radius: 12;

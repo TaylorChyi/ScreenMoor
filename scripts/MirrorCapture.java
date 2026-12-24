@@ -104,12 +104,17 @@ public final class MirrorCapture {
             localize(pane, language);
             save(pane, directory, key + "-about", width * 2, (height + ScreenMoorMirror.BAR_HEIGHT) * 2, language);
         }
+        var bar = pane.lookup(".mirror-topbar");
+        var frame = bar.localToScene(bar.getLayoutBounds());
+        if (Math.abs(frame.getCenterX() - width / 2.0) > 1 || frame.getMinY() < 8 || frame.getMaxY() > height)
+            throw new AssertionError("Misplaced floating toolbar " + frame);
         var tools = pane.lookupAll(".mirror-tool");
-        if (tools.size() != 6) throw new AssertionError("Missing controls");
+        if (tools.size() != 4) throw new AssertionError("Missing floating controls");
         for (var tool : tools) {
             var bounds = tool.localToScene(tool.getBoundsInLocal());
-            if (bounds.getMinX() < 0 || bounds.getMaxX() > width || Math.abs(bounds.getCenterY() - height - 25) > 1)
-                throw new AssertionError("Clipped or uneven toolbar " + bounds);
+            if (bounds.getMinX() < 0 || bounds.getMaxX() > width ||
+                    Math.abs(bounds.getCenterY() - frame.getCenterY()) > 1)
+                throw new AssertionError("Clipped or uneven floating toolbar " + bounds);
         }
         if (view.getLayoutBounds().getHeight() != height || view.getLayoutBounds().getWidth() != width)
             throw new AssertionError(view.getLayoutBounds());

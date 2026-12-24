@@ -20,7 +20,8 @@ import static com.uniscrcpy.util.I18n.t;
 
 /** ScreenMoor's USB viewer. All pointer coordinates stay local to the unpadded image. */
 final class ScreenMoorMirror extends VBox {
-    static final int BAR_HEIGHT = 50;
+    /** Apple-style mirroring keeps the phone canvas intact; controls float over its top edge. */
+    static final int BAR_HEIGHT = 0;
     private static final PseudoClass DARK = PseudoClass.getPseudoClass("dark");
     static final String STYLE = ScreenMoorMirror.class.getResource("/css/screenmoor-mirror.css").toExternalForm();
     private static final String BACK = "M13 3 L6 10 L13 17";
@@ -83,12 +84,9 @@ final class ScreenMoorMirror extends VBox {
         connection.setGraphicTextGap(7);
         connection.setTooltip(stateTip);
         connection.getStyleClass().add("connection");
-        connection.contentDisplayProperty().bind(javafx.beans.binding.Bindings.when(widthProperty().lessThan(332))
-                .then(ContentDisplay.GRAPHIC_ONLY).otherwise(ContentDisplay.LEFT));
-        var left = new Region();
-        var right = new Region();
-        HBox.setHgrow(left, Priority.ALWAYS);
-        HBox.setHgrow(right, Priority.ALWAYS);
+        // The floating control layer stays compact at every phone width. The
+        // detailed state remains available through the tooltip/accessibility label.
+        connection.setContentDisplay(ContentDisplay.GRAPHIC_ONLY);
         more = tool("mirror.more", MORE, this::toggleMenu);
         more.setId("more");
         controls.setAlignment(Pos.CENTER);
@@ -98,13 +96,21 @@ final class ScreenMoorMirror extends VBox {
         var rotate = tool("st.rotate", ROTATE, actions.onRotate());
         camera.disableProperty().bind(controls.disableProperty());
         rotate.disableProperty().bind(controls.disableProperty());
-        var bar = new HBox(4, connection, left, controls, right, camera, rotate, more);
+        // Keep the top layer to navigation + More, matching iPhone Mirroring's
+        // small two-button chrome. Screenshot/rotation remain in More and shortcuts.
+        var bar = new HBox(4, connection, controls, more);
         bar.setAlignment(Pos.CENTER_LEFT);
-        bar.getStyleClass().add("mirror-bar");
-        bar.setMinHeight(BAR_HEIGHT);
-        bar.setMaxHeight(BAR_HEIGHT);
-        bar.setPrefHeight(BAR_HEIGHT);
-        getChildren().addAll(display, bar);
+        bar.getStyleClass().add("mirror-topbar");
+        bar.setMaxSize(Region.USE_PREF_SIZE, Region.USE_PREF_SIZE);
+        StackPane.setAlignment(bar, Pos.TOP_CENTER);
+        StackPane.setMargin(bar, new javafx.geometry.Insets(36, 0, 0, 0));
+        placeholder.setPadding(new javafx.geometry.Insets(84, 8, 0, 8));
+        mark.visibleProperty().bind(display.heightProperty().greaterThan(280));
+        mark.managedProperty().bind(mark.visibleProperty());
+        hint.setWrapText(true);
+        hint.setTextAlignment(javafx.scene.text.TextAlignment.CENTER);
+        display.getChildren().add(bar);
+        getChildren().add(display);
         menu.getStyleClass().add("mirror-menu");
         menu.getScene().getStylesheets().add(STYLE);
         statistics.getStyleClass().add("readout");
@@ -171,7 +177,9 @@ final class ScreenMoorMirror extends VBox {
     }
 
     private void state(String text) {
-        connection.setText(text);
+        // The overlay uses the dot as its visual state; the full label remains
+        // available to VoiceOver and the tooltip without widening the capsule.
+        connection.setText("");
         connection.setAccessibleText(text);
         stateTip.setText(text);
     }
