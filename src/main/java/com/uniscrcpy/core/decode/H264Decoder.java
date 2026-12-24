@@ -63,6 +63,7 @@ public final class H264Decoder implements AutoCloseable {
     private BytePointer paramSetsRef;
 
     private SwsContext sws;
+    private MirrorColour colour;
     /** 零拷贝环形原生缓冲：解码直接写入，VideoFrame 持 IntBuffer 视图，省掉每帧 int[] 分配+拷贝。
      *  永不显式 deallocate：渲染/截图线程可能仍持有旧帧视图，显式释放 = use-after-free
      *  （14.5MB 属 mmap 大对象，释放后再读 = SIGSEGV 闪退）。统一交 JavaCPP Cleaner 随 GC 释放。 */
@@ -221,7 +222,7 @@ public final class H264Decoder implements AutoCloseable {
         int w = f.width();
         int h = f.height();
         int[] out = fitOut(w, h, maxOutW, maxOutH);
-        ensureScaler(w, h, f.format(), out[0], out[1]);
+        ensureScaler(w, h, MirrorColour.from(f), out[0], out[1]);
         ringIdx = (ringIdx + 1) % RING_SIZE;
         sws_scale(sws, f.data(), f.linesize(), 0, h, dstDataRing[ringIdx], dstLinesizeRing[ringIdx]);
         long pts = f.pts() == AV_NOPTS_VALUE ? -1 : f.pts();
@@ -241,8 +242,8 @@ public final class H264Decoder implements AutoCloseable {
     }
 
     @SuppressWarnings("unchecked")
-    private void ensureScaler(int w, int h, int srcFormat, int ow, int oh) {
-        if (sws != null && imgW == w && imgH == h && outW == ow && outH == oh) {
+    private void ensureScaler(int w, int h, MirrorColour source, int ow, int oh) {
+        if (sws != null && imgW == w && imgH == h && outW == ow && outH == oh && source.equals(colour)) {
             return;
         }
         if (sws != null) {
@@ -259,10 +260,14 @@ public final class H264Decoder implements AutoCloseable {
         imgH = h;
         outW = ow;
         outH = oh;
-        sws = sws_getContext(w, h, srcFormat, ow, oh, org.bytedeco.ffmpeg.global.avutil.AV_PIX_FMT_ARGB,
+        sws = sws_getContext(w, h, source.format(), ow, oh, org.bytedeco.ffmpeg.global.avutil.AV_PIX_FMT_ARGB,
                 SWS_BILINEAR, null, null, (org.bytedeco.javacpp.DoublePointer) null);
         if (sws == null) {
             throw new IllegalStateException("sws_getContext 失败");
+        }
+        colour = source;
+        if (!colour.apply(sws)) {
+            log.warn("Mirror colour conversion unavailable, using scaler defaults");
         }
         rgbaRing = new BytePointer[RING_SIZE];
         viewRing = new IntBuffer[RING_SIZE];

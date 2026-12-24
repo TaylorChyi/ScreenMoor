@@ -60,6 +60,7 @@ public final class H265Decoder implements AutoCloseable {
     private BytePointer paramSetsRef;
 
     private SwsContext sws;
+    private MirrorColour colour;
     /** 设备逻辑点基准（竖放，如 iPhone 12 mini 414x896；-1=不裁）。裁切目标由
      *  {@link #alignCrop} 按实际编码帧定标——编码倍率设备间不同（12 mini @2x、
      *  iPhone18,5 @3x），硬编码 ×2 会把 3x 流裁成 66% 放大画面（2026-12-07 实锤）。 */
@@ -368,15 +369,15 @@ public final class H265Decoder implements AutoCloseable {
             }
         }
         int[] out = H264Decoder.fitOut(w, h, maxOutW, maxOutH);
-        ensureScaler(w, h, f.format(), out[0], out[1]);
+        ensureScaler(w, h, MirrorColour.from(f), out[0], out[1]);
         ringIdx = (ringIdx + 1) % RING_SIZE;
         sws_scale(sws, f.data(), f.linesize(), 0, h, dstDataRing[ringIdx], dstLinesizeRing[ringIdx]);
         long pts = f.pts() == AV_NOPTS_VALUE ? -1 : f.pts();
         return new VideoFrame(out[0], out[1], viewRing[ringIdx], pts, -1);
     }
 
-    private void ensureScaler(int w, int h, int srcFormat, int ow, int oh) {
-        if (sws != null && imgW == w && imgH == h && outW == ow && outH == oh) {
+    private void ensureScaler(int w, int h, MirrorColour source, int ow, int oh) {
+        if (sws != null && imgW == w && imgH == h && outW == ow && outH == oh && source.equals(colour)) {
             return;
         }
         if (sws != null) {
@@ -391,11 +392,15 @@ public final class H265Decoder implements AutoCloseable {
         imgH = h;
         outW = ow;
         outH = oh;
-        sws = sws_getContext(w, h, srcFormat, ow, oh,
+        sws = sws_getContext(w, h, source.format(), ow, oh,
                 org.bytedeco.ffmpeg.global.avutil.AV_PIX_FMT_ARGB, SWS_BILINEAR, null, null,
                 (org.bytedeco.javacpp.DoublePointer) null);
         if (sws == null) {
             throw new IllegalStateException("sws_getContext 失败");
+        }
+        colour = source;
+        if (!colour.apply(sws)) {
+            log.warn("Mirror colour conversion unavailable, using scaler defaults");
         }
         rgbaRing = new BytePointer[RING_SIZE];
         viewRing = new IntBuffer[RING_SIZE];
