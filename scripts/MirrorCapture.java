@@ -263,10 +263,13 @@ public final class MirrorCapture {
         view.setOnMouseReleased(e -> touches.incrementAndGet());
         gesture(view, 100, 100, false);
         if (touches.get() != 3 || stage.getX() != 100) throw new AssertionError("Phone gesture intercepted");
-        move(pane.display, 3);
-        gesture(pane.lookup(".window-title"), width - 40, 24, false);
-        if (stage.getX() != 90 || touches.get() != 3) throw new AssertionError("Handle drag failed");
-        stage.setX(100);
+        for (double x : new double[]{96, width / 2.0, width - 40}) {
+            move(pane.display, 3);
+            gesture(pane.lookup(".window-title"), x, 16, false);
+            if (stage.getX() != 90 || touches.get() != 3)
+                throw new AssertionError("Title bar drag failed at x=" + x);
+            stage.setX(100);
+        }
         gesture(view, 100, 100, true);
         if (stage.getX() != 90 || touches.get() != 3) throw new AssertionError("Window move leaked to phone");
         gesture(view, width - 10, height - 10, false);

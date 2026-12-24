@@ -105,7 +105,6 @@
     -fx-background-radius: 16 16 0 0;
     -fx-padding: 0 9;
 }
-.mirror .window-grip { -fx-background-color: -rule; -fx-background-radius: 2; }
 .mirror .window-light {
     -fx-min-width: 23; -fx-pref-width: 23; -fx-max-width: 23;
     -fx-min-height: 26; -fx-pref-height: 26; -fx-max-height: 26;

@@ -280,7 +280,7 @@ final class ScreenMoorMirror extends VBox {
     private record Drag(boolean resize, double x, double y, double left, double top, double w, double h, double maxHeight) {}
     private Drag drag;
 
-    private boolean onGrip(MouseEvent e) {
+    private boolean onTitleBar(MouseEvent e) {
         return e.getSceneY() <= (titleBar.isVisible() ? TITLE_HEIGHT : HOT_EDGE);
     }
 
@@ -300,10 +300,7 @@ final class ScreenMoorMirror extends VBox {
         lights.setMaxWidth(USE_PREF_SIZE);
         lights.setAlignment(Pos.CENTER_LEFT);
         StackPane.setAlignment(lights, Pos.CENTER_LEFT);
-        var handle = new Region();
-        handle.getStyleClass().add("window-grip");
-        handle.setMaxSize(48, 4);
-        titleBar.getChildren().addAll(lights, handle);
+        titleBar.getChildren().add(lights);
     }
 
     private void zoom(Stage stage) {
@@ -338,16 +335,16 @@ final class ScreenMoorMirror extends VBox {
         scene.getAccelerators().put(new KeyCodeCombination(KeyCode.M, KeyCombination.SHORTCUT_DOWN),
                 () -> stage.setIconified(true));
         // Claim the whole gesture before the phone receives a touch-down.
-        display.addEventFilter(MouseEvent.MOUSE_MOVED, e -> display.setCursor(e.isAltDown() || onGrip(e)
+        display.addEventFilter(MouseEvent.MOUSE_MOVED, e -> display.setCursor(e.isAltDown() || onTitleBar(e)
                 ? Cursor.OPEN_HAND : resizeCorner(e) ? Cursor.SE_RESIZE : Cursor.DEFAULT));
         display.addEventFilter(MouseEvent.MOUSE_PRESSED, e -> {
             for (Node node = (Node) e.getTarget(); node != display; node = node.getParent()) {
                 if (node instanceof Button) return;
             }
-            boolean move = e.isAltDown() || onGrip(e);
+            boolean move = e.isAltDown() || onTitleBar(e);
             if (e.getButton() != MouseButton.PRIMARY || !(move || resizeCorner(e))) return;
             hideToolbar();
-            titleBar.setVisible(move && onGrip(e));
+            titleBar.setVisible(move && onTitleBar(e));
             var screens = Screen.getScreensForRectangle(e.getScreenX(), e.getScreenY(), 1, 1);
             var bounds = (screens.isEmpty() ? Screen.getPrimary() : screens.getFirst()).getVisualBounds();
             double maxHeight = Math.min(bounds.getMaxY() - stage.getY(),
