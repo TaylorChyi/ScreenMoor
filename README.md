@@ -1,31 +1,32 @@
-<h1 align="center">ScreenMoor</h1>
+<h1><a href="README.en.md"><img align="right" src="docs/media/nav-lang-zh.svg" alt="English"></a><img align="absmiddle" width="36" src="docs/media/screenmoor-icon.png" alt=""> ScreenMoor</h1>
 
-<p align="center">
-  <strong>在 Mac 上，接着用你的华为手机。</strong><br>
-  <a href="#mirror">投屏回消息</a> · <a href="#photos">自动导入原片</a> · <a href="#files">文件互传</a>
-</p>
+**一根 USB 线，连接华为鸿蒙手机和 Mac**
 
-<p align="center">
-  <a href="#start"><img src="docs/media/nav-setup-zh.svg" alt="安装与设置"></a>
-  <a href="README.en.md"><img src="docs/media/nav-lang-zh.svg" alt="English"></a>
+<p>
+  <a href="#mirror"><img align="absmiddle" src="docs/media/nav-mirror-zh.svg" alt="投屏反控"></a> 用 Mac 键鼠操作手机<br>
+  <a href="#photos"><img align="absmiddle" src="docs/media/nav-photos-zh.svg" alt="原片导入"></a> 自动存入 Apple「照片」<br>
+  <a href="#files"><img align="absmiddle" src="docs/media/nav-files-zh.svg" alt="文件互传"></a> 在访达和手机间双向拖放
 </p>
 
 ![12 秒看 ScreenMoor。连接华为手机，在 Mac 上横竖屏操作，再把原片导入「照片」。](docs/media/screenmoor.gif)
 
-<p align="center"><sub>鸿蒙手机 · USB · Apple Silicon · macOS 27<br>12 秒概览及下方演示均使用示例画面和数据。</sub></p>
+<p>
+  <a href="#start"><img align="right" src="docs/media/nav-setup-zh.svg" alt="安装指南"></a>
+  <sub>12 秒演示 · 示例画面与数据</sub>
+</p>
 
 <a name="mirror"></a>
 
-## 回消息，不用拿起手机
+## 投屏反控
 
-写文档时，朋友发来消息约周末见面。点开投屏窗口，**用 Mac 键盘回消息**，发完就能切回文档。
+**插线后，手机画面自动出现在 Mac 上。** 用鼠标打开手机应用、滚动页面，点进输入框就能用 Mac 键盘打字。
 
 ![在投屏窗口输入「周六见！」，再切到横屏，展开底栏菜单。](docs/media/demo-mirror-zh.gif)
 
 <details>
-<summary>自动投屏、截图和快捷键</summary>
+<summary>自动投屏条件和快捷键</summary>
 
-ScreenMoor 运行时，接上已授权的手机，解锁回到桌面即可自动投屏。用鼠标点按、滚动，用窗口底栏截图、旋转或返回。手机仍按原来的时间息屏。
+保持 ScreenMoor 运行，接上已授权的手机，解锁回到桌面即可自动投屏。在投屏窗口底栏可以截图、旋转画面或返回上一页。手机仍按原来的时间息屏。
 
 <kbd>⌘ 4</kbd> 手机投屏　 <kbd>⌘ P</kbd> 打开投屏　 <kbd>⌘ .</kbd> 结束投屏
 
@@ -33,22 +34,20 @@ ScreenMoor 运行时，接上已授权的手机，解锁回到桌面即可自动
 
 <a name="photos"></a>
 
-## 手机原片，自动导入相簿
+## 原片导入
 
-周末出游回来，把手机接上 Mac。打开 Apple「照片」，就能在 **「华为手机」相簿** 里找到新导入的照片和视频。
+[设置自动导入](AGENTS.md#photos)后，接上手机，新照片和视频的原件就会存入 Apple「照片」的 **「华为手机」相簿**。ScreenMoor 按内容查重。在手机上删除照片，Mac 上的副本仍然保留。
 
-[设置自动导入](AGENTS.md#photos)并允许完整访问后，ScreenMoor 会在连接时检查新内容，之后约每五分钟检查一次。原片按内容查重，删除不会同步到另一端。
-
-**只想取几张？** 在「手机图库」里选好，点「保存原件」就能存到 Mac，无需设置 Apple「照片」。
+**只想取几张？** 在「手机图库」选中照片，点「保存原件」，就能直接存到 Mac，无需授权访问 Apple「照片」。
 
 ![从手机图库保存一张原图，或在 Apple「照片」中查看自动导入的照片和视频。](docs/media/demo-photos-zh.gif)
 
 <details>
 <summary>预览、多选和查看导入进度</summary>
 
-按住 ⌘ 逐张选择，按住 ⇧ 连选。双击或按空格查看大图，用左右方向键翻看，按 Esc 返回。
+开启自动导入需要允许完整访问 Apple「照片」。连接期间约每五分钟检查一次。将指针移到侧栏「手机图库」上，点刷新按钮可立即检查，停留在按钮上可查看上次结果。
 
-将指针移到侧栏「手机图库」上，点击刷新按钮可更新图库并检查新项目。把指针停在按钮上可查看上次检查时间和结果。
+按住 ⌘ 多选，按住 ⇧ 连选。双击或按空格查看大图，用左右方向键翻看，按 Esc 返回。
 
 <kbd>⌘ 2</kbd> 手机图库　 <kbd>⌘ R</kbd> 立即检查或暂停导入
 
@@ -56,9 +55,9 @@ ScreenMoor 运行时，接上已授权的手机，解锁回到桌面即可自动
 
 <a name="files"></a>
 
-## 出门前，把行程单拖进手机
+## 文件互传
 
-把 PDF 从「访达」拖到「手机文件」的空白处，或直接拖到某个文件夹上。想把文件带回 Mac，拖回「访达」就行。**两边都保留原件，同名文件不会被覆盖。**
+把 PDF 从「访达」拖进「手机文件」里的下载文件夹。反过来，把手机里的文档拖回「访达」，就能在 Mac 上打开。**两边都保留原件，同名文件不会被覆盖。**
 
 ![把行程单 Trip.pdf 发到手机，再选中它，保存一份到 Mac。](docs/media/demo-files-zh.gif)
 
@@ -74,9 +73,9 @@ ScreenMoor 运行时，接上已授权的手机，解锁回到桌面即可自动
 
 <a name="start"></a>
 
-## 第一次连接
+## 从源码安装
 
-**目前仅提供源码。** 你需要一台运行 macOS 27 的 Apple Silicon Mac、一部华为鸿蒙手机和一根 USB 数据线。我们用 Pura X 做了实机开发，其他机型仍待验证。
+**目前仅提供源码。** 你需要运行 macOS 27 的 Apple Silicon Mac、华为鸿蒙手机和 USB 数据线。开发使用的真机是 Pura X，其他机型仍待验证。
 
 1. **安装 ScreenMoor**　按[构建指南](AGENTS.md#setup)准备环境，自行补齐[华为组件](AGENTS.md#components)，完成安装。
 2. **连接手机**　打开 ScreenMoor，在手机上开启 USB 调试，插线后解锁并允许这台 Mac 调试。
@@ -119,11 +118,11 @@ ScreenMoor 运行时，接上已授权的手机，解锁回到桌面即可自动
 <details>
 <summary><strong>反复连接会导入多份吗？删掉的照片会回来吗？</strong></summary>
 
-已有照片留在原来的相簿。下图的示例中，第一次导入三张照片和一个视频，再接上同一台手机，新增为零。
+ScreenMoor 会跳过内容相同的原件，已有照片留在原来的相簿。下图中，第一次导入三张照片和一个视频，重新连接后新增为零。
 
 ![示例导入结果。重新连接后已有四项，新增零项。](docs/media/demo-faq-zh.gif)
 
-ScreenMoor 保留导入记录。从 Mac 删除的照片可能不会再次自动导入。如果手机上还留着原件，可在「手机图库」里手动保存。
+两端的删除操作互不影响。ScreenMoor 保留导入记录，从 Mac 删除的照片可能不会再次自动导入。如果手机上还留着原件，可在「手机图库」里手动保存。
 
 </details>
 

@@ -1,31 +1,32 @@
-<h1 align="center">ScreenMoor</h1>
+<h1><a href="README.md"><img align="right" src="docs/media/nav-lang-en.svg" alt="中文"></a><img align="absmiddle" width="36" src="docs/media/screenmoor-icon.png" alt=""> ScreenMoor</h1>
 
-<p align="center">
-  <strong>Your Huawei phone on your Mac.</strong><br>
-  <a href="#mirror">Mirror</a> · <a href="#photos">Import originals</a> · <a href="#files">Transfer files</a>
-</p>
+**Use your Huawei phone on your Mac**
 
-<p align="center">
-  <a href="#start"><img src="docs/media/nav-setup-en.svg" alt="Setup guide"></a>
-  <a href="README.md"><img src="docs/media/nav-lang-en.svg" alt="简体中文"></a>
+<p>
+  <a href="#mirror"><img align="absmiddle" src="docs/media/nav-mirror-en.svg" alt="Mirror"></a> Use your Mac keyboard<br>
+  <a href="#photos"><img align="absmiddle" src="docs/media/nav-photos-en.svg" alt="Import"></a> Save to Apple Photos<br>
+  <a href="#files"><img align="absmiddle" src="docs/media/nav-files-en.svg" alt="Transfer"></a> Drag files both ways
 </p>
 
 ![A 12-second tour of ScreenMoor. Mirror a Huawei phone in portrait and landscape, then import originals into Apple Photos.](docs/media/screenmoor-en.gif)
 
-<p align="center"><sub>HarmonyOS · USB · Apple Silicon · macOS 27<br>Sample screens and data with English labels.<br>The app currently uses Chinese.</sub></p>
+<p>
+  <a href="#start"><img align="right" src="docs/media/nav-setup-en.svg" alt="Setup guide"></a>
+  <sub>HarmonyOS · USB · Demo</sub>
+</p>
 
 <a name="mirror"></a>
 
-## Reply on your Mac
+## Control your phone
 
-A friend texts about weekend plans while you’re writing a report. Click the mirrored phone window, **type your reply on your Mac keyboard** and switch straight back to your document.
+**Plug in over USB and your phone’s screen appears on your Mac.** Open apps and scroll with your mouse. Click a text field and type on your Mac keyboard.
 
 ![Type “See you Saturday!” in the mirror window, rotate to landscape and open the controls.](docs/media/demo-mirror-en.gif)
 
 <details>
-<summary>Automatic mirroring, screenshots and shortcuts</summary>
+<summary>Automatic mirroring and keyboard shortcuts</summary>
 
-With ScreenMoor running, connect your authorised phone, unlock it and return to the home screen. Mirroring starts automatically. Click and scroll with your mouse. Use the bottom bar to take a screenshot, rotate the view or go back. Your phone keeps its usual sleep timer.
+Automatic mirroring starts when ScreenMoor is running and your authorised phone is unlocked on the home screen. Use the bottom bar to take a screenshot, rotate the view or go back. Your phone keeps its usual sleep timer.
 
 <kbd>⌘ 4</kbd> Screen mirror　 <kbd>⌘ P</kbd> Open mirror　 <kbd>⌘ .</kbd> Stop mirroring
 
@@ -33,22 +34,20 @@ With ScreenMoor running, connect your authorised phone, unlock it and return to 
 
 <a name="photos"></a>
 
-## See new shots in Photos
+## Import originals
 
-Back from a weekend away? Plug in your phone and find your new photos and videos in the **“华为手机” (Huawei phone) album** in Apple Photos.
+[Set up automatic imports](AGENTS.md#photos) once. Each time you connect, new photos and videos go into the **“华为手机” (Huawei phone) album** in Apple Photos. ScreenMoor compares file contents to avoid duplicates. Deleting a photo on one device leaves the other copy intact.
 
-Once you [set up automatic imports](AGENTS.md#photos) and grant full Photos access, ScreenMoor checks on connection and about every five minutes after that. It compares file contents to avoid duplicates and never copies deletions between devices.
-
-**Just need a few shots?** Select them in Phone gallery and choose Save originals. You can save them straight to your Mac without setting up Apple Photos.
+**Only need a few?** Select them in Phone gallery and choose Save originals to copy them to your Mac without granting access to Apple Photos.
 
 ![Save one original from the phone gallery or find newly imported photos and videos in Apple Photos.](docs/media/demo-photos-en.gif)
 
 <details>
 <summary>Preview photos, select several and check progress</summary>
 
-⌘-click to pick individual items or ⇧-click to select a range. Double-click or press Space for a larger preview. Browse with the arrow keys and press Esc to return.
+Automatic imports require full Photos access. ScreenMoor checks about every five minutes while connected. Hover over Phone gallery in the sidebar and click Refresh to check now. Rest the pointer on the button to see the latest result.
 
-Hover over Phone gallery in the sidebar and click Refresh to reload the gallery and check for new items. Rest the pointer on the button to see when ScreenMoor last checked and what it found.
+⌘-click to pick individual items or ⇧-click to select a range. Double-click or press Space for a larger preview. Browse with the arrow keys and press Esc to return.
 
 <kbd>⌘ 2</kbd> Phone gallery　 <kbd>⌘ R</kbd> Check now or pause imports
 
@@ -56,9 +55,9 @@ Hover over Phone gallery in the sidebar and click Refresh to reload the gallery 
 
 <a name="files"></a>
 
-## Take a PDF with you
+## Transfer files
 
-Drag a PDF from Finder into Phone files. Drop it on a folder or in the empty space to copy it to the current folder. To copy a file back, drag it to Finder. **Originals stay put and no files are overwritten.**
+Drag a PDF from Finder into Phone files, or drag a document back to Finder to save it on your Mac. **Both devices keep their originals. Existing files are never overwritten.**
 
 ![Send Trip.pdf to the phone, select it in Phone files and save a copy on your Mac.](docs/media/demo-files-en.gif)
 
@@ -74,9 +73,9 @@ Double-click to open a folder or click the path at the bottom to go back up. Hov
 
 <a name="start"></a>
 
-## Connect for the first time
+## Build from source
 
-**Available as source only.** You’ll need an Apple Silicon Mac running macOS 27, a Huawei phone running HarmonyOS and a USB data cable. We developed ScreenMoor on a Pura X. Other models still need testing.
+**Available as source only.** The app uses Chinese. The English demos use sample screens and data. You’ll need an Apple Silicon Mac running macOS 27, a Huawei phone running HarmonyOS and a USB data cable. We developed ScreenMoor on a Pura X. Other models still need testing.
 
 1. **Install ScreenMoor.** Follow the [build guide](AGENTS.md#setup) and supply the [Huawei components](AGENTS.md#components) separately.
 2. **Connect your phone.** Open ScreenMoor and enable USB debugging on your phone. Plug it in, unlock it and authorise this Mac.
@@ -119,7 +118,7 @@ To launch ScreenMoor on connection even after you quit, [enable the login watche
 <details>
 <summary><strong>Will I get duplicates? Will deleted photos come back?</strong></summary>
 
-Existing photos stay in their original albums. Here the first import adds three photos and one video. Connecting the same phone again adds nothing.
+ScreenMoor skips matching originals and leaves existing photos in their albums. In this example, three photos and a video are imported the first time. Connecting the same phone again adds nothing.
 
 ![On reconnection, ScreenMoor recognises all four items and adds none.](docs/media/demo-faq-en.gif)
 

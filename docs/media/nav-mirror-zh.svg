@@ -1,6 +1,11 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="72" height="34" viewBox="0 0 72 34" role="img">
-  <title>投屏</title>
-  <rect x=".5" y=".5" width="71" height="33" rx="16.5" fill="#f5f4ef" stroke="#d9d7cf"/>
-  <g transform="translate(11 8)" stroke="#242421" stroke-width="1.55" stroke-linejoin="round" stroke-linecap="round" fill="none"><rect x="1.5" y="2.75" width="15" height="10.5" rx="2"/><path d="M6 16h6m-3-3v3m2-6L9 8l-1.5 1.5L6 8"/></g>
-  <text x="48" y="21.8" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, PingFang SC, Noto Sans CJK SC, Helvetica, Arial, sans-serif" font-weight="600" font-size="13.5" fill="#242421">投屏</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="98" height="33" viewBox="0 0 98 33" role="img">
+  <title>投屏反控</title>
+  <style>
+    svg { color: #23262a }
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans CJK SC", sans-serif }
+    @media (prefers-color-scheme: dark) { svg { color: #f0f3f6 } }
+  </style>
+  <g transform="translate(1 7.5)" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round" fill="none"><rect x="1.5" y="2.75" width="15" height="10.5" rx="2"/><path d="M6 16h6m-3-3v3m2-6L9 8l-1.5 1.5L6 8"/></g>
+  <text x="26" y="21.5" font-size="14" font-weight="600" fill="currentColor">投屏反控</text>
+  <path d="M94 10v13" stroke="currentColor" stroke-opacity=".22"/>
 </svg>
