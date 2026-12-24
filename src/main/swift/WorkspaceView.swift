@@ -520,7 +520,7 @@ struct WorkspaceView: View {
                 ink.line.frame(width: 1)
             }
             VStack(spacing: 0) {
-                if model.page != .gallery || !model.sidebar {
+                if !model.sidebar || (model.page != .gallery && model.page != .files) {
                     titleBar
                 }
                 Group {
