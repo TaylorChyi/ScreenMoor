@@ -388,6 +388,21 @@ private struct PreviewIcon: View {
         .accessibilityHidden(true)
     }
 
+    // Build the rounded glyph once in local coordinates, centred on its pivot.
+    private static let play: Path = {
+        let top = CGPoint(x: -3.5, y: -6)
+        let tip = CGPoint(x: 7, y: 0)
+        let bottom = CGPoint(x: -3.5, y: 6)
+        let radius: CGFloat = 1.25
+        var path = Path()
+        path.move(to: CGPoint(x: top.x, y: 0))
+        path.addArc(tangent1End: top, tangent2End: tip, radius: radius)
+        path.addArc(tangent1End: tip, tangent2End: bottom, radius: radius)
+        path.addArc(tangent1End: bottom, tangent2End: top, radius: radius)
+        path.closeSubpath()
+        return path
+    }()
+
     private func artwork(lift: Double, swing: Double) -> some View {
         let ink = Ink(dark: scheme == .dark)
         let line = GraphicsContext.Shading.color(ink.text.opacity(ink.dark ? 0.48 : 0.42))
@@ -397,16 +412,8 @@ private struct PreviewIcon: View {
             let frame = CGRect(x: -15, y: -11, width: 30, height: 22)
             context.stroke(Path(roundedRect: frame, cornerRadius: 4.5), with: line, lineWidth: 1.7)
             if video {
-                // Keep the triangle’s centroid at the origin as it rocks.
                 context.rotate(by: .degrees(swing))
-                let scale = 1 + 0.25 * lift
-                context.scaleBy(x: scale, y: scale)
-                var play = Path()
-                play.move(to: CGPoint(x: -3, y: -5))
-                play.addLine(to: CGPoint(x: 6, y: 0))
-                play.addLine(to: CGPoint(x: -3, y: 5))
-                play.closeSubpath()
-                context.fill(play, with: line)
+                context.fill(Self.play, with: line)
             } else {
                 var hills = Path()
                 hills.move(to: CGPoint(x: -11, y: 6))
