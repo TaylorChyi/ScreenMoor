@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 class PhotoSyncTest {
@@ -48,6 +49,11 @@ class PhotoSyncTest {
         assertFalse(two.known(PhotoSync.key("phone-one",new Asset(a.album(),a.name(),3,124))));
         assertFalse(two.known(PhotoSync.key("phone-two",a)));
         assertTrue(two.confirmed(hash));
+        assertEquals(hash, DesktopBridge.galleryMedia(List.of(a),"phone-one",file).getFirst().receipt());
+        assertNull(DesktopBridge.galleryMedia(List.of(a),"phone-two",file).getFirst().receipt());
+        assertNull(DesktopBridge.galleryMedia(List.of(a),"phone-one",tmp).getFirst().receipt());
+        var changed = new Asset(a.album(),a.name(),a.size(),125);
+        assertNull(DesktopBridge.galleryMedia(List.of(changed),"phone-one",file).getFirst().receipt());
         assertFalse(Files.readString(file).contains(a.name()));
         assertFalse(Files.readString(file).contains("phone-one"));
     }

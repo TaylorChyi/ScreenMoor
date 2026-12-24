@@ -32,12 +32,20 @@ class DesktopBridgeTest {
         var assets = List.of(new Asset("Camera", "test.jpg", 10, 1));
         try {
             bridge.offerScan(1, assets);
-            assertSame(assets, bridge.takeScan(1, System.nanoTime()));
+            var fresh = bridge.takeScan(1, System.nanoTime());
+            assertSame(assets, fresh.items());
+            assertFalse(fresh.needsRefresh(System.nanoTime()));
             assertNull(bridge.takeScan(1, System.nanoTime()));
             bridge.offerScan(1, assets);
             assertNull(bridge.takeScan(2, System.nanoTime()));
             bridge.offerScan(2, assets);
-            assertNull(bridge.takeScan(2, System.nanoTime() + 9_000_000_000L));
+            long later = System.nanoTime() + 9_000_000_000L;
+            var snapshot = bridge.takeScan(2, later);
+            assertSame(assets, snapshot.items());
+            assertTrue(snapshot.needsRefresh(later));
+            assertNull(bridge.takeScan(2, later));
+            bridge.offerScan(2, assets);
+            assertNull(bridge.takeScan(2, System.nanoTime() + 61_000_000_000L));
             bridge.offerScan(2, assets);
             bridge.discardScan();
             assertNull(bridge.takeScan(2, System.nanoTime()));

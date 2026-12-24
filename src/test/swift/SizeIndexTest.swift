@@ -31,5 +31,25 @@ struct SizeIndexTest {
         try Data("truncated".utf8).write(to:file)
         precondition(!SizeIndex(file: file).canSkip(key,[2]))
         print("SizeIndex persistence, invalidation, missing metadata, privacy, and recovery PASS")
+
+        let matches = root.appendingPathComponent("matches")
+        let hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        let token = PreviewProofs.token(id, date, hash)
+        var proofs = PreviewProofs(file: matches)
+        precondition(PreviewProofs.matches(Data("abc".utf8), hash))
+        precondition(!PreviewProofs.matches(Data("abd".utf8), hash))
+        precondition(!proofs.contains(token))
+        proofs.remember(token)
+        proofs.remember(token)
+        let saved = try Data(contentsOf: matches)
+        precondition(saved == token && saved.count == 32)
+        proofs = PreviewProofs(file: matches)
+        precondition(proofs.contains(token))
+        precondition(!proofs.contains(PreviewProofs.token(id, date.addingTimeInterval(1), hash)))
+        precondition(!proofs.contains(PreviewProofs.token(id, date, "other")))
+        precondition(!proofs.contains(PreviewProofs.token("other", date, hash)))
+        try saved.dropLast().write(to: matches)
+        precondition(!PreviewProofs(file: matches).contains(token))
+        print("Photo preview content check, privacy, invalidation and truncated cache PASS")
     }
 }

@@ -15,9 +15,9 @@ for name in ('DesktopModel', 'WorkspaceView', 'PhoneBrowser', 'FileTable'):
         old = 'try? await query(Request(op: developer ? "developer-metrics" : "metrics"))'
         assert text.count(old) == 1
         text = text.replace(old, 'DemoData.metrics')
-        old = 'func gallery() async throws -> [MediaAsset] { try await query(Request(op: "gallery")) }'
-        assert text.count(old) == 1
-        text = text.replace(old, 'func gallery() async throws -> [MediaAsset] { DemoData.assets }')
+        start = text.index('    func gallery(showSnapshot:')
+        end = text.index('\n    func files(', start)
+        text = text[:start] + '    func gallery(showSnapshot: ([MediaAsset]) -> Void) async throws -> [MediaAsset] { DemoData.assets }' + text[end:]
         old = 'func files(_ folder: String) async throws -> [PhoneFile] { try await query(Request(op: "files", folder: folder)) }'
         assert text.count(old) == 1
         text = text.replace(old, 'func files(_ folder: String) async throws -> [PhoneFile] { folder.isEmpty ? DemoData.files : [] }')

@@ -25,8 +25,25 @@ final class DesktopBridge {
     record State(long session, String model, boolean online, boolean supported, boolean multiple,
                  boolean waiting, String mirror, String photos, boolean syncing, String checked, Details details) {}
     record Reply(long id, Object value, String error) {}
-    record Media(String album, String name, long size, long modified, boolean video) {
-        Media(Asset a) { this(a.album(),a.name(),a.size(),a.modified(),a.video()); }
+    record Media(String album, String name, long size, long modified, boolean video, String receipt) {
+        Media(Asset a, String receipt) { this(a.album(),a.name(),a.size(),a.modified(),a.video(),receipt); }
+        Media(Asset a) { this(a,null); }
+    }
+
+    // Only the private desktop pipe receives a content digest. Never trust a
+    // filename alone to identify a previously imported picture on this Mac.
+    static List<Media> galleryMedia(List<Asset> items, String serial, Path receipts) {
+        try {
+            var log = new PhotoSync.Receipts(receipts);
+            var result = new ArrayList<Media>(items.size());
+            for (var item : items) {
+                var hash = item.video() ? null : log.original(PhotoSync.key(serial,item));
+                result.add(new Media(item,hash));
+            }
+            return result;
+        } catch (Exception unavailable) {
+            return items.stream().map(Media::new).toList();
+        }
     }
     static final JsonMapper JSON = JsonMapper.builder().build();
     private final PrintStream pipe = System.out;
@@ -39,17 +56,20 @@ final class DesktopBridge {
     // PhotoSync already lists the public gallery on attachment. Offer that
     // completed scan once to the browser, without waiting for the import.
     // Access this slot only from the JavaFX command loop.
-    private record Scan(long session, long time, List<Asset> items) {}
+    record Gallery(List<Media> items, boolean recheck) {}
+    record Scan(long session, long time, List<Asset> items) {
+        boolean needsRefresh(long now) { return now - time >= TimeUnit.SECONDS.toNanos(8); }
+    }
     private Scan scan;
     void offerScan(long session, List<Asset> items) {
         scan = new Scan(session, System.nanoTime(), items);
     }
     void discardScan() { scan = null; }
-    List<Asset> takeScan(long session, long now) {
+    Scan takeScan(long session, long now) {
         var candidate = scan;
         discardScan();
         return candidate != null && candidate.session() == session
-                && now - candidate.time() < TimeUnit.SECONDS.toNanos(8) ? candidate.items() : null;
+                && now - candidate.time() < TimeUnit.SECONDS.toNanos(60) ? candidate : null;
     }
 
     // Metrics remain serial so the hardware report is read once per session.
@@ -91,9 +111,16 @@ final class DesktopBridge {
         };
         worker.submit(() -> {
             try {
-                var result = recent != null ? recent.stream().map(Media::new).toList()
-                        : DeviceMetrics.isQuery(q.op()) ? metrics(q, hdc, serial)
-                        : perform(q,new PhoneGallery(hdc,serial),new PhoneFiles(hdc,serial));
+                Object result;
+                if ("gallery".equals(q.op())) {
+                    var assets = recent != null ? recent.items() : new PhoneGallery(hdc,serial).displayList();
+                    var items = galleryMedia(assets, serial, PhotoSync.ROOT.resolve("imported.sha256"));
+                    result = new Gallery(items, recent != null && recent.needsRefresh(System.nanoTime()));
+                } else if (DeviceMetrics.isQuery(q.op())) {
+                    result = metrics(q, hdc, serial);
+                } else {
+                    result = perform(q,new PhoneGallery(hdc,serial),new PhoneFiles(hdc,serial));
+                }
                 send(new Reply(q.id(),result,null));
             } catch (Exception e) {
                 fail(q,reason(e));
@@ -108,7 +135,6 @@ final class DesktopBridge {
     static Object perform(Request q, PhoneGallery gallery, PhoneFiles files) throws IOException {
         String dir = PhoneMcp.folder(q.folder()==null ? "" : q.folder());
         return switch (q.op()) {
-            case "gallery" -> gallery.displayList().stream().map(Media::new).toList();
             case "files" -> files.list(dir).stream().sorted(Comparator.comparing(PhoneFiles.Entry::directory)
                     .reversed().thenComparing(PhoneFiles.Entry::name,String.CASE_INSENSITIVE_ORDER)).toList();
             case "preview" -> {

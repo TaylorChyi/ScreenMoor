@@ -356,6 +356,7 @@ final class DesktopModel: ObservableObject {
     private(set) var cacheID = UUID()
     let folderIndex = BrowserIndex<PhoneFile>()
     let galleryIndex = BrowserIndex<MediaAsset>()
+    var importedPreviews: any ImportedPreviewSource = ImportedPreviews()
     private(set) lazy var previews = makePreviews()
     private func makePreviews() -> PreviewStore {
         PreviewStore { [weak self, cacheID] asset, edge in
@@ -422,6 +423,7 @@ final class DesktopModel: ObservableObject {
         folderIndex.clear()
         galleryIndex.clear()
         previews = makePreviews()
+        importedPreviews = ImportedPreviews()
         imageSources.removeAllObjects()
         versionTaps = 0
         metrics = nil
@@ -598,7 +600,24 @@ final class DesktopModel: ObservableObject {
         metrics = snapshot
     }
 
-    func gallery() async throws -> [MediaAsset] { try await query(Request(op: "gallery")) }
+    private struct GalleryReply: Decodable {
+        let items: [MediaAsset]
+        let recheck: Bool
+    }
+
+    func gallery(showSnapshot: ([MediaAsset]) -> Void) async throws -> [MediaAsset] {
+        // Refresh the Photos snapshot alongside each fresh USB index.
+        importedPreviews = ImportedPreviews()
+        let session = cacheID
+        let first: GalleryReply = try await query(Request(op: "gallery"))
+        try Task.checkCancellation()
+        guard session == cacheID else { throw CancellationError() }
+        if !first.recheck { return first.items }
+        // A connection scan is single-use. The next request reads the device.
+        showSnapshot(first.items)
+        let latest: GalleryReply = try await query(Request(op: "gallery"))
+        return latest.items
+    }
     func files(_ folder: String) async throws -> [PhoneFile] { try await query(Request(op: "files", folder: folder)) }
 
     // Only retain a small working set of compressed bytes in memory for switching
@@ -630,6 +649,11 @@ final class DesktopModel: ObservableObject {
     func preview(_ asset: MediaAsset, edge: Int) async throws -> NSImage {
         let session = cacheID
         let key = asset.id as NSString
+        if edge == PreviewStore.tileEdge, asset.receipt != nil, imageSources.object(forKey: key) == nil {
+            let tile = await importedPreviews.thumbnail(asset, edge: edge)
+            guard session == cacheID else { throw CancellationError() }
+            if let tile { return tile }
+        }
         let cg: CGImage
         if let bytes = imageSources.object(forKey: key) as Data? {
             cg = try await Task.detached(priority: .userInitiated) {

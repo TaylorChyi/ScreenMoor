@@ -27,24 +27,28 @@ final class PhotoSync {
     }
 
     static final class Receipts {
-        private final Set<String> ids = new HashSet<>(), hashes = new HashSet<>();
+        private static final java.util.regex.Pattern ROW = java.util.regex.Pattern.compile("[0-9a-f]{64} [0-9a-f]{64}");
+        private final Map<String, String> originals = new HashMap<>();
+        private final Set<String> hashes = new HashSet<>();
         private final Path path;
         Receipts(Path path) throws IOException {
             this.path = path;
             if (Files.exists(path,LinkOption.NOFOLLOW_LINKS)) {
                 if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) throw new IOException();
                 try (var lines = Files.lines(path)) {
-                    lines.filter(line -> line.matches("[0-9a-f]{64} [0-9a-f]{64}")).forEach(line -> {
-                        ids.add(line.substring(0,64)); hashes.add(line.substring(65));
+                    lines.filter(ROW.asMatchPredicate()).forEach(line -> {
+                        originals.put(line.substring(0,64), line.substring(65));
+                        hashes.add(line.substring(65));
                     });
                 }
             }
         }
-        boolean known(String id) { return ids.contains(id); }
+        boolean known(String id) { return originals.containsKey(id); }
+        String original(String id) { return originals.get(id); }
         boolean confirmed(String hash) { return hashes.contains(hash); }
         void record(String id, String hash) throws IOException {
             Files.writeString(path,id+" "+hash+"\n",StandardOpenOption.CREATE,StandardOpenOption.APPEND,LinkOption.NOFOLLOW_LINKS);
-            ids.add(id); hashes.add(hash);
+            originals.put(id,hash); hashes.add(hash);
         }
     }
 

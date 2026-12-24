@@ -46,6 +46,7 @@ final class Library {
     private var byName = [String: [PHAssetResource]]()
     private var processed = Set<String>()
     private var verified = Set<String>()
+    private lazy var previews = PreviewProofs()
 
     static func collection() -> PHAssetCollection? {
         let albums = PHAssetCollection.fetchAssetCollections(with: .album, subtype: .albumRegular, options: nil)
@@ -156,7 +157,10 @@ final class Library {
                 album = PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [id], options: nil).firstObject
             }
             guard let id = assetID,
-                  PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject != nil else { return "unverified" }
+                  let imported = PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject else { return "unverified" }
+            if !item.video, let date = imported.modificationDate {
+                previews.remember(PreviewProofs.token(id, date, item.digest))
+            }
             verified.insert(item.digest)
             return "added"
         } catch {

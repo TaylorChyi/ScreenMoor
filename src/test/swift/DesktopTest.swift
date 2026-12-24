@@ -1,5 +1,6 @@
 import SwiftUI
 import Foundation
+import CryptoKit
 
 @main
 enum DesktopTest {
@@ -223,6 +224,7 @@ enum DesktopTest {
         try checkFileListing()
         try await checkBrowserIndex()
         await checkPreviews()
+        try await checkImportedPreviews()
         precondition(m.shutdown {} == true)
         print("ScreenMoor desktop, USB attachment, session isolation and ImageIO: PASS")
     }
@@ -264,6 +266,42 @@ enum DesktopTest {
         model.attachment(0)
         precondition(index.cached("32") == nil)
         print("Folder index: 100 round trips with zero extra loads, expiry and invalidation PASS")
+    }
+
+    private actor SampleAlbum: ImportedPreviewSource {
+        let bytes: Data
+        private(set) var lookups = 0
+        init(_ bytes: Data) { self.bytes = bytes }
+        func thumbnail(_ item: MediaAsset, edge: Int) async -> NSImage? {
+            lookups += 1
+            return ImportedPreviews.verifiedThumbnail(bytes, digest: item.receipt ?? "", edge: edge)
+        }
+    }
+
+    @MainActor private static func checkImportedPreviews() async throws {
+        let data = try Data(contentsOf: URL(fileURLWithPath: "src/main/resources/icon.png"))
+        let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        let model = DesktopModel()
+        let album = SampleAlbum(data)
+        model.importedPreviews = album
+        var photo = MediaAsset(album: "Camera", name: "sample.png", video: false, size: Int64(data.count),
+                               modified: 42, receipt: digest)
+        // With no USB pipe, only a verified local tile can succeed. Detail,
+        // missing receipts and incorrect matches must take the USB route.
+        let tile = try await model.preview(photo, edge: PreviewStore.tileEdge)
+        precondition(max(tile.size.width, tile.size.height) <= CGFloat(PreviewStore.tileEdge))
+        let detail = try? await model.preview(photo, edge: PreviewStore.detailEdge)
+        photo.receipt = nil
+        let missing = try? await model.preview(photo, edge: PreviewStore.tileEdge)
+        let requests = await album.lookups
+        precondition(detail == nil && missing == nil && requests == 1)
+        photo.receipt = String(repeating: "0", count: 64)
+        let wrong = try? await model.preview(photo, edge: PreviewStore.tileEdge)
+        let attempts = await album.lookups
+        precondition(wrong == nil && attempts == 2)
+        model.attachment(0)
+        precondition(model.importedPreviews is ImportedPreviews)
+        print("Local tile, full preview over USB, mismatch fallback and disconnect PASS")
     }
 
     @MainActor private static func checkPreviews() async {

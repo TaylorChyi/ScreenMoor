@@ -30,7 +30,7 @@ mkdir -p "$app/Contents/Helpers"
 # The Finder entry is native. Keep the bundled JVM behind a private pipe for the device SDK.
 mv "$app/Contents/MacOS/ScreenMoor" "$app/Contents/MacOS/ScreenMoorCore"
 mv "$app/Contents/app/ScreenMoor.cfg" "$app/Contents/app/ScreenMoorCore.cfg"
-xcrun swiftc -O -D DESKTOP src/main/swift/{USBWatch,DesktopModel,PhoneBrowser,FileTable,ScreenMoorMark,WorkspaceView,ScreenMoor}.swift -o "$app/Contents/MacOS/ScreenMoor"
+xcrun swiftc -O -D DESKTOP src/main/swift/{USBWatch,SizeIndex,ImportedPreviews,DesktopModel,PhoneBrowser,FileTable,ScreenMoorMark,WorkspaceView,ScreenMoor}.swift -o "$app/Contents/MacOS/ScreenMoor"
 xcrun swiftc -parse-as-library -O src/main/swift/USBWatch.swift -o "$app/Contents/Helpers/USBWatch"
 codesign --force --sign - --identifier com.taylorchyi.puralink.watch "$app/Contents/Helpers/USBWatch"
 codesign --force --sign - --identifier com.taylorchyi.puralink.core "$app/Contents/MacOS/ScreenMoorCore"

@@ -11,6 +11,7 @@ struct MediaAsset: Codable, Hashable, Identifiable {
     let video: Bool
     let size: Int64
     let modified: Int64
+    var receipt: String? = nil
 
     var date: Date { Date(timeIntervalSince1970: TimeInterval(modified)) }
     var canPreview: Bool { !video && size <= 64 * 1024 * 1024 }
@@ -790,7 +791,14 @@ struct GalleryPage: View {
         error = nil
         defer { if !Task.isCancelled && session == model.cacheID { loading = false } }
         do {
-            let result = try await index.read("") { try await model.gallery() }
+            let result = try await index.read("") {
+                try await model.gallery { snapshot in
+                    if assets.isEmpty && !snapshot.isEmpty {
+                        display(snapshot)
+                        loading = false
+                    }
+                }
+            }
             guard !Task.isCancelled, session == model.cacheID else { return }
             display(result)
         } catch is CancellationError {
