@@ -189,7 +189,7 @@ struct DeviceMetrics: Decodable, Equatable {
     }
 
     var hasDisplay: Bool { (width != nil && height != nil) || refreshRate != nil || foldDescription != nil }
-    var hasResources: Bool { batteryPercent != nil || storageFreeKiB != nil || memoryAvailableKiB != nil }
+    var hasResources: Bool { batteryPercent != nil || storageUsedKiB != nil || memoryAvailableKiB != nil }
 
     static func capacity(_ kib: Int) -> String {
         let bytes = Double(kib) * 1024

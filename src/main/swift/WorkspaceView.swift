@@ -867,10 +867,10 @@ struct WorkspaceView: View {
                 gauge(icon, ui("电池电量", "Battery"), "\(level)%", detail: metrics.batteryDetail,
                       fraction: Double(level) / 100, tint: level < 20 ? .orange : ink.green)
             }
-            if let free = metrics.storageFreeKiB, let total = metrics.storageTotalKiB, total > 0 {
-                let used = metrics.storageUsedKiB.map { ui("已用 \(DeviceMetrics.capacity($0)) · ", "\(DeviceMetrics.capacity($0)) used · ") } ?? ""
-                gauge("internaldrive", ui("可用存储", "Storage available"), DeviceMetrics.capacity(free),
-                      detail: used + ui("共 \(DeviceMetrics.capacity(total))", "\(DeviceMetrics.capacity(total)) total"), fraction: Double(free) / Double(total), tint: ink.blue)
+            if let used = metrics.storageUsedKiB, let total = metrics.storageTotalKiB, total > 0 {
+                gauge("internaldrive", ui("存储总量", "Total storage"), DeviceMetrics.capacity(total),
+                      detail: ui("已用 \(DeviceMetrics.capacity(used))", "\(DeviceMetrics.capacity(used)) used"),
+                      fraction: Double(used) / Double(total), tint: ink.blue)
                     .help(ui("按手机数据分区统计，不含系统分区。", "Data partition only. Excludes system storage."))
             }
             if let available = metrics.memoryAvailableKiB, let total = metrics.memoryTotalKiB, total > 0 {
