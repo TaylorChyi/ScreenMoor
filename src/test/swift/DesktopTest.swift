@@ -94,6 +94,30 @@ enum DesktopTest {
         }
     }
 
+    static func checkAlbumMenu() {
+        let assets = ["Trip 10", "Trip 2", "Trip 2"].enumerated().map { index, name in
+            MediaAsset(album: name, name: "\(index)", video: index == 1, size: 1, modified: 1)
+        }
+        var menu = AlbumMenuSelection(assets: assets, current: "Trip 2")
+        precondition(menu.choices.map(\.name) == ["全部相册", "Trip 2", "Trip 10"])
+        precondition(menu.choices.map(\.count) == [3, 2, 1] && menu.selected == 1)
+        var results: [String?] = []
+        func press(_ key: KeyEquivalent) {
+            _ = menu.handle(key) { results.append($0) }
+        }
+        press(.downArrow)
+        press(.downArrow)
+        precondition(menu.cursor == 2 && menu.selected == 1 && results.isEmpty)
+        press(.return)
+        menu = AlbumMenuSelection(assets: assets, current: "Trip 2")
+        press(.upArrow)
+        press(.escape)
+        menu = AlbumMenuSelection(assets: [], current: "Missing")
+        press(.downArrow)
+        press(.space)
+        precondition(results == ["Trip 10", nil, "全部相册"])
+    }
+
     static func checkGallerySelection() {
         var selection = GallerySelection()
         selection.select(2)
@@ -130,6 +154,7 @@ enum DesktopTest {
         precondition((try? GalleryImport.stage(Data("invalid".utf8), in: directory)) == nil)
         try checkDeviceMetrics()
         checkGalleryLayout()
+        checkAlbumMenu()
         checkGallerySelection()
         let pipe = Pipe()
         let done = DispatchSemaphore(value: 0)

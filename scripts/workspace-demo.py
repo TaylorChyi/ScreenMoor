@@ -35,6 +35,9 @@ for name in ('DesktopModel', 'WorkspaceView', 'PhoneBrowser', 'FileTable'):
         gallery_reset = '    private func resetGallery() {\n        selection = GallerySelection()'
         assert text.count(gallery_reset) == 1
         text = text.replace(gallery_reset, gallery_reset + '\n        if DemoData.selected { selection.select(0) }')
+        menu_reset = '        openAlbums = nil\n        previewing = false'
+        assert text.count(menu_reset) == 1
+        text = text.replace(menu_reset, menu_reset + '\n        if let name = DemoData.openAlbum { album = name; showAlbums() }')
         file_selection = r'            history.current.selection.formIntersection(contents.map(\.id))'
         assert text.count(file_selection) == 1
         text = text.replace(file_selection, '            history.current.selection = DemoData.fileSelected ? ["Trip.pdf"] : []')
@@ -47,6 +50,7 @@ for name in ('DesktopModel', 'WorkspaceView', 'PhoneBrowser', 'FileTable'):
         memoryTotalKiB: 11718750, memoryAvailableKiB: 5300000, width: 1260, height: 2720, refreshRate: 120,
         systemVersion: "6.0.0", uptimeMinutes: 523)
     static var selected = false
+    static var openAlbum: String?
     static var fileUploaded = false
     static var fileSelected = false
     static var files: [PhoneFile] {
@@ -54,7 +58,7 @@ for name in ('DesktopModel', 'WorkspaceView', 'PhoneBrowser', 'FileTable'):
         if fileUploaded { items.append(PhoneFile(name: "Trip.pdf", directory: false, size: 43521)) }
         return items
     }
-    static let assets: [MediaAsset] = [
+    static var assets: [MediaAsset] = [
         MediaAsset(album: "''' + ('华为手机' if language == 'zh' else 'Huawei Phone') + '''", name: "usb-cat.png", video: false, size: 846152, modified: 1766505600),
         MediaAsset(album: "''' + ('华为手机' if language == 'zh' else 'Huawei Phone') + '''", name: "cat-portrait.png", video: false, size: 502210, modified: 1766419200),
         MediaAsset(album: "''' + ('华为手机' if language == 'zh' else 'Huawei Phone') + '''", name: "cat-closeup.png", video: false, size: 733422, modified: 1766332800),

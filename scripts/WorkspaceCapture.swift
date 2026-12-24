@@ -88,6 +88,20 @@ import SwiftUI
         try render("09-downloaded", page: .files, connected: true, mirror: "streaming", photos: done, checked: justNow,
                    uploaded: true, notice: lang == "en" ? "Trip.pdf saved to Mac" : "Trip.pdf 已存到 Mac")
         try render("10-duplicate", page: .gallery, connected: true, mirror: "streaming", photos: duplicate, checked: justNow)
+        // Exercise the expanded picker with mixed-length names and counts, using only demo media.
+        let groups = lang == "en"
+            ? ["Camera", "Downloads", "Huawei Share", "Screen recordings", "Screenshots", "Travel"]
+            : ["相机", "下载", "Huawei Share", "屏幕录制", "截图", "旅行"]
+        for (group, count) in zip(groups, [106, 7, 21, 3, 32, 14]) {
+            for index in 0..<count {
+                DemoData.assets.append(MediaAsset(album: group, name: "demo-\(index).png", video: false,
+                                                  size: 502210, modified: 1766000000 - Int64(index)))
+            }
+        }
+        DemoData.openAlbum = AlbumMenuSelection.allAlbums
+        try render("albums", page: .gallery, connected: true)
+        DemoData.openAlbum = DemoData.assets[0].album
+        try render("albums-dark", page: .gallery, dark: true, connected: true)
         precondition(frontmost == NSWorkspace.shared.frontmostApplication?.processIdentifier,
                      "Capture changed the foreground application")
         print("\(lang): private-data-free SwiftUI frames saved to \(output.path)")
