@@ -87,6 +87,44 @@ class DesktopBridgeTest {
         assertThrows(IOException.class,() -> DesktopBridge.perform(multiple,null,null));
     }
 
+    @Test void phoneEditsStayInSharedFilesAndRefuseReplacement(@TempDir Path dir) throws IOException {
+        var root = Files.createDirectory(dir.resolve("Docs"));
+        var download = Files.createDirectory(root.resolve("Download"));
+        Files.writeString(download.resolve("a's.pdf"), "first");
+        Files.writeString(download.resolve("b.pdf"), "second");
+        var hdc = Files.writeString(dir.resolve("test-hdc"), """
+                #!/bin/sh
+                test "$3" = shell || exit 2
+                cd "$(dirname "$0")" || exit 2
+                printf '%s' "$4" | sed 's|/storage/media/100/local/files/Docs|./Docs|g' | /bin/sh
+                """);
+        assertTrue(hdc.toFile().setExecutable(true, true));
+        var files = new PhoneFiles(new HdcClient(hdc), "demo");
+        class Editor {
+            void run(String op, String folder, String destination, String... names) throws IOException {
+                var q = new DesktopBridge.Request(1, "file-" + op, 1, folder, List.of(names), null, destination);
+                assertTrue(DesktopBridge.transfer(q));
+                assertEquals(true, DesktopBridge.perform(q, null, files));
+            }
+        }
+        var editor = new Editor();
+        editor.run("create", "", null, "Archive");
+        assertThrows(IOException.class, () -> editor.run("rename", "Download", "b.pdf", "a's.pdf"));
+        assertEquals("second", Files.readString(download.resolve("b.pdf")));
+        editor.run("rename", "Download", "c.pdf", "a's.pdf");
+        assertThrows(IOException.class, () -> editor.run("delete", "Download", null, "b.pdf", "../c.pdf"));
+        assertThrows(IOException.class, () -> editor.run("move", "", "Download/sub", "Download"));
+        editor.run("move", "Download", "Archive", "b.pdf", "c.pdf");
+        var archive = root.resolve("Archive");
+        assertEquals("first", Files.readString(archive.resolve("c.pdf")));
+        assertThrows(IOException.class, () -> editor.run("delete", "", null, "Archive"));
+        Files.createSymbolicLink(root.resolve("alias"), archive);
+        assertThrows(IOException.class, () -> editor.run("delete", "alias", null, "b.pdf"));
+        editor.run("delete", "Archive", null, "b.pdf", "c.pdf");
+        assertFalse(Files.exists(archive.resolve("b.pdf")));
+        assertFalse(Files.exists(archive.resolve("c.pdf")));
+    }
+
     @Test void promisedFileUsesFindersDestinationWithoutReplacingIt(@TempDir Path dir) throws IOException {
         // Only emulate the file type probes, byte count and recv used by PhoneFiles.
         var hdc = Files.writeString(dir.resolve("test-hdc"), """

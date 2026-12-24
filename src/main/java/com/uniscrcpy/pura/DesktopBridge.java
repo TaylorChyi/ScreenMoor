@@ -100,7 +100,8 @@ final class DesktopBridge {
     }
     void fail(Request q, String message) { send(new Reply(q.id(),null,message)); }
     static boolean transfer(Request q) {
-        return Set.of("export","upload","upload-gallery","download").contains(q.op());
+        return Set.of("export","upload","upload-gallery","download",
+                "file-create","file-rename","file-move","file-delete").contains(q.op());
     }
     void submit(Request q, HdcClient hdc, String serial, Runnable done) {
         var recent = "gallery".equals(q.op()) ? takeScan(q.session(), System.nanoTime()) : null;
@@ -135,6 +136,7 @@ final class DesktopBridge {
     static Object perform(Request q, PhoneGallery gallery, PhoneFiles files) throws IOException {
         String dir = PhoneMcp.folder(q.folder()==null ? "" : q.folder());
         return switch (q.op()) {
+            case "file-create", "file-rename", "file-move", "file-delete" -> editFiles(q, files, dir);
             case "files" -> files.list(dir).stream().sorted(Comparator.comparing(PhoneFiles.Entry::directory)
                     .reversed().thenComparing(PhoneFiles.Entry::name,String.CASE_INSENSITIVE_ORDER)).toList();
             case "preview" -> {
@@ -163,6 +165,45 @@ final class DesktopBridge {
             default -> throw new IOException("未知操作");
         };
     }
+    private static boolean editFiles(Request q, PhoneFiles files, String dir) throws IOException {
+        if (q.paths() == null || q.paths().isEmpty()) throw new IOException("未选择文件");
+        var names = new LinkedHashSet<String>();
+        for (String name : q.paths()) {
+            if (!names.add(PhoneMcp.component(name))) throw new IOException("文件名重复");
+        }
+        switch (q.op()) {
+            case "file-create", "file-rename" -> {
+                if (names.size() != 1) throw new IOException("请指定一个名称");
+                if (q.op().equals("file-create")) files.createDirectory(dir, names.getFirst());
+                else files.move(dir + "/" + names.getFirst(), dir + "/" + PhoneMcp.component(q.destination()));
+            }
+            case "file-delete", "file-move" -> {
+                boolean deleting = q.op().equals("file-delete");
+                String target = deleting ? null : PhoneMcp.folder(q.destination());
+                if (!deleting) {
+                    for (String name : names) {
+                        String source = dir + "/" + name;
+                        if (target.equals(dir) || target.equals(source) || target.startsWith(source + "/"))
+                            throw new IOException("目标文件夹无效");
+                    }
+                }
+                int done = 0;
+                for (String name : names) {
+                    try {
+                        if (Thread.currentThread().isInterrupted()) throw new IOException("操作已中断");
+                        if (deleting) files.deleteFile(dir + "/" + name);
+                        else files.move(dir + "/" + name, target + "/" + name);
+                        done++;
+                    } catch (IOException ex) {
+                        throw new IOException("已完成 " + done + " / " + names.size() + " 项 · " + reason(ex), ex);
+                    }
+                }
+            }
+            default -> throw new IOException("未知操作");
+        }
+        return true;
+    }
+
     interface Copy<T> { void accept(T item) throws IOException; }
     static <T> String each(List<T> list, Copy<T> copy) {
         int count=0;

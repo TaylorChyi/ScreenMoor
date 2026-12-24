@@ -887,6 +887,11 @@ struct FilesPage: View {
     let refreshID: UUID
     @Environment(\.colorScheme) private var scheme
     @State private var fileMenu: WorkspaceMenu?
+    @State private var folderName = ""
+    @State private var creatingFolder = false
+    @State private var deleting: [PhoneFile] = []
+    @State private var promptSession = UUID()
+    @State private var promptFolder = ""
     @State private var history = FileHistory()
     @State private var entries: [PhoneFile] = []
     @State private var loading = true
@@ -912,7 +917,15 @@ struct FilesPage: View {
                       send: { file, url in
                           try await model.copyFile(file, from: source, to: url, session: session)
                       }, cancel: cancelPreview, up: { go(to: history.current.parts.dropLast().joined(separator: "/")) },
-                      presentMenu: { fileMenu = $0 })
+                      session: session, folder: source,
+                      edit: { edit in
+                          guard session == model.cacheID, source == folder else { return }
+                          if case .delete(let files) = edit {
+                              promptSession = session
+                              promptFolder = source
+                              deleting = files
+                          } else { apply(edit) }
+                      }, newFolder: newFolder, presentMenu: { fileMenu = $0 })
                 .workspaceMenu(fileMenu) { fileMenu = nil }
                 .onChange(of: loading) { fileMenu = nil }
                 .onChange(of: model.transferring) { fileMenu = nil }
@@ -920,6 +933,22 @@ struct FilesPage: View {
                 .padding(.horizontal, 14)
                 .overlay { placeholder(listing).allowsHitTesting(false) }
             footer(listing).padding(.horizontal, 24)
+        }
+        .alert(ui("新建文件夹", "New Folder"), isPresented: $creatingFolder) {
+            TextField(ui("名称", "Name"), text: $folderName)
+            Button(ui("取消", "Cancel"), role: .cancel) {}
+            Button(ui("创建", "Create")) {
+                if promptSession == model.cacheID && promptFolder == folder { apply(.create(folderName)) }
+            }.disabled(!DesktopModel.validFileComponent(folderName) || entries.contains { $0.name == folderName })
+        }
+        .alert(deleteTitle, isPresented: Binding(get: { !deleting.isEmpty }, set: { if !$0 { deleting = [] } }),
+               presenting: deleting) { files in
+            Button(ui("取消", "Cancel"), role: .cancel) {}
+            Button(ui("永久删除", "Delete Permanently"), role: .destructive) {
+                if promptSession == model.cacheID && promptFolder == folder { apply(.delete(files)) }
+            }
+        } message: { _ in
+            Text(ui("文件不会移入废纸篓。此操作无法撤销。", "Files will bypass the Bin. This cannot be undone."))
         }
         .preference(key: LoadingBrowser.self, value: loading ? .files : nil)
         .task(id: FileRequest(folder: folder, refreshID: refreshID)) { await refresh() }
@@ -986,6 +1015,11 @@ struct FilesPage: View {
 
     private func actions(_ downloads: [PhoneFile]) -> some View {
         HStack(spacing: 10) {
+            Button(action: newFolder) {
+                Image(systemName: "folder.badge.plus").frame(width: 30, height: 32)
+            }.buttonStyle(HoverRow()).keyboardShortcut("n", modifiers: [.command, .shift])
+                .help(ui("新建文件夹  ⇧⌘N", "New Folder  ⇧⌘N"))
+                .accessibilityLabel(ui("新建文件夹", "New Folder")).disabled(loading || error != nil)
             Button { save(downloads) } label: {
                 Label(ui("存到 Mac", "Save to Mac"), systemImage: "square.and.arrow.down")
             }.buttonStyle(WorkspaceAction(primary: !downloads.isEmpty)).disabled(downloads.isEmpty).help(ui("存到 Mac", "Save to Mac"))
@@ -1133,6 +1167,53 @@ struct FilesPage: View {
         Task {
             guard session == model.cacheID else { return }
             await model.download(files, from: from, to: destination)
+        }
+    }
+
+    private var deleteTitle: String {
+        if deleting.count == 1, let name = deleting.first?.name {
+            return ui("从手机永久删除“\(name)”？", "Permanently delete “\(name)” from the phone?")
+        }
+        return ui("从手机永久删除 \(deleting.count) 个文件？", "Permanently delete \(deleting.count) files from the phone?")
+    }
+
+    private func newFolder() {
+        let base = ui("未命名文件夹", "untitled folder")
+        var name = base, suffix = 2
+        let names = Set(entries.map(\.name))
+        while names.contains(name) { name = "\(base) \(suffix)"; suffix += 1 }
+        folderName = name
+        promptFolder = folder
+        promptSession = model.cacheID
+        creatingFolder = true
+    }
+
+    private func apply(_ edit: FileEdit) {
+        let current = folder, session = model.cacheID
+        let selection: Set<String>
+        switch edit {
+        case .rename(_, let name), .create(let name):
+            guard DesktopModel.validFileComponent(name) else {
+                model.notice = ui("文件或文件夹名称无效", "Invalid file or folder name")
+                return
+            }
+            guard !entries.contains(where: { $0.name == name }) else {
+                model.notice = ui("已有同名项目", "An item with that name already exists")
+                return
+            }
+            selection = [name]
+        case .delete: selection = []
+        case .move(let files, _, let to): selection = to == current ? Set(files.map(\.name)) : []
+        }
+        cancelPreview()
+        Task {
+            let done = await model.editFiles(edit, in: current, session: session)
+            guard current == folder, session == model.cacheID else { return }
+            if done {
+                if !selection.isEmpty { history.current.query = "" }
+                history.current.selection = selection
+            }
+            await refresh()
         }
     }
 

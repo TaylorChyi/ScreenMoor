@@ -128,4 +128,36 @@ public final class PhoneFiles {
         if (!info(dest).equals("F") || size(dest) != Files.size(local))
             throw new IOException("上传文件大小校验失败");
     }
+
+    public void createDirectory(String absoluteParent, String name) throws IOException {
+        String parent = path(absoluteParent);
+        if (!info(parent).equals("D")) throw new IOException("文档文件夹不存在");
+        String child = path(parent + "/" + name);
+        if (!info(child).equals("X")) throw new IOException("手机上已有同名文件或文件夹");
+        run(60, "shell", "mkdir " + quote(child));
+        if (!info(child).equals("D")) throw new IOException("新建文件夹失败");
+    }
+
+    public void move(String absoluteSource, String absoluteDestination) throws IOException {
+        String source = path(absoluteSource);
+        String destination = path(absoluteDestination);
+        String sourceType = info(source);
+        if (!sourceType.equals("F") && !sourceType.equals("D")) throw new IOException("手机文件不存在");
+        if (sourceType.equals("D") && (destination.equals(source) || destination.startsWith(source + "/")))
+            throw new IOException("不能把文件夹移动到自身内部");
+        if (info(destination).equals("X")) {
+            String parent = destination.substring(0, destination.lastIndexOf('/'));
+            if (!info(parent).equals("D")) throw new IOException("目标文件夹不存在");
+        } else throw new IOException("手机上已有同名文件或文件夹");
+        run(60, "shell", "mv -n " + quote(source) + " " + quote(destination));
+        if (!info(source).equals("X") || !info(destination).equals(sourceType))
+            throw new IOException("移动文件失败");
+    }
+
+    public void deleteFile(String absoluteFile) throws IOException {
+        String file = path(absoluteFile);
+        if (!info(file).equals("F")) throw new IOException("只允许删除普通文件");
+        run(60, "shell", "rm " + quote(file));
+        if (!info(file).equals("X")) throw new IOException("删除文件失败");
+    }
 }

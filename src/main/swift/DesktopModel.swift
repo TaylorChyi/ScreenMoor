@@ -771,7 +771,39 @@ final class DesktopModel: ObservableObject {
         catch { notice = error.localizedDescription }
     }
 
-    private static func validFileComponent(_ value: String) -> Bool {
+    func editFiles(_ edit: FileEdit, in folder: String, session: UUID) async -> Bool {
+        guard session == cacheID, status.online, !transferring else { return false }
+        let request: Request
+        switch edit {
+        case .create(let name): request = Request(op: "file-create", folder: folder, paths: [name])
+        case .rename(let file, let name):
+            request = Request(op: "file-rename", folder: folder, paths: [file.name], destination: name)
+        case .move(let files, let from, let to):
+            request = Request(op: "file-move", folder: from, paths: files.map(\.name), destination: to)
+        case .delete(let files):
+            guard !files.isEmpty, !files.contains(where: \.directory) else { return false }
+            request = Request(op: "file-delete", folder: folder, paths: files.map(\.name))
+        }
+        batchTransferActive = true
+        transferring = true
+        notice = ui("正在更新手机文件…", "Updating phone files…")
+        defer {
+            batchTransferActive = false
+            transferring = activeFileCopies > 0
+            if session == cacheID { folderIndex.clear() }
+        }
+        do {
+            let done: Bool = try await query(request)
+            guard session == cacheID else { return false }
+            notice = ""
+            return done
+        } catch {
+            if session == cacheID { notice = error.localizedDescription }
+            return false
+        }
+    }
+
+    static func validFileComponent(_ value: String) -> Bool {
         !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !value.hasPrefix(".") && !value.contains("/") &&
         !value.contains("\\") && !value.contains(":") &&
         !value.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
