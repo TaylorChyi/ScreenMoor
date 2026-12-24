@@ -16,6 +16,8 @@ import javafx.stage.StageStyle;
 import javafx.stage.Popup;
 import javafx.stage.Window;
 import javafx.geometry.Pos;
+import javafx.geometry.Rectangle2D;
+import javafx.scene.Node;
 import javafx.geometry.Side;
 import javafx.scene.control.*;
 import javafx.scene.image.Image;
@@ -34,14 +36,24 @@ import static com.uniscrcpy.util.I18n.t;
 /** ScreenMoor's USB viewer. All pointer coordinates stay local to the unpadded image. */
 final class ScreenMoorMirror extends VBox {
     private static final int HOT_EDGE = 18;
-    private static final int STRIP_HEIGHT = 64;
+    private static final int THICKNESS = 64;
+    private static final int END_INSET = 16; // transparent shadow margin beyond the track
     private final StackPane strip = new StackPane();
     private final Popup toolbar = new Popup();
     private final PauseTransition dismiss = new PauseTransition(Duration.millis(500));
     private final InvalidationListener moved = ignored -> hideToolbar();
     private Window owner;
     private boolean overStrip;
-    private boolean atTop;
+    private boolean atEdge;
+    private final Region grip = new Region();
+    private final GridPane bar = new GridPane(4, 4);
+    private final Region divider = new Region();
+    private Side dock = Side.TOP;
+    private Side rail = Side.TOP;
+    private double position = 0.5;
+    private record Grab(double x, double y, double fraction) {}
+    private Grab grab;
+    private boolean sliding;
     private static final PseudoClass DARK = PseudoClass.getPseudoClass("dark");
     static final String STYLE = ScreenMoorMirror.class.getResource("/css/screenmoor-mirror.css").toExternalForm();
     private static final String BACK = "M13 3 L6 10 L13 17";
@@ -64,7 +76,7 @@ final class ScreenMoorMirror extends VBox {
     private final ContextMenu menu = new ContextMenu();
     private final Label statistics = new Label(t("mirror.waiting"));
     private final Tooltip stateTip = new Tooltip();
-    private final HBox controls = new HBox(4);
+    private final List<Button> controls;
     private final Button more;
     private final Button pin;
     private final Button rotate;
@@ -112,7 +124,13 @@ final class ScreenMoorMirror extends VBox {
         StackPane.setAlignment(toast, Pos.BOTTOM_CENTER);
         StackPane.setMargin(toast, new javafx.geometry.Insets(0, 0, 14, 0));
         timeout.setOnFinished(e -> toast.setVisible(false));
-        display.getChildren().addAll(image, placeholder, toast);
+        grip.getStyleClass().add("window-grip");
+        grip.setMaxSize(66, 5);
+        grip.setMouseTransparent(true);
+        grip.setVisible(false);
+        StackPane.setAlignment(grip, Pos.TOP_CENTER);
+        StackPane.setMargin(grip, new javafx.geometry.Insets(6, 0, 0, 0));
+        display.getChildren().addAll(image, placeholder, toast, grip);
 
         connection.setGraphic(new Circle(3.5));
         connection.setGraphicTextGap(7);
@@ -123,43 +141,51 @@ final class ScreenMoorMirror extends VBox {
         connection.setContentDisplay(ContentDisplay.GRAPHIC_ONLY);
         more = tool("mirror.more", MORE, this::toggleMenu);
         more.setId("more");
-        controls.setAlignment(Pos.CENTER);
-        controls.getChildren().addAll(tool("st.back", BACK, actions.onBack()),
-                tool("st.home", HOME, actions.onHome()), tool("st.recent", RECENT, actions.onRecent()));
-        var divider = new Region();
         divider.getStyleClass().add("tool-divider");
         pin = tool("mirror.pin", PIN, actions.onToggleTop());
         pin.setId("pin");
         var shot = tool("st.shot", CAMERA, actions.onScreenshot());
         rotate = tool("st.rotate", ROTATE, actions.onRotate());
         paste = tool("mirror.paste", PASTE, actions.onPaste());
-        for (var button : List.of(shot, rotate, paste)) {
-            button.disableProperty().bind(controls.disabledProperty());
-            button.managedProperty().bind(button.visibleProperty());
-        }
-        var bar = new HBox(4, connection, controls, divider, pin, shot, rotate, paste, more);
-        bar.setAlignment(Pos.CENTER_LEFT);
+        controls = List.of(tool("st.back", BACK, actions.onBack()), tool("st.home", HOME, actions.onHome()),
+                tool("st.recent", RECENT, actions.onRecent()), shot, rotate, paste);
+        bar.getChildren().add(connection);
+        bar.getChildren().addAll(controls.subList(0, 3));
+        bar.getChildren().addAll(divider, pin, shot, rotate, paste, more);
+        bar.setAlignment(Pos.CENTER);
         bar.getStyleClass().add("mirror-topbar");
         bar.setMaxSize(Region.USE_PREF_SIZE, Region.USE_PREF_SIZE);
         strip.getStyleClass().addAll("mirror", "toolbar-strip");
         strip.getStylesheets().add(STYLE);
         strip.getChildren().add(bar);
-        strip.setPrefHeight(STRIP_HEIGHT);
-        strip.setMinHeight(STRIP_HEIGHT);
-        strip.setMaxHeight(STRIP_HEIGHT);
+        strip.setMinSize(USE_PREF_SIZE, USE_PREF_SIZE);
+        strip.setMaxSize(USE_PREF_SIZE, USE_PREF_SIZE);
+        strip.setCursor(Cursor.OPEN_HAND);
+        strip.addEventFilter(MouseEvent.MOUSE_PRESSED, this::grabToolbar);
+        strip.addEventFilter(MouseEvent.MOUSE_DRAGGED, this::slideToolbar);
+        strip.addEventFilter(MouseEvent.MOUSE_RELEASED, this::releaseToolbar);
         toolbar.setAutoFix(false);
         toolbar.setHideOnEscape(false);
         dismiss.setOnFinished(e -> hideToolbar());
         javafx.event.EventHandler<MouseEvent> trackEdge = e -> {
-            double y = display.sceneToLocal(e.getSceneX(), e.getSceneY()).getY();
-            atTop = y >= 0 && y <= HOT_EDGE + (image.getImage() == null ? 0 : image.getBoundsInParent().getMinY());
-            if (atTop && drag == null) showToolbar();
+            if (drag != null || e.isPrimaryButtonDown()) return;
+            double x = e.getSceneX(), y = e.getSceneY();
+            boolean top = y >= 0 && y <= HOT_EDGE;
+            grip.setVisible(top);
+            atEdge = top || switch (rail) {
+                case LEFT -> x <= HOT_EDGE;
+                case RIGHT -> x >= display.getWidth() - HOT_EDGE;
+                case BOTTOM -> y >= display.getHeight() - HOT_EDGE;
+                case TOP -> false;
+            };
+            if (atEdge) showToolbar();
             else scheduleDismiss();
         };
         display.addEventHandler(MouseEvent.MOUSE_MOVED, trackEdge);
         display.addEventHandler(MouseEvent.MOUSE_ENTERED, trackEdge);
         display.setOnMouseExited(e -> {
-            atTop = false;
+            atEdge = false;
+            if (drag == null) grip.setVisible(false);
             scheduleDismiss();
         });
         strip.setOnMouseEntered(e -> {
@@ -188,6 +214,10 @@ final class ScreenMoorMirror extends VBox {
     private record Drag(boolean resize, double x, double y, double left, double top, double w, double h, double maxHeight) {}
     private Drag drag;
 
+    private boolean onGrip(MouseEvent e) {
+        return e.getSceneY() <= HOT_EDGE && Math.abs(e.getSceneX() - getWidth() / 2) <= 48;
+    }
+
     private boolean resizeCorner(MouseEvent e) {
         return e.getSceneX() >= getWidth() - 16 && e.getSceneY() >= getHeight() - 16;
     }
@@ -199,16 +229,18 @@ final class ScreenMoorMirror extends VBox {
         scene.getAccelerators().put(new KeyCodeCombination(KeyCode.M, KeyCombination.SHORTCUT_DOWN),
                 () -> stage.setIconified(true));
         // Claim the whole gesture before the phone receives a touch-down.
-        display.addEventFilter(MouseEvent.MOUSE_MOVED, e -> display.setCursor(e.isAltDown()
+        display.addEventFilter(MouseEvent.MOUSE_MOVED, e -> display.setCursor(e.isAltDown() || onGrip(e)
                 ? Cursor.OPEN_HAND : resizeCorner(e) ? Cursor.SE_RESIZE : Cursor.DEFAULT));
         display.addEventFilter(MouseEvent.MOUSE_PRESSED, e -> {
-            if (e.getButton() != MouseButton.PRIMARY || !(e.isAltDown() || resizeCorner(e))) return;
+            boolean move = e.isAltDown() || onGrip(e);
+            if (e.getButton() != MouseButton.PRIMARY || !(move || resizeCorner(e))) return;
             hideToolbar();
+            grip.setVisible(onGrip(e));
             var screens = Screen.getScreensForRectangle(e.getScreenX(), e.getScreenY(), 1, 1);
             var bounds = (screens.isEmpty() ? Screen.getPrimary() : screens.getFirst()).getVisualBounds();
             double maxHeight = Math.min(bounds.getMaxY() - stage.getY(),
                     (bounds.getMaxX() - stage.getX()) * stage.getHeight() / stage.getWidth());
-            drag = new Drag(!e.isAltDown(), e.getScreenX(), e.getScreenY(), stage.getX(), stage.getY(),
+            drag = new Drag(!move, e.getScreenX(), e.getScreenY(), stage.getX(), stage.getY(),
                     stage.getWidth(), stage.getHeight(), maxHeight);
             display.setCursor(drag.resize ? Cursor.SE_RESIZE : Cursor.CLOSED_HAND);
             e.consume();
@@ -232,6 +264,7 @@ final class ScreenMoorMirror extends VBox {
         display.addEventFilter(MouseEvent.MOUSE_RELEASED, e -> {
             if (drag == null || e.getButton() != MouseButton.PRIMARY) return;
             drag = null;
+            grip.setVisible(false);
             display.setCursor(Cursor.DEFAULT);
             MirrorWindow.clampIntoVisualBounds(stage);
             e.consume();
@@ -242,29 +275,10 @@ final class ScreenMoorMirror extends VBox {
     private void showToolbar() {
         dismiss.stop();
         if (owner != null) return;
-        var top = display.localToScreen(display.getWidth() / 2, 0);
-        if (top == null) return;
-        // Leave room for the capsule shadow. Hidden actions remain in More.
-        double available = display.getWidth();
-        rotate.setVisible(available >= 304);
-        paste.setVisible(available >= 340);
-        strip.setPrefWidth(296 + (rotate.isVisible() ? 36 : 0) + (paste.isVisible() ? 36 : 0));
-        refreshPin();
         owner = getScene().getWindow();
-        var screens = Screen.getScreensForRectangle(top.getX(), top.getY(), 1, 1);
-        var bounds = (screens.isEmpty() ? Screen.getPrimary() : screens.getFirst()).getVisualBounds();
-        double y = owner.getY() - STRIP_HEIGHT;
-        if (y >= bounds.getMinY()) {
-            // Keep the entire popup (including its shadow) above the phone.
-            double width = strip.getPrefWidth();
-            double x = Math.clamp(top.getX() - width / 2, bounds.getMinX(), bounds.getMaxX() - width);
-            toolbar.getContent().add(strip);
-            toolbar.show(owner, x, y);
-        } else {
-            // At the desktop edge there is no room for a popup. Reserve a separate
-            // row only while visible so the image and its touch coordinates stay paired.
-            getChildren().addFirst(strip);
-        }
+        refreshPin();
+        toolbar.getContent().add(strip);
+        placeToolbar();
         owner.xProperty().addListener(moved);
         owner.yProperty().addListener(moved);
         owner.widthProperty().addListener(moved);
@@ -272,15 +286,139 @@ final class ScreenMoorMirror extends VBox {
         owner.focusedProperty().addListener(moved);
     }
 
+    private Rectangle2D desktop() {
+        var screens = Screen.getScreensForRectangle(owner.getX() + owner.getWidth() / 2,
+                owner.getY() + owner.getHeight() / 2, 1, 1);
+        return (screens.isEmpty() ? Screen.getPrimary() : screens.getFirst()).getVisualBounds();
+    }
+
+    private double space(Side side, Rectangle2D bounds) {
+        return switch (side) {
+            case TOP -> owner.getY() - bounds.getMinY();
+            case LEFT -> owner.getX() - bounds.getMinX();
+            case RIGHT -> bounds.getMaxX() - owner.getX() - owner.getWidth();
+            case BOTTOM -> bounds.getMaxY() - owner.getY() - owner.getHeight();
+        };
+    }
+
+    private static double stripLength(double span) {
+        return span >= 340 ? 368 : span >= 304 ? 332 : 296;
+    }
+
+    // Keep a single popup alive through turns so the original press retains mouse capture.
+    private void placeToolbar() {
+        var bounds = desktop();
+        rail = dock;
+        if (!sliding && space(dock, bounds) < THICKNESS) {
+            for (Side side : Side.values()) {
+                if (space(side, bounds) >= THICKNESS) {
+                    rail = side;
+                    break;
+                }
+            }
+        }
+        boolean vertical = rail.isVertical();
+        double span = vertical ? owner.getHeight() : owner.getWidth();
+        double length = stripLength(span);
+        double w = vertical ? THICKNESS : length, h = vertical ? length : THICKNESS;
+        boolean resized = strip.getPrefWidth() != w || strip.getPrefHeight() != h;
+        if (resized) {
+            layoutToolbar(vertical, span);
+            strip.setPrefSize(w, h);
+        }
+        double along = (span - length) / 2 + (position - 0.5) * Math.max(0, span - length + 2 * END_INSET);
+        double x = owner.getX() + (vertical ? rail == Side.LEFT ? -w : owner.getWidth() : along);
+        double y = owner.getY() + (vertical ? along : rail == Side.TOP ? -h : owner.getHeight());
+        // If the outer rail is offscreen, slide it inside without resizing the phone.
+        x = Math.clamp(x, bounds.getMinX(), bounds.getMaxX() - w);
+        y = Math.clamp(y, bounds.getMinY(), bounds.getMaxY() - h);
+        if (rail == Side.TOP && y + h > owner.getY()) y = owner.getY() + HOT_EDGE;
+        if (!toolbar.isShowing()) toolbar.show(owner, x, y);
+        else {
+            if (resized) toolbar.sizeToScene();
+            toolbar.setAnchorX(x);
+            toolbar.setAnchorY(y);
+        }
+    }
+
+    private void layoutToolbar(boolean vertical, double span) {
+        rotate.setVisible(span >= 304);
+        paste.setVisible(span >= 340);
+        int index = 0;
+        for (Node node : bar.getChildren()) {
+            node.setManaged(node.isVisible());
+            if (!node.isVisible()) continue;
+            GridPane.setConstraints(node, vertical ? 0 : index, vertical ? index : 0,
+                    1, 1, javafx.geometry.HPos.CENTER, javafx.geometry.VPos.CENTER);
+            index++;
+        }
+        bar.pseudoClassStateChanged(PseudoClass.getPseudoClass("vertical"), vertical);
+    }
+
+    private void grabToolbar(MouseEvent e) {
+        if (e.getButton() != MouseButton.PRIMARY) return;
+        dismiss.stop();
+        double fraction = rail.isVertical() ? (e.getScreenY() - toolbar.getY()) / strip.getHeight()
+                : (e.getScreenX() - toolbar.getX()) / strip.getWidth();
+        grab = new Grab(e.getScreenX(), e.getScreenY(), fraction);
+    }
+
+    private void slideToolbar(MouseEvent e) {
+        if (grab == null) return;
+        if (!sliding && Math.hypot(e.getScreenX() - grab.x, e.getScreenY() - grab.y) < 5) return;
+        if (!sliding) dock = rail;
+        sliding = true;
+        strip.setCursor(Cursor.CLOSED_HAND);
+        double x = e.getScreenX() - owner.getX(), y = e.getScreenY() - owner.getY();
+        double w = owner.getWidth(), h = owner.getHeight();
+        // Signed distances also select the correct side outside the window.
+        Side previous = dock;
+        double nearest = Double.POSITIVE_INFINITY;
+        for (Side side : Side.values()) {
+            double distance = switch (side) {
+                case TOP -> y;
+                case BOTTOM -> h - y;
+                case LEFT -> x;
+                case RIGHT -> w - x;
+            };
+            if (side == previous) distance -= 10;
+            if (distance < nearest) {
+                nearest = distance;
+                dock = side;
+            }
+        }
+        double span = dock.isVertical() ? h : w;
+        double length = stripLength(span);
+        double travel = span - length + 2 * END_INSET;
+        double offset = (dock.isVertical() ? y : x) - grab.fraction * length;
+        position = travel > 0 ? Math.clamp((offset + END_INSET) / travel, 0, 1) : 0.5;
+        placeToolbar();
+        e.consume();
+    }
+
+    private void releaseToolbar(MouseEvent e) {
+        if (grab == null || e.getButton() != MouseButton.PRIMARY) return;
+        grab = null;
+        if (sliding) {
+            sliding = false;
+            placeToolbar();
+            strip.setCursor(Cursor.OPEN_HAND);
+            for (Node node : bar.getChildren()) if (node instanceof Button button) button.disarm();
+            e.consume();
+        }
+        scheduleDismiss();
+    }
+
     private void scheduleDismiss() {
         // Allow crossing the gap to the toolbar without resetting the timer on every move.
-        if (owner != null && !overStrip && !atTop && !menu.isShowing()
+        if (owner != null && grab == null && !overStrip && !atEdge && !menu.isShowing()
                 && dismiss.getStatus() != javafx.animation.Animation.Status.RUNNING) {
             dismiss.playFromStart();
         }
     }
 
     private void hideToolbar() {
+        grip.setVisible(false);
         if (owner == null) return;
         owner.xProperty().removeListener(moved);
         owner.yProperty().removeListener(moved);
@@ -292,8 +430,10 @@ final class ScreenMoorMirror extends VBox {
         menu.hide();
         toolbar.hide();
         toolbar.getContent().clear();
-        getChildren().remove(strip);
-        overStrip = atTop = false;
+        grab = null;
+        sliding = false;
+        strip.setCursor(Cursor.OPEN_HAND);
+        overStrip = atEdge = false;
     }
 
     void setDark(boolean dark) {
@@ -356,7 +496,7 @@ final class ScreenMoorMirror extends VBox {
     private void item(Runnable action, String label) {
         var item = new MenuItem(label);
         if (action != actions.onAbout() && action != actions.onClose() && action != actions.onToggleTop())
-            item.setDisable(controls.isDisabled());
+            item.setDisable(placeholder.isVisible());
         item.setOnAction(e -> action.run());
         entries.stream().filter(e -> e.action() == action && e.shortcut() != null).findFirst()
                 .ifPresent(e -> item.setAccelerator(e.shortcut()));
@@ -394,7 +534,7 @@ final class ScreenMoorMirror extends VBox {
         String heading = t(key + ".title");
         String explanation = t(key + ".hint");
         state(t(key));
-        controls.setDisable(true);
+        controls.forEach(button -> button.setDisable(true));
         title.setText(heading);
         hint.setText(explanation);
         placeholder.setVisible(true);
@@ -405,7 +545,7 @@ final class ScreenMoorMirror extends VBox {
     void videoReady() {
         state(t("mirror.live"));
         if (placeholder.isVisible()) statistics.setText(t("mirror.measuring"));
-        controls.setDisable(false);
+        controls.forEach(button -> button.setDisable(false));
         placeholder.setVisible(false);
         connection.pseudoClassStateChanged(PseudoClass.getPseudoClass("live"), true);
     }

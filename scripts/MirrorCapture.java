@@ -63,6 +63,7 @@ public final class MirrorCapture {
     public static void main(String[] args) throws Exception {
         if (!"Monocle".equals(System.getProperty("glass.platform")) ||
                 !"Headless".equals(System.getProperty("monocle.platform"))) throw new IllegalStateException("Headless only");
+        System.setProperty("headless.geometry", "1600x1280-32");
         var task = new FutureTask<Void>(() -> {
             for (var language : Language.values()) {
                 I18n.setLang(language == Language.EN ? I18n.Lang.EN : I18n.Lang.ZH);
@@ -145,6 +146,46 @@ public final class MirrorCapture {
         }
         if (view.getLayoutBounds().getHeight() != height || view.getLayoutBounds().getWidth() != width)
             throw new AssertionError(view.getLayoutBounds());
+        if (!pane.lookup(".window-grip").isVisible()) throw new AssertionError("Missing move handle");
+        if (width == 410 || width == 660) {
+            waitForPaint();
+            write(new javafx.scene.robot.Robot().getScreenCapture(null, 36, 26, width + 128, height + 128),
+                    directory, key + "-handle");
+            move(pane.display, height / 2);
+            strip.fireEvent(pointer(strip, MouseEvent.MOUSE_ENTERED, 10));
+            var button = (Button) strip.lookup("#pin");
+            for (var side : java.util.List.of(javafx.geometry.Side.RIGHT, javafx.geometry.Side.BOTTOM,
+                    javafx.geometry.Side.LEFT, javafx.geometry.Side.TOP)) {
+                double x = stage.getX() + switch (side) {
+                    case LEFT -> -32;
+                    case RIGHT -> width + 32;
+                    default -> width / 2;
+                };
+                double y = stage.getY() + switch (side) {
+                    case TOP -> -32;
+                    case BOTTOM -> height + 32;
+                    default -> height / 2;
+                };
+                var start = button.localToScreen(button.getLayoutBounds());
+                for (var type : java.util.List.of(MouseEvent.MOUSE_PRESSED, MouseEvent.MOUSE_DRAGGED, MouseEvent.MOUSE_RELEASED)) {
+                    boolean press = type == MouseEvent.MOUSE_PRESSED;
+                    button.fireEvent(new MouseEvent(type, 10, 10, press ? start.getCenterX() : x,
+                            press ? start.getCenterY() : y, MouseButton.PRIMARY, 1, false, false, false, false,
+                            type != MouseEvent.MOUSE_RELEASED, false, false, false, false, false,
+                            new PickResult(button, 10, 10)));
+                }
+                waitForPaint();
+                var rect = bar.localToScreen(bar.getLayoutBounds());
+                if (pinned.get() || side.isVertical() != (rect.getWidth() < rect.getHeight())
+                        || Math.abs(side.isVertical() ? rect.getCenterX() - x : rect.getCenterY() - y) > 2)
+                    throw new AssertionError("Failed drag to " + side + " " + rect);
+                int left = side == javafx.geometry.Side.LEFT ? 64 : 0;
+                int top = side == javafx.geometry.Side.TOP ? 64 : 0;
+                write(new javafx.scene.robot.Robot().getScreenCapture(null, stage.getX() - left,
+                        stage.getY() - top, width + (side.isVertical() ? 64 : 0),
+                        height + (side.isVertical() ? 0 : 64)), directory, key + "-" + side);
+            }
+        }
         move(pane.display, height / 2);
         strip.fireEvent(pointer(strip, MouseEvent.MOUSE_ENTERED, 10));
         waitForDismiss();
@@ -189,9 +230,9 @@ public final class MirrorCapture {
         move(pane.display, 2);
         pane.applyCss();
         pane.layout();
-        var docked = pane.lookup(".mirror-topbar");
-        if (docked == null || docked.localToScene(docked.getLayoutBounds()).getMaxY()
-                > view.localToScene(view.getLayoutBounds()).getMinY())
+        var docked = visibleBar();
+        if (docked == null || docked.localToScreen(docked.getLayoutBounds()).intersects(
+                view.localToScreen(view.getLayoutBounds())))
             throw new AssertionError("Top-edge fallback overlaps phone");
         save(pane, directory, key + "-edge", width * 2, height * 2, language);
         pane.dispose();
@@ -204,6 +245,9 @@ public final class MirrorCapture {
         view.setOnMouseReleased(e -> touches.incrementAndGet());
         gesture(view, 100, 100, false);
         if (touches.get() != 3 || stage.getX() != 100) throw new AssertionError("Phone gesture intercepted");
+        gesture(view, width / 2, 8, false);
+        if (stage.getX() != 90 || touches.get() != 3) throw new AssertionError("Handle drag failed");
+        stage.setX(100);
         gesture(view, 100, 100, true);
         if (stage.getX() != 90 || touches.get() != 3) throw new AssertionError("Window move leaked to phone");
         gesture(view, width - 10, height - 10, false);
@@ -240,8 +284,12 @@ public final class MirrorCapture {
         node.fireEvent(pointer(node, MouseEvent.MOUSE_MOVED, y));
     }
 
-    private static void waitForDismiss() {
-        var delay = new PauseTransition(Duration.millis(600));
+    private static void waitForDismiss() { waitMillis(600); }
+
+    private static void waitForPaint() { waitMillis(100); }
+
+    private static void waitMillis(int millis) {
+        var delay = new PauseTransition(Duration.millis(millis));
         delay.setOnFinished(e -> Platform.exitNestedEventLoop(delay, null));
         delay.play();
         Platform.enterNestedEventLoop(delay);

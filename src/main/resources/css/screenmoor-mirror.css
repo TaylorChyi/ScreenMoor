@@ -45,7 +45,7 @@
     -fx-background-radius: 18;
     -fx-border-color: rgba(255,255,255,0.16);
     -fx-border-radius: 18;
-    -fx-effect: dropshadow(gaussian, rgba(0,0,0,0.32), 12, 0, 0, 3);
+    -fx-effect: dropshadow(gaussian, rgba(0,0,0,0.32), 8, 0, 0, 2);
 }
 .mirror .connection {
     -fx-text-fill: white;
@@ -100,3 +100,16 @@
 .mirror-menu .separator .line { -fx-border-color: -rule transparent transparent transparent; }
 .mirror .text-area { -fx-text-fill: -ink; -fx-control-inner-background: -video; -fx-prompt-text-fill: -muted; }
 .mirror .text-area .content { -fx-background-color: -video; }
+.mirror .window-grip {
+    -fx-background-color: rgba(0,0,0,0.45), rgba(255,255,255,0.94);
+    -fx-background-insets: -1, 0;
+    -fx-background-radius: 4;
+    -fx-effect: dropshadow(gaussian, rgba(0,0,0,0.4), 4, 0, 0, 1);
+}
+.mirror .mirror-topbar:vertical { -fx-padding: 8 5 6 5; }
+.mirror .mirror-topbar:vertical .connection { -fx-padding: 2 0 6 0; }
+.mirror .mirror-topbar:vertical .tool-divider {
+    -fx-min-height: 1;
+    -fx-max-height: 1;
+    -fx-max-width: 16;
+}

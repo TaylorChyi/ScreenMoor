@@ -26,9 +26,9 @@
 <details>
 <summary>Automatic mirroring and keyboard shortcuts</summary>
 
-Automatic mirroring starts when ScreenMoor is running and your authorised phone is unlocked on the home screen. Move the pointer to the top edge to show the toolbar above the picture. It hides when you move away. Choose More to take a screenshot or rotate the view. Your phone keeps its usual sleep timer.
+Automatic mirroring starts when ScreenMoor is running and your authorised phone is unlocked on the home screen. Hover over the top edge to reveal the handle and toolbar. Drag the toolbar along any of the four edges. The buttons stack vertically on the left and right. Hover over the chosen edge to reveal the toolbar again. Choose More to take a screenshot or rotate the view. Your phone keeps its usual sleep timer.
 
-Hold ⌥ and drag the picture to move the floating window. Drag the bottom-right corner to resize it proportionally. Press ⌘M to minimise or ⌘W to stop mirroring.
+Drag the handle at the top centre or hold ⌥ and drag the picture to move the floating window. Drag the bottom-right corner to resize it proportionally. Press ⌘M to minimise or ⌘W to stop mirroring.
 
 <kbd>⌘ 4</kbd> Screen mirror　 <kbd>⌘ P</kbd> Open mirror　 <kbd>⌘ .</kbd> Stop mirroring
 
