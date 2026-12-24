@@ -264,7 +264,7 @@ struct GallerySelection {
 }
 
 private struct GalleryWaterfall: View {
-    let model: DesktopModel
+    @ObservedObject var model: DesktopModel
     let assets: [MediaAsset]
     let zoom: Int
     let selection: GallerySelection
@@ -283,6 +283,12 @@ private struct GalleryWaterfall: View {
                     let ratio = size.height / size.width
                     if ratios[index] != ratio { ratios[index] = ratio }
                 })
+            }
+            .overlayPreferenceValue(LoadingTiles.self) { tiles in
+                if model.workspaceVisible && !tiles.isEmpty {
+                    GalleryShimmer(tiles: tiles)
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                }
             }
         }
     }
@@ -362,6 +368,49 @@ private struct GalleryClick: NSViewRepresentable {
 
 private let galleryMediaShape = RoundedRectangle(cornerRadius: 12, style: .continuous)
 
+// Share one sweep across the viewport, regardless of how many previews are pending.
+private struct LoadingTiles: PreferenceKey {
+    static let defaultValue: [Anchor<CGRect>] = []
+    static func reduce(value: inout [Anchor<CGRect>], nextValue: () -> [Anchor<CGRect>]) {
+        value.append(contentsOf: nextValue())
+    }
+}
+
+private struct GalleryShimmer: View {
+    let tiles: [Anchor<CGRect>]
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        if !reduceMotion {
+            GeometryReader { proxy in
+                let bounds = CGRect(origin: .zero, size: proxy.size)
+                let frames = tiles.map { proxy[$0] }.filter { bounds.intersects($0) }
+                if !frames.isEmpty {
+                    TimelineView(.animation(minimumInterval: 1.0 / 24)) { tick in
+                        let phase = tick.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 2.4) / 2.4
+                        Canvas { context, size in
+                            let span = size.width + size.height * 0.22
+                            let x = span * (phase * 1.8 - 0.4)
+                            let radius = span * 0.36
+                            let ink = Ink(dark: scheme == .dark)
+                            let light = ink.dark ? ink.text : ink.paper
+                            let peak = ink.dark ? 0.045 : 0.68
+                            let gradient = Gradient(colors: [0, 0.32, 1, 0.32, 0].map { light.opacity($0 * peak) })
+                            let sweep = GraphicsContext.Shading.linearGradient(gradient,
+                                startPoint: CGPoint(x: x - radius, y: -radius * 0.22),
+                                endPoint: CGPoint(x: x + radius, y: radius * 0.22))
+                            for frame in frames {
+                                context.fill(galleryMediaShape.path(in: frame), with: sweep)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 private struct GalleryTile: View {
     let model: DesktopModel
     let asset: MediaAsset
@@ -380,7 +429,8 @@ private struct GalleryTile: View {
                         .frame(width: rect.size.width, height: rect.size.height).clipped()
                 }
             } else if readingTile {
-                ActivityDots().foregroundStyle(.secondary)
+                Color.clear.anchorPreference(key: LoadingTiles.self, value: .bounds) { [$0] }
+                    .padding(selected ? 4 : 0)
             } else {
                 VStack(spacing: 6) {
                     Image(systemName: asset.video ? "video" : "photo")
