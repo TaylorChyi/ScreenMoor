@@ -6,6 +6,74 @@ import java.nio.file.Path;
 import static org.junit.jupiter.api.Assertions.*;
 
 class DeviceMetricsTest {
+    private static final String PROFILE = """
+            sn: PRIVATE_SERIAL
+            deviceTypeName: kirin9020
+            activeMode: 980x980
+            board: hw
+            fullname: OpenHarmony-7.0.0.130
+            daemonPerfVersion: 1.1.0
+            abilist: arm64-v8a
+            cpu_c1_cluster: 0 1 2 3
+            cpu_c1_min: 418000
+            cpu_c1_max: 1600000
+            cpu_c2_cluster: 4 5 6 7 8 9
+            cpu_c2_min: 418000
+            cpu_c2_max: 2151000
+            cpu_c3_cluster: 10 11
+            cpu_c3_min: 1210000
+            cpu_c3_max: 2500000
+            cpu_cluster_name: policy0 policy1 policy2
+            gpu_min_freq: 239000000
+            gpu_max_freq: 840000000
+            """;
+
+    @Test void readsHardwareOncePerConnectionAndLimitsDiagnosticsToDeveloperMode() {
+        var calls = new int[1];
+        var hdc = new HdcClient(Path.of("unused")) {
+            @Override public String shell(String serial, String command, long timeout) {
+                if (!command.equals("SP_daemon -deviceinfo")) return SAMPLE;
+                calls[0]++;
+                return serial.equals("first") ? PROFILE : "deviceTypeName: kirin9000s";
+            }
+        };
+        var bridge = new DesktopBridge();
+        var normal = bridge.metrics(new DesktopBridge.Request(1,"metrics",1,null,null,null,null), hdc, "first");
+        assertEquals("Kirin 9020", normal.hardware().chip());
+        assertEquals(2500000, normal.hardware().maxKHz());
+        assertEquals(980, normal.hardware().width());
+        assertEquals(1344, normal.width());
+        assertNull(normal.diagnostics());
+        assertFalse(DesktopBridge.JSON.writeValueAsString(normal).contains("policy0"));
+        var dev = bridge.metrics(new DesktopBridge.Request(2,"developer-metrics",1,null,null,null,null), hdc, "first");
+        var info = dev.diagnostics().performance();
+        assertEquals(1, calls[0]);
+        assertEquals(3, info.clusters().size());
+        assertEquals("policy1", info.clusters().get(1).policy());
+        assertEquals(6, info.clusters().get(1).cpus().size());
+        assertEquals(2151000, info.clusters().get(1).maxKHz());
+        assertEquals(239000000L, info.gpuMinHz());
+        assertEquals(840000000L, info.gpuMaxHz());
+        assertEquals("OpenHarmony-7.0.0.130", info.system());
+        assertEquals("1.1.0", info.version());
+        assertEquals("hw", info.board());
+        assertFalse(DesktopBridge.JSON.writeValueAsString(dev).contains("PRIVATE_SERIAL"));
+        var next = bridge.metrics(new DesktopBridge.Request(3,"metrics",2,null,null,null,null), hdc, "second");
+        assertEquals(2, calls[0]);
+        assertEquals("Kirin 9000S", next.hardware().chip());
+        assertNull(next.hardware().maxKHz());
+    }
+
+    @Test void invalidRangesAndOverlappingCpuIdsDoNotPolluteOtherReadings() {
+        var report = SmartPerf.parse(PROFILE.replace("10 11", "3 11").replace("2151000", "99999")
+                .replace("840000000", "100000000").replace("980x980", "0x980"));
+        assertEquals(1600000, report.summary().maxKHz());
+        assertNull(report.summary().width());
+        assertNull(report.details().gpuMaxHz());
+        assertEquals(1, report.details().clusters().size());
+        assertNull(SmartPerf.parse("sn: PRIVATE_SERIAL\n[Fail] unsupported"));
+    }
+
     @Test void acceptsOnlyExplicitSmartPerfChipNames() {
         var hdc = new HdcClient(Path.of("unused")) {
             @Override public String shell(String serial, String command, long timeout) {
@@ -20,11 +88,11 @@ class DeviceMetricsTest {
                 };
             }
         };
-        assertEquals("Kirin 9020", DeviceMetrics.readChip(hdc, "TEST_PHONE_A"));
-        assertEquals("Kirin 9020A", DeviceMetrics.readChip(hdc, "TEST_PHONE_B"));
-        assertNull(DeviceMetrics.readChip(hdc, "TEST_PHONE_C"));
-        assertNull(DeviceMetrics.readChip(hdc, "TEST_PHONE_D"));
-        assertNull(DeviceMetrics.readChip(hdc, "TEST_PHONE_E"));
+        assertEquals("Kirin 9020", SmartPerf.read(hdc, "TEST_PHONE_A").summary().chip());
+        assertEquals("Kirin 9020A", SmartPerf.read(hdc, "TEST_PHONE_B").summary().chip());
+        assertNull(SmartPerf.read(hdc, "TEST_PHONE_C"));
+        assertNull(SmartPerf.read(hdc, "TEST_PHONE_D"));
+        assertNull(SmartPerf.read(hdc, "TEST_PHONE_E"));
     }
 
     private static final String SAMPLE = """
@@ -90,7 +158,7 @@ class DeviceMetricsTest {
                 return SAMPLE;
             }
         };
-        var metrics = DeviceMetrics.read(hdc,"PHONE_TEST_123",true);
+        var metrics = DeviceMetrics.read(hdc,"PHONE_TEST_123",true,null);
         assertEquals(1,calls[0]);
         assertNotNull(metrics);
         assertEquals(74, metrics.batteryPercent());
@@ -130,7 +198,7 @@ class DeviceMetricsTest {
                 .replace("Bounds<L,T,W,H>: 0, 0, 2240, 1344,", "Bounds<L,T,W,H>: 1, 0, 2240, 1344,")
                 .replace("aarch64", "secret serial ABC123")
                 .replace("27\nSM_METRICS_END", "[Fail] command error\nSM_METRICS_END");
-        var metrics = DeviceMetrics.parse(malformed,true);
+        var metrics = DeviceMetrics.parse(malformed,true,null);
         assertNotNull(metrics);
         assertNull(metrics.batteryPercent());
         assertEquals(1,metrics.chargingStatus());
@@ -140,7 +208,7 @@ class DeviceMetricsTest {
         assertNull(metrics.diagnostics().architecture());
         assertNull(metrics.diagnostics().apiVersion());
         assertFalse(DesktopBridge.JSON.writeValueAsString(metrics).contains("secret"));
-        assertNull(DeviceMetrics.parse("SM_METRICS_BATTERY\n[Fail] disconnected\nSM_METRICS_END",false));
+        assertNull(DeviceMetrics.parse("SM_METRICS_BATTERY\n[Fail] disconnected\nSM_METRICS_END",false,null));
     }
 
     @Test void normalModeDoesNotRequestOrPublishDiagnostics() {
@@ -151,7 +219,7 @@ class DeviceMetricsTest {
                 return SAMPLE;
             }
         };
-        var normal = DeviceMetrics.read(hdc,"PHONE_TEST_123",false);
+        var normal = DeviceMetrics.read(hdc,"PHONE_TEST_123",false,null);
         assertEquals(74,normal.batteryPercent());
         assertNull(normal.diagnostics());
         assertFalse(DesktopBridge.JSON.writeValueAsString(normal).contains("DEMO-HW"));
@@ -163,7 +231,7 @@ class DeviceMetricsTest {
     @Test void fullStorageAndZeroAvailableMemoryRemainValid() {
         var metrics = DeviceMetrics.parse(SAMPLE.replace("502000000 122000000 370000000", "502000000 502000000 0")
                 .replace("MemAvailable: 3400000 kB", "MemAvailable: 0 kB")
-                .replace("chargingStatus: 1", "chargingStatus: 4"),true);
+                .replace("chargingStatus: 1", "chargingStatus: 4"),true,null);
         assertEquals(0,metrics.storageFreeKiB());
         assertEquals(0,metrics.memoryAvailableKiB());
         assertNull(metrics.chargingStatus());

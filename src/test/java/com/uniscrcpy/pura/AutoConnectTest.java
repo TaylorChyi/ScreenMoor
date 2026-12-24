@@ -50,8 +50,7 @@ class AutoConnectTest {
             }
         };
         var phone = AutoConnect.identify(hdc,"TEST_PHONE_123");
-        var details = DesktopBridge.Details.from(phone, "Kirin 9020");
-        assertEquals("Kirin 9020", details.chip());
+        var details = DesktopBridge.Details.from(phone);
         assertEquals("Demo phone",phone.device().model());
         assertEquals("DEMO-01",details.modelNumber());
         assertEquals("HarmonyOS",details.system());

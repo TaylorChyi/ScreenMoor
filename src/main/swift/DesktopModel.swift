@@ -3,7 +3,45 @@ import Combine
 import ImageIO
 
 struct DeviceMetrics: Decodable, Equatable {
+    struct Hardware: Decodable, Equatable {
+        let chip: String?
+        let maxKHz, width, height: Int?
+
+        var peak: String? {
+            maxKHz.map { String(format: $0 % 10_000 == 0 ? "%.2f GHz" : "%.3f GHz", Double($0) / 1_000_000) }
+        }
+
+        // SmartPerf reports the cover panel on Pura X even when the inner display is active.
+        func coverResolution(model: String) -> String? {
+            guard model == "VDE-AL00", width == 980, height == 980 else { return nil }
+            return "980 × 980"
+        }
+    }
+
+    struct Performance: Decodable, Equatable {
+        struct Cluster: Decodable, Equatable {
+            let policy: String?
+            let cpus: [Int]
+            let minKHz, maxKHz: Int
+            var cpuList: String {
+                if let first = cpus.first, let last = cpus.last, first < last, cpus == Array(first...last) {
+                    return "\(first)–\(last)"
+                }
+                return cpus.map(String.init).joined(separator: ", ")
+            }
+        }
+        let clusters: [Cluster]
+        let gpuMinHz, gpuMaxHz: Int?
+        let board, system, version: String?
+
+        static func mhz(_ value: Int, divisor: Int) -> String {
+            (value % divisor == 0 ? String(value / divisor)
+                : String(format: "%.2f", Double(value) / Double(divisor))) + " MHz"
+        }
+    }
+
     struct Diagnostics: Decodable, Equatable {
+        var performance: Performance?
         var architecture, kernel: String?
         var apiVersion: Int?
         var hardware, abi: String?
@@ -32,6 +70,7 @@ struct DeviceMetrics: Decodable, Equatable {
     var width, height, refreshRate: Int?
     var foldStatus, systemVersion: String?
     var uptimeMinutes: Int?
+    var hardware: Hardware?
     var diagnostics: Diagnostics?
 
     var uptime: String? {
@@ -74,7 +113,6 @@ struct DeviceMetrics: Decodable, Equatable {
 struct PhoneStatus: Codable, Equatable {
     struct Details: Codable, Equatable {
         let brand, modelNumber, system, osVersion: String
-        var chip: String?
     }
 
     var session = 0

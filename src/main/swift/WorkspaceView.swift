@@ -296,7 +296,7 @@ struct WorkspaceView: View {
                 if let details = phone.details {
                     HStack(alignment: .top, spacing: 20) {
                         hardware(details)
-                        if let metrics = model.metrics, metrics.hasDisplay { display(metrics) }
+                        if let metrics = model.metrics { display(metrics, details.modelNumber) }
                     }
                     section("系统信息") {
                         status("square.stack.3d.up", "操作系统", details.system)
@@ -311,6 +311,8 @@ struct WorkspaceView: View {
                                 if let kernel = extra.kernel { status("gearshape.2", "系统内核", kernel) }
                                 if let api = extra.apiVersion { status("chevron.left.forwardslash.chevron.right", "API 版本", String(api)) }
                                 if let hdc = extra.hdcVersion { status("cable.connector", "HDC 版本", hdc) }
+                                if let system = extra.performance?.system { status("square.stack.3d.down.right", "底层系统", system) }
+                                if let version = extra.performance?.version { status("gauge.with.dots.needle.50percent", "SmartPerf", version) }
                             }
                         }
                     }
@@ -331,11 +333,13 @@ struct WorkspaceView: View {
 
     @ViewBuilder private func hardware(_ details: PhoneStatus.Details) -> some View {
         let showModel = !details.modelNumber.isEmpty && details.modelNumber != phone.model
-        if !details.brand.isEmpty || showModel || details.chip != nil || model.metrics?.uptime != nil {
+        let profile = model.metrics?.hardware
+        if !details.brand.isEmpty || showModel || profile?.chip != nil || profile?.peak != nil || model.metrics?.uptime != nil {
             section("基本信息") {
                 if !details.brand.isEmpty { status("tag", "品牌", details.brand) }
                 if showModel { status("smartphone", "设备型号", details.modelNumber) }
-                if let chip = details.chip { status("cpu", "芯片型号", chip.replacing("Kirin ", with: "麒麟 ")) }
+                if let chip = profile?.chip { status("cpu", "芯片型号", chip.replacing("Kirin ", with: "麒麟 ")) }
+                if let peak = profile?.peak { status("speedometer", "最高主频", peak) }
                 if let uptime = model.metrics?.uptime { status("clock", "开机时长", uptime) }
             }
         }
@@ -369,11 +373,12 @@ struct WorkspaceView: View {
 
     @ViewBuilder private func diagnostics(_ extra: DeviceMetrics.Diagnostics) -> some View {
         HStack(alignment: .top, spacing: 20) {
-            if extra.hardware != nil || extra.architecture != nil || extra.processors != nil || extra.abi != nil {
+            if extra.hardware != nil || extra.architecture != nil || extra.processors != nil || extra.abi != nil || extra.performance?.board != nil {
                 section("硬件与处理器") {
                     if let hardware = extra.hardware { status("wrench.and.screwdriver", "硬件版本", hardware) }
+                    if let board = extra.performance?.board { status("memorychip", "主板代号", board) }
                     if let arch = extra.architecture { status("cpu", "处理器架构", arch) }
-                    if let cores = extra.processors { status("cpu", "可用逻辑核", String(cores)) }
+                    if let cores = extra.processors { status("cpu", "进程可用核", String(cores)) }
                     if let abi = extra.abi { status("app", "应用 ABI", abi) }
                 }
             }
@@ -387,6 +392,7 @@ struct WorkspaceView: View {
                 }
             }
         }
+        if let performance = extra.performance { frequencies(performance) }
         HStack(alignment: .top, spacing: 20) {
             if (extra.virtualWidth != nil && extra.virtualHeight != nil) ||
                 (extra.physicalWidth != nil && extra.physicalHeight != nil) {
@@ -408,16 +414,54 @@ struct WorkspaceView: View {
         }
     }
 
-    private func display(_ metrics: DeviceMetrics) -> some View {
-        section("当前屏幕") {
-            if let w = metrics.width, let h = metrics.height {
-                status("rectangle", "分辨率", "\(w) × \(h)")
+    @ViewBuilder private func frequencies(_ performance: DeviceMetrics.Performance) -> some View {
+        if !performance.clusters.isEmpty || performance.gpuMinHz != nil {
+            section("处理器频率范围") {
+                HStack {
+                    Text("调频策略").frame(width: 110, alignment: .leading)
+                    Text("逻辑 CPU 编号").frame(maxWidth: .infinity, alignment: .leading)
+                    Text("最低频率").frame(width: 112, alignment: .trailing)
+                    Text("最高频率").frame(width: 112, alignment: .trailing)
+                }
+                .font(.callout).foregroundStyle(ink.muted).padding(.horizontal, 10).frame(height: 32)
+                ForEach(performance.clusters.indices, id: \.self) { index in
+                    let cluster = performance.clusters[index]
+                    frequencyRow(cluster.policy ?? "CPU \(index + 1)", cluster.cpuList, cluster.minKHz, cluster.maxKHz, 1_000)
+                }
+                if let low = performance.gpuMinHz, let high = performance.gpuMaxHz {
+                    frequencyRow("GPU", "", low, high, 1_000_000)
+                }
             }
-            if let rate = metrics.refreshRate {
-                status("metronome", "当前刷新率", "\(rate) Hz")
-            }
-            if let fold = metrics.foldDescription {
-                status("rectangle.split.2x1", "折叠状态", fold)
+        }
+    }
+
+    private func frequencyRow(_ name: String, _ ids: String, _ low: Int, _ high: Int, _ divisor: Int) -> some View {
+        HStack {
+            Text(name).frame(width: 110, alignment: .leading)
+            Text(ids).frame(maxWidth: .infinity, alignment: .leading)
+            Text(DeviceMetrics.Performance.mhz(low, divisor: divisor)).frame(width: 112, alignment: .trailing)
+            Text(DeviceMetrics.Performance.mhz(high, divisor: divisor)).frame(width: 112, alignment: .trailing)
+        }
+        .monospacedDigit().textSelection(.enabled).padding(.horizontal, 10).frame(minHeight: 36)
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder private func display(_ metrics: DeviceMetrics, _ modelNumber: String) -> some View {
+        let cover = metrics.hardware?.coverResolution(model: modelNumber)
+        if metrics.hasDisplay || cover != nil {
+            section("屏幕信息") {
+                if let w = metrics.width, let h = metrics.height {
+                    status("rectangle", "当前分辨率", "\(w) × \(h)")
+                }
+                if let rate = metrics.refreshRate {
+                    status("metronome", "当前刷新率", "\(rate) Hz")
+                }
+                if let fold = metrics.foldDescription {
+                    status("rectangle.split.2x1", "折叠状态", fold)
+                }
+                if let cover, metrics.foldStatus != "FOLD" {
+                    status("square", "外屏分辨率", cover)
+                }
             }
         }
     }

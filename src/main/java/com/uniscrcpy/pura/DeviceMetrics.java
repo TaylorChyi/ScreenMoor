@@ -10,23 +10,15 @@ record DeviceMetrics(Integer batteryPercent, Integer chargingStatus, Integer tem
                      Long storageTotalKiB, Long storageUsedKiB, Long storageFreeKiB,
                      Long memoryTotalKiB, Long memoryAvailableKiB,
                      Integer width, Integer height, Integer refreshRate, String foldStatus,
-                     String systemVersion, Integer uptimeMinutes, Diagnostics diagnostics) {
+                     String systemVersion, Integer uptimeMinutes, SmartPerf.Summary hardware, Diagnostics diagnostics) {
     record Diagnostics(String architecture, String kernel, Integer apiVersion, String hardware,
                        String abi, Integer processors, String securityPatch, String hdcVersion,
                        Integer health, String technology, Integer microvolts, Integer virtualWidth,
                        Integer virtualHeight, Integer physicalWidth, Integer physicalHeight,
-                       Long swapTotalKiB, Long swapFreeKiB) {}
+                       Long swapTotalKiB, Long swapFreeKiB, SmartPerf.Details performance) {}
 
     static boolean isQuery(String op) {
         return "metrics".equals(op) || "developer-metrics".equals(op);
-    }
-
-    // SmartPerf also reports the serial. Keep only a recognised chip name, never the full reply.
-    static String readChip(HdcClient hdc, String serial) {
-        String report = hdc.shell(serial, "SP_daemon -deviceinfo", 4);
-        if (report == null) return null;
-        String model = text(report, "(?im)^\\h*deviceTypeName:\\h*kirin\\h*(\\d{3,4}[a-z]{0,2}|[a-z]\\d{2,3})\\h*$");
-        return model == null ? null : "Kirin " + model.toUpperCase(java.util.Locale.ROOT);
     }
 
     private static final String COMMAND = "printf 'SM_METRICS_BATTERY\\n'; hidumper -s BatteryService -a '-i'; "
@@ -45,12 +37,12 @@ record DeviceMetrics(Integer batteryPercent, Integer chargingStatus, Integer tem
             + "printf 'SM_METRICS_HDC\\n'; param get const.hdc.version; ";
     private static final Pattern MARKER = Pattern.compile("(?m)^SM_METRICS_([A-Z]+)\\h*$");
 
-    static DeviceMetrics read(HdcClient hdc, String serial, boolean developer) {
+    static DeviceMetrics read(HdcClient hdc, String serial, boolean developer, SmartPerf profile) {
         String command = COMMAND + (developer ? EXTRA : "") + "printf 'SM_METRICS_END\\n'";
-        return parse(hdc.shell(serial, command, 6), developer);
+        return parse(hdc.shell(serial, command, 6), developer, profile);
     }
 
-    static DeviceMetrics parse(String output, boolean developer) {
+    static DeviceMetrics parse(String output, boolean developer, SmartPerf profile) {
         if (output == null) return null;
         var sections = new HashMap<String,String>();
         var markers = MARKER.matcher(output);
@@ -97,11 +89,12 @@ record DeviceMetrics(Integer batteryPercent, Integer chargingStatus, Integer tem
         var fold = text(display, "(?m)^\\h*DisplayFoldStatus:\\h*(FOLD|EXPAND|HALF_FOLD)\\h*$");
         var version = text(sections.getOrDefault("OS",""), "(?m)^(\\d{1,3}(?:\\.\\d{1,4}){1,3})\\h*$");
         var uptime = uptimeMinutes(sections.getOrDefault("UPTIME",""));
-        var diagnostics = developer ? diagnostics(sections,battery,memory,display) : null;
+        var hardware = profile == null ? null : profile.summary();
+        var diagnostics = developer ? diagnostics(sections,battery,memory,display,profile == null ? null : profile.details()) : null;
         if (percent == null && total == null && memoryTotal == null && width == null && refresh == null
-                && fold == null && version == null && uptime == null && diagnostics == null) return null;
+                && fold == null && version == null && uptime == null && hardware == null && diagnostics == null) return null;
         return new DeviceMetrics(percent,charging,temperature,total,used,free,
-                memoryTotal,memoryAvailable,width,height,refresh,fold,version,uptime,diagnostics);
+                memoryTotal,memoryAvailable,width,height,refresh,fold,version,uptime,hardware,diagnostics);
     }
 
     private static Integer uptimeMinutes(String output) {
@@ -115,12 +108,14 @@ record DeviceMetrics(Integer batteryPercent, Integer chargingStatus, Integer tem
         return result;
     }
 
-    private static Diagnostics diagnostics(Map<String,String> sections, String battery, String memory, String display) {
+    private static Diagnostics diagnostics(Map<String,String> sections, String battery, String memory, String display,
+                                           SmartPerf.Details performance) {
         var arch = text(sections.getOrDefault("ARCH",""), "(?m)^(aarch64|arm64|armv7l|riscv64|x86_64)\\h*$");
         var kernel = text(sections.getOrDefault("KERNEL",""), "(?m)^(HongMeng Kernel [0-9]+(?:\\.[0-9]+){1,3})\\h*$");
         var api = integer(sections.getOrDefault("API",""), "(?m)^(\\d{1,3})\\h*$", 1, 200);
         var hardware = text(sections.getOrDefault("HW",""), "(?m)^([A-Z0-9][A-Z0-9._-]{1,18})\\h*$");
         var abi = text(sections.getOrDefault("ABI",""), "(?m)^((?:arm64-v8a|armeabi-v7a|x86_64|riscv64)(?:, ?armeabi-v7a)?)\\h*$");
+        if (abi == null && performance != null) abi = performance.abi();
         var cores = integer(sections.getOrDefault("CPU",""), "(?m)^(\\d{1,3})\\h*$", 1, 256);
         var patch = text(sections.getOrDefault("PATCH",""), "(?m)^(20\\d\\d[-/]\\d\\d[-/]\\d\\d)\\h*$");
         var hdc = text(sections.getOrDefault("HDC",""), "(?m)^(?:Ver: *)?(\\d+(?:\\.\\d+){1,3}[a-z]?)\\h*$");
@@ -134,9 +129,9 @@ record DeviceMetrics(Integer batteryPercent, Integer chargingStatus, Integer tem
         if (swap == null || free == null || free > swap) { swap = null; free = null; }
         if (arch == null && kernel == null && api == null && hardware == null && abi == null
                 && cores == null && patch == null && hdc == null && health == null && technology == null
-                && voltage == null && vw == null && pw == null && swap == null) return null;
+                && voltage == null && vw == null && pw == null && swap == null && performance == null) return null;
         return new Diagnostics(arch,kernel,api,hardware,abi,cores,patch,hdc,health,technology,voltage,
-                vw,vh,pw,ph,swap,free);
+                vw,vh,pw,ph,swap,free,performance);
     }
 
     private static Integer dimension(String display, String name) {

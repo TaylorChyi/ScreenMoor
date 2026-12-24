@@ -16,10 +16,10 @@ final class DesktopBridge {
     record Request(long id, String op, long session, String folder, List<String> paths,
                    List<Asset> items, String destination) {}
     // Only send display fields to the desktop. DeviceInfo also contains the USB serial.
-    record Details(String brand, String modelNumber, String system, String osVersion, String chip) {
-        static Details from(AutoConnect.Identity phone, String chip) {
+    record Details(String brand, String modelNumber, String system, String osVersion) {
+        static Details from(AutoConnect.Identity phone) {
             var device = phone.device();
-            return new Details(phone.brand(),phone.modelNumber(),device.platform().displayName(),device.osVersion(),chip);
+            return new Details(phone.brand(),phone.modelNumber(),device.platform().displayName(),device.osVersion());
         }
     }
     record State(long session, String model, boolean online, boolean supported, boolean multiple,
@@ -33,6 +33,17 @@ final class DesktopBridge {
     private final ExecutorService tasks = Executors.newSingleThreadExecutor(Thread.ofVirtual().factory());
     private final ExecutorService images = Executors.newFixedThreadPool(3,Thread.ofVirtual().factory());
     private final ExecutorService output = Executors.newSingleThreadExecutor(Thread.ofVirtual().factory());
+
+    // Metrics run on the serial tasks executor, separate from mirror startup and preview requests.
+    private long profileSession = -1;
+    private SmartPerf profile;
+    DeviceMetrics metrics(Request q, HdcClient hdc, String serial) {
+        if (profileSession != q.session()) {
+            profile = SmartPerf.read(hdc, serial);
+            profileSession = q.session();
+        }
+        return DeviceMetrics.read(hdc, serial, "developer-metrics".equals(q.op()), profile);
+    }
 
     void start(Consumer<Request> handle) {
         Thread.startVirtualThread(() -> {
@@ -57,7 +68,7 @@ final class DesktopBridge {
         var worker = "preview".equals(q.op()) ? images : tasks;
         worker.submit(() -> {
             try {
-                var result = DeviceMetrics.isQuery(q.op()) ? DeviceMetrics.read(hdc,serial,"developer-metrics".equals(q.op()))
+                var result = DeviceMetrics.isQuery(q.op()) ? metrics(q, hdc, serial)
                         : perform(q,new PhoneGallery(hdc,serial),new PhoneFiles(hdc,serial));
                 send(new Reply(q.id(),result,null));
             } catch (Exception e) {

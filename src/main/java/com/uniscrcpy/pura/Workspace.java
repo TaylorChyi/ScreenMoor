@@ -144,7 +144,7 @@ public final class Workspace extends Application {
                 startupRetries = 0;
                 lastCheck = "";
                 phone = current;
-                details = identity == null ? null : DesktopBridge.Details.from(identity, null);
+                details = identity == null ? null : DesktopBridge.Details.from(identity);
                 multiple = usb.size()>1;
                 autoDevice = enabled;
                 awaitingUnlock = enabled;
@@ -155,15 +155,6 @@ public final class Workspace extends Application {
             if (enabled && AutoConnect.mayMirror(hdc,current.serial())) {
                 Platform.runLater(() -> {
                     if (!closing && phone == current && awaitingUnlock && !transferring && cleanup.isDone()) mirror(true);
-                });
-            }
-            // Query once per attachment, after the initial overview and automatic mirror decisions.
-            if (enabled) {
-                var chip = DeviceMetrics.readChip(hdc, current.serial());
-                if (chip != null) Platform.runLater(() -> {
-                    if (closing || phone != current) return;
-                    details = DesktopBridge.Details.from(identity, chip);
-                    publish();
                 });
             }
         } catch (RuntimeException e) {
