@@ -139,7 +139,7 @@ final class DesktopBridge {
                     .reversed().thenComparing(PhoneFiles.Entry::name,String.CASE_INSENSITIVE_ORDER)).toList();
             case "preview" -> {
                 Asset a = q.items().getFirst();
-                if (a.video() || a.size()>64L*1024*1024) throw new IOException("视频或大图请保存原件");
+                if (a.size()>64L*1024*1024) throw new IOException("超过 64 MB 请保存原件");
                 gallery.download(a,Path.of(q.destination()));
                 yield true;
             }

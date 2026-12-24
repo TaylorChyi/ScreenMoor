@@ -2,6 +2,7 @@ package com.uniscrcpy.pura;
 
 import com.uniscrcpy.adapter.harmony.HdcClient;
 import com.uniscrcpy.adapter.harmony.PhoneFiles;
+import com.uniscrcpy.adapter.harmony.PhoneGallery;
 import com.uniscrcpy.adapter.harmony.PhoneGallery.Asset;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -22,7 +23,8 @@ class DesktopBridgeTest {
         assertTrue(DesktopBridge.transfer(q));
         var bad = new DesktopBridge.Request(1,"files",1,"Download/../other",null,null,null);
         assertThrows(IOException.class,() -> DesktopBridge.perform(bad,null,null));
-        var q2 = new DesktopBridge.Request(2,"preview",1,"",null,List.of(media),"/tmp");
+        var large = new Asset("Camera", "large.mp4", 64L*1024*1024+1, 1);
+        var q2 = new DesktopBridge.Request(2,"preview",1,"",null,List.of(large),"/tmp");
         assertThrows(IOException.class,() -> DesktopBridge.perform(q2,null,null));
         var other = new DesktopBridge.Request(3,"unknown",1,"",null,null,null);
         assertThrows(IOException.class,() -> DesktopBridge.perform(other,null,null));
@@ -50,6 +52,21 @@ class DesktopBridgeTest {
             bridge.discardScan();
             assertNull(bridge.takeScan(2, System.nanoTime()));
         } finally { bridge.close(); }
+    }
+
+    @Test void videoPreviewReceivesTheOriginal(@TempDir Path dir) throws IOException {
+        var hdc = Files.writeString(dir.resolve("test-hdc"), """
+                #!/bin/sh
+                test "$3 $4" = "file recv" || exit 1
+                test "$5" = "/mnt/data/100/media_fuse/Photo/Camera/clip.mp4" || exit 2
+                printf demo > "$6"
+                """);
+        assertTrue(hdc.toFile().setExecutable(true, true));
+        var target = dir.resolve("preview.mp4");
+        var request = new DesktopBridge.Request(8,"preview",1,"",null,
+                List.of(new Asset("Camera","clip.mp4",4,1)),target.toString());
+        assertEquals(true, DesktopBridge.perform(request, new PhoneGallery(new HdcClient(hdc), "demo"), null));
+        assertEquals("demo", Files.readString(target));
     }
 
     @Test void batchReportsIncompleteTransfers() {

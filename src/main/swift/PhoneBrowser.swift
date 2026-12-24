@@ -1,3 +1,4 @@
+import AVKit
 import AppKit
 import PhotosUI
 import ImageIO
@@ -14,7 +15,7 @@ struct MediaAsset: Codable, Hashable, Identifiable {
     var receipt: String? = nil
 
     var date: Date { Date(timeIntervalSince1970: TimeInterval(modified)) }
-    var canPreview: Bool { !video && size <= 64 * 1024 * 1024 }
+    var canPreview: Bool { size <= 64 * 1024 * 1024 }
     var id: String { "\(album)\u{0}\(name)\u{0}\(modified)\u{0}\(size)" }
 }
 
@@ -324,11 +325,18 @@ private struct GalleryTile: View {
                 VStack(spacing: 6) {
                     Image(systemName: asset.video ? "video" : "photo")
                         .font(.system(size: 24, weight: .light))
-                    if !asset.canPreview { Text(formattedSize(asset.size)).font(.caption) }
+                    if asset.video || !asset.canPreview { Text(formattedSize(asset.size)).font(.caption) }
                 }.foregroundStyle(.secondary)
             }
         }
         .clipShape(shape)
+        .overlay(alignment: .bottomLeading) {
+            if asset.video && image != nil {
+                Image(systemName: "play.fill").font(.caption).foregroundStyle(.white)
+                    .padding(6).background(.black.opacity(0.6), in: Circle()).padding(7)
+                    .allowsHitTesting(false)
+            }
+        }
         .overlay {
             if selected {
                 shape.strokeBorder(.white, lineWidth: 4)
@@ -752,11 +760,15 @@ struct GalleryPage: View {
 private struct GalleryPreview: View {
     let model: DesktopModel
     let asset: MediaAsset
+    @State private var playback: (file: FilePreview, player: AVPlayer)?
     @State private var unavailable = false
     @State private var image: NSImage?
     var body: some View {
         ZStack {
-            if let image {
+            if let playback {
+                VideoPlayer(player: playback.player)
+                    .onDisappear { playback.player.pause() }
+            } else if let image {
                 Image(nsImage: image).resizable().scaledToFit()
             } else if unavailable || !asset.canPreview {
                 ContentUnavailableView(ui("请保存原件后查看", "Save the original to view it"), systemImage: asset.video ? "video" : "photo")
@@ -769,6 +781,18 @@ private struct GalleryPreview: View {
         .contentShape(Rectangle())
         .task(id: asset.id) {
             guard asset.canPreview else { return }
+            if asset.video {
+                let session = model.cacheID
+                do {
+                    let file = try await model.movie(asset)
+                    let source = AVURLAsset(url: file.url)
+                    let playable = try await source.load(.isPlayable)
+                    guard !Task.isCancelled, session == model.cacheID else { return }
+                    guard playable else { unavailable = true; return }
+                    playback = (file, AVPlayer(playerItem: AVPlayerItem(asset: source)))
+                } catch { unavailable = true }
+                return
+            }
             image = model.previews.tile(for: asset)
             if let full = await model.previews.image(for: asset, edge: PreviewStore.detailEdge), !Task.isCancelled {
                 image = full
@@ -834,7 +858,7 @@ struct FileHistory {
     }
 }
 
-// The local copy belongs to Quick Look only. A cancelled request retains the
+// Quick Look and gallery playback use private copies. A cancelled request retains the
 // directory until the bridge has finished writing, then discards it.
 final class FilePreview {
     let url: URL

@@ -1,3 +1,4 @@
+import AVFoundation
 import AppKit
 import Combine
 import ImageIO
@@ -425,6 +426,8 @@ final class DesktopModel: ObservableObject {
         previews = makePreviews()
         importedPreviews = ImportedPreviews()
         imageSources.removeAllObjects()
+        movies.removeAll()
+        loadingMovies.removeAll()
         versionTaps = 0
         metrics = nil
         refreshingMetrics = false
@@ -646,8 +649,45 @@ final class DesktopModel: ObservableObject {
         return image
     }
 
+    // Share a USB read between a visible tile and the player. Keep at most
+    // two recent files here. An open player retains its own copy until closed.
+    private var movies: [(String, FilePreview)] = []
+    private var loadingMovies: [String: Task<FilePreview, Error>] = [:]
+
+    func movie(_ asset: MediaAsset) async throws -> FilePreview {
+        guard asset.video, asset.canPreview else { throw CancellationError() }
+        let session = cacheID
+        if let cached = movies.first(where: { $0.0 == asset.id }) { return cached.1 }
+        if let task = loadingMovies[asset.id] { return try await task.value }
+        let task = Task {
+            let file = try FilePreview(PhoneFile(name: "preview." + (asset.name as NSString).pathExtension,
+                                                 directory: false, size: asset.size))
+            let _: Bool = try await query(Request(op: "preview", items: [.init(asset)], destination: file.url.path))
+            guard session == cacheID else { throw CancellationError() }
+            if movies.count == 2 { movies.removeFirst() }
+            movies.append((asset.id, file))
+            return file
+        }
+        loadingMovies[asset.id] = task
+        defer { if session == cacheID { loadingMovies[asset.id] = nil } }
+        return try await task.value
+    }
+
+    static func poster(_ file: FilePreview, edge: Int) async throws -> CGImage {
+        defer { withExtendedLifetime(file) {} }
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: file.url))
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: edge, height: edge)
+        return try await generator.image(at: .zero).image
+    }
+
     func preview(_ asset: MediaAsset, edge: Int) async throws -> NSImage {
         let session = cacheID
+        if asset.video {
+            let frame = try await Self.poster(movie(asset), edge: edge)
+            guard session == cacheID else { throw CancellationError() }
+            return NSImage(cgImage: frame, size: NSSize(width: frame.width, height: frame.height))
+        }
         let key = asset.id as NSString
         if edge == PreviewStore.tileEdge, asset.receipt != nil, imageSources.object(forKey: key) == nil {
             let tile = await importedPreviews.thumbnail(asset, edge: edge)

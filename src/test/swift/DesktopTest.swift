@@ -235,6 +235,17 @@ enum DesktopTest {
         precondition(max(image.width,image.height) <= 41)
         try checkFileListing()
         try await checkBrowserIndex()
+        let clip = MediaAsset(album: "Camera", name: "clip.mp4", video: true, size: 21_600_000, modified: 1)
+        precondition(clip.canPreview)
+        precondition(!MediaAsset(album: "Camera", name: "large.mov", video: true,
+                                 size: 64 * 1024 * 1024 + 1, modified: 1).canPreview)
+        if let path = ProcessInfo.processInfo.environment["SCREENMOOR_TEST_VIDEO"] {
+            let file = try FilePreview(PhoneFile(name: clip.name, directory: false, size: clip.size))
+            try FileManager.default.copyItem(at: URL(fileURLWithPath: path), to: file.url)
+            let frame = try await DesktopModel.poster(file, edge: 256)
+            precondition(frame.width > 0 && frame.height > 0 && max(frame.width, frame.height) <= 256)
+            print("Video poster PASS", frame.width, frame.height)
+        }
         await checkPreviews()
         try await checkImportedPreviews()
         precondition(m.shutdown {} == true)
