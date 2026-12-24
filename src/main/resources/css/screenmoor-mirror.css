@@ -76,6 +76,12 @@
     -fx-fill: transparent;
 }
 .mirror .mirror-topbar .glyph { -fx-stroke: white; }
+.mirror .tool-divider {
+    -fx-min-width: 1;
+    -fx-max-height: 16;
+    -fx-background-color: rgba(255,255,255,0.28);
+}
+.mirror #pin:pinned .glyph { -fx-fill: white; }
 .mirror #more .glyph { -fx-stroke-width: 3.25; }
 .mirror-menu {
     -fx-background-radius: 12;

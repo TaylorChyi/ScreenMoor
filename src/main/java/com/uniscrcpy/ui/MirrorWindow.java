@@ -899,6 +899,7 @@ public final class MirrorWindow {
     private void onToggleTop() {
         alwaysOnTop = !alwaysOnTop;
         stage.setAlwaysOnTop(alwaysOnTop);
+        if (mirror != null) mirror.refreshPin();
         // 状态栏提示是即时的（会被每秒 FPS 统计覆盖）；持久状态见菜单「窗口置顶」的 ✓ 标记
         status(alwaysOnTop ? "mw.pinned" : "mw.unpinned");
     }

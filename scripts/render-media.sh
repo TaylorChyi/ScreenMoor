@@ -33,7 +33,7 @@ if [[ "${1:-}" != "--compose-only" ]]; then
     xcrun swiftc src/main/swift/ScreenMoorMark.swift scripts/screenmoor-icon.swift -o target/screenmoor-icon
     target/screenmoor-icon target/ScreenMoor.iconset target/classes/brand
     scripts/capture-workspace.sh
-    classpath="target/preview:target/classes:$(cat target/capture-classpath)"
+    classpath="target/classes:target/preview:$(cat target/capture-classpath)"
     javac -proc:none -cp "$classpath" -d target/preview scripts/MirrorCapture.java
     java -Dglass.platform=Monocle -Dmonocle.platform=Headless -Djava.awt.headless=true \
         -Dglass.taskbarApplication=false -Dprism.order=sw -Dprism.lcdtext=false \

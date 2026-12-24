@@ -71,6 +71,7 @@ public final class MirrorCapture {
                 for (boolean dark : new boolean[]{false, true}) {
                     preview(language, directory, dark, 410, 660);
                     preview(language, directory, dark, 660, 410);
+                    preview(language, directory, dark, 320, 520);
                     preview(language, directory, dark, 278, 200);
                 }
             }
@@ -85,8 +86,9 @@ public final class MirrorCapture {
 
     private static void preview(Language language, File directory, boolean dark, int width, int height) throws Exception {
         var view = new ImageView();
+        var pinned = new java.util.concurrent.atomic.AtomicBoolean();
         var a = new SideToolbar.Actions(() -> {}, () -> {}, () -> {}, () -> {}, () -> {}, () -> {}, () -> {}, () -> {}, () -> {}, () -> {}, () -> {},
-                () -> {}, () -> {}, () -> {}, () -> false, () -> false);
+                () -> {}, () -> pinned.set(!pinned.get()), () -> {}, pinned::get, () -> false);
         var pane = new ScreenMoorMirror(view, a, SideToolbar.menuEntries(a, DeviceCaps.harmony()), dark);
         Stage stage = new Stage();
         stage.setScene(new Scene(pane, width, height));
@@ -130,8 +132,8 @@ public final class MirrorCapture {
         if (Math.abs(frame.getCenterX() - video.getCenterX()) > 1 || frame.getMaxY() > video.getMinY())
             throw new AssertionError("Toolbar intersects phone or is off centre " + frame + " / " + video);
         save(strip, directory, key + "-toolbar", 0, 0, language);
-        var tools = strip.lookupAll(".mirror-tool");
-        if (tools.size() != 4) throw new AssertionError("Missing floating controls");
+        var tools = strip.lookupAll(".mirror-tool").stream().filter(Node::isVisible).toList();
+        if (tools.size() != (width >= 340 ? 8 : width >= 304 ? 7 : 6)) throw new AssertionError("Missing floating controls");
         for (var tool : tools) {
             var bounds = tool.localToScreen(tool.getBoundsInLocal());
             if (bounds.getMinX() < video.getMinX() || bounds.getMaxX() > video.getMaxX() ||
@@ -148,6 +150,14 @@ public final class MirrorCapture {
         var shot = new javafx.scene.robot.Robot().getScreenCapture(null, video.getMinX(), popup.getY(),
                 width, video.getMaxY() - popup.getY());
         write(shot, directory, key + "-hover");
+        var pin = (Button) strip.lookup("#pin");
+        pin.fire();
+        pane.refreshPin();
+        if (!pinned.get() || !pin.getAccessibleText().equals(I18n.t("mirror.unpin")))
+            throw new AssertionError("Pin action or label did not update");
+        save(strip, directory, key + "-pinned", 0, 0, language);
+        pin.fire();
+        pane.refreshPin();
         var more = (Button) strip.lookup("#more");
         more.fire();
         strip.fireEvent(pointer(strip, MouseEvent.MOUSE_EXITED, 70));

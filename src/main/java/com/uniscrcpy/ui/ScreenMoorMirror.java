@@ -38,6 +38,10 @@ final class ScreenMoorMirror extends VBox {
     private static final String BACK = "M13 3 L6 10 L13 17";
     private static final String HOME = "M2 9 L10 2 L18 9 V16 Q18 18 16 18 H12 V12 H8 V18 H4 Q2 18 2 16 Z";
     private static final String RECENT = "M3 12 V4 Q3 2 5 2 H14 M8 6 H17 Q19 6 19 8 V16 Q19 18 17 18 H8 Q6 18 6 16 V8 Q6 6 8 6Z";
+    private static final String PIN = "M5 2 H15 L13 4 V9 L16 12 V13 H4 V12 L7 9 V4 Z M10 13 V18";
+    private static final String CAMERA = "M3 6 H6 L8 3 H12 L14 6 H17 Q19 6 19 8 V15 Q19 17 17 17 H3 Q1 17 1 15 V8 Q1 6 3 6 Z M13.5 11 A3.5 3.5 0 1 1 6.5 11 A3.5 3.5 0 1 1 13.5 11 Z";
+    private static final String ROTATE = "M3 8 A7.5 7.5 0 1 1 4 15 M3 3 V8 H8";
+    private static final String PASTE = "M7 4 H5 Q3 4 3 6 V16 Q3 18 5 18 H15 Q17 18 17 16 V6 Q17 4 15 4 H13 M7 2 H13 V6 H7 Z M7 10 H13 M7 14 H11";
     private static final String MORE = "M3 10 h0.1 M10 10 h0.1 M17 10 h0.1";
 
     final StackPane display = new StackPane();
@@ -53,6 +57,9 @@ final class ScreenMoorMirror extends VBox {
     private final Tooltip stateTip = new Tooltip();
     private final HBox controls = new HBox(4);
     private final Button more;
+    private final Button pin;
+    private final Button rotate;
+    private final Button paste;
     private final List<Runnable> toolLabels = new java.util.ArrayList<>();
     private final SideToolbar.Actions actions;
     private final List<SideToolbar.MenuEntry> entries;
@@ -101,14 +108,25 @@ final class ScreenMoorMirror extends VBox {
         controls.setAlignment(Pos.CENTER);
         controls.getChildren().addAll(tool("st.back", BACK, actions.onBack()),
                 tool("st.home", HOME, actions.onHome()), tool("st.recent", RECENT, actions.onRecent()));
-        var bar = new HBox(4, connection, controls, more);
+        var divider = new Region();
+        divider.getStyleClass().add("tool-divider");
+        pin = tool("mirror.pin", PIN, actions.onToggleTop());
+        pin.setId("pin");
+        var shot = tool("st.shot", CAMERA, actions.onScreenshot());
+        rotate = tool("st.rotate", ROTATE, actions.onRotate());
+        paste = tool("mirror.paste", PASTE, actions.onPaste());
+        for (var button : List.of(shot, rotate, paste)) {
+            button.disableProperty().bind(controls.disabledProperty());
+            button.managedProperty().bind(button.visibleProperty());
+        }
+        var bar = new HBox(4, connection, controls, divider, pin, shot, rotate, paste, more);
         bar.setAlignment(Pos.CENTER_LEFT);
         bar.getStyleClass().add("mirror-topbar");
         bar.setMaxSize(Region.USE_PREF_SIZE, Region.USE_PREF_SIZE);
         strip.getStyleClass().addAll("mirror", "toolbar-strip");
         strip.getStylesheets().add(STYLE);
         strip.getChildren().add(bar);
-        strip.setPrefSize(216, STRIP_HEIGHT);
+        strip.setPrefHeight(STRIP_HEIGHT);
         strip.setMinHeight(STRIP_HEIGHT);
         strip.setMaxHeight(STRIP_HEIGHT);
         toolbar.setAutoFix(false);
@@ -154,6 +172,12 @@ final class ScreenMoorMirror extends VBox {
         if (owner != null) return;
         var top = display.localToScreen(display.getWidth() / 2, 0);
         if (top == null) return;
+        // Leave room for the capsule shadow. Hidden actions remain in More.
+        double available = display.getWidth();
+        rotate.setVisible(available >= 304);
+        paste.setVisible(available >= 340);
+        strip.setPrefWidth(296 + (rotate.isVisible() ? 36 : 0) + (paste.isVisible() ? 36 : 0));
+        refreshPin();
         owner = getScene().getWindow();
         var screens = Screen.getScreensForRectangle(top.getX(), top.getY(), 1, 1);
         var bounds = (screens.isEmpty() ? Screen.getPrimary() : screens.getFirst()).getVisualBounds();
@@ -221,13 +245,19 @@ final class ScreenMoorMirror extends VBox {
         var tip = new Tooltip();
         button.setTooltip(tip);
         Runnable refresh = () -> {
-            button.setAccessibleText(t(key));
-            tip.setText(t(key) + shortcut);
+            String label = t(key.equals("mirror.pin") && actions.topState().getAsBoolean() ? "mirror.unpin" : key);
+            button.setAccessibleText(label);
+            tip.setText(label + shortcut);
         };
         refresh.run();
         toolLabels.add(refresh);
         button.setOnAction(e -> action.run());
         return button;
+    }
+
+    void refreshPin() {
+        pin.pseudoClassStateChanged(PseudoClass.getPseudoClass("pinned"), actions.topState().getAsBoolean());
+        toolLabels.forEach(Runnable::run);
     }
 
     private void toggleMenu() {
