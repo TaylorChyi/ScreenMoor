@@ -84,12 +84,43 @@ final class PhotoSync {
         }
     }
 
+    // Each private directory holds at most one transfer. Never walk a tree,
+    // follow links, touch old item-* directories or interfere with a live importer.
+    static void reapStages(Path root, long now) {
+        var name = java.util.regex.Pattern.compile("stage-v1-([1-9][0-9]{0,9})-[0-9]+");
+        try (var entries = Files.newDirectoryStream(root, "stage-v1-*")) {
+            for (var dir : entries) {
+                var match = name.matcher(dir.getFileName().toString());
+                if (!match.matches() || !Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)
+                        || ProcessHandle.of(Long.parseLong(match.group(1))).isPresent()) continue;
+                try {
+                    var attrs = Files.readAttributes(dir, java.nio.file.attribute.PosixFileAttributes.class,
+                            LinkOption.NOFOLLOW_LINKS);
+                    if (now - attrs.lastModifiedTime().toMillis() < TimeUnit.HOURS.toMillis(1)
+                            || !attrs.owner().equals(Files.getOwner(root))
+                            || !attrs.permissions().equals(PosixFilePermissions.fromString("rwx------"))) continue;
+                    try (var files = Files.list(dir)) {
+                        var content = files.limit(2).toList();
+                        if (content.size() > 1) continue;
+                        if (!content.isEmpty()) {
+                            var file = content.getFirst();
+                            if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) continue;
+                            Files.delete(file);
+                        }
+                    }
+                    Files.delete(dir);
+                } catch (IOException ignored) { /* Retry on a future scan. */ }
+            }
+        } catch (IOException | DirectoryIteratorException ignored) { /* Optional recovery. */ }
+    }
+
     static String sync(PhoneGallery gallery, String serial, boolean manual, BooleanSupplier active, Consumer<String> progress,
                        Consumer<List<Asset>> indexed) throws Exception {
         var library = configuredLibrary(LIBRARY_CONFIG);
         if (library == null) return "请配置可用的系统照片图库路径：~/.puralink/photos-library.path";
         Files.createDirectories(ROOT,PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
         if (!Files.isDirectory(ROOT,LinkOption.NOFOLLOW_LINKS)) throw new IOException();
+        reapStages(ROOT, System.currentTimeMillis());
         var log = new Receipts(ROOT.resolve("imported.sha256"));
         var pending = new ArrayList<Asset>();
         var all = gallery.list();
@@ -127,11 +158,12 @@ final class PhotoSync {
                 var item = pending.get(i);
                 if (!library.equals(configuredLibrary(LIBRARY_CONFIG)))
                     return "照片图库路径不可用或已改变，同步已暂停";
-                if (Files.getFileStore(ROOT).getUsableSpace() < item.size()+RESERVE ||
-                        Files.getFileStore(library).getUsableSpace() < item.size()+RESERVE)
+                if (Files.getFileStore(ROOT).getUsableSpace() - RESERVE < item.size() ||
+                        Files.getFileStore(library).getUsableSpace() - RESERVE < item.size())
                     return "存储空间不足，同步已暂停";
                 progress.accept("正在同步到 Apple 照片 · "+(i+1)+" / "+pending.size()+"  ·  新增 "+added);
-                var stage = Files.createTempDirectory(ROOT,"item-");
+                var stage = Files.createTempDirectory(ROOT, "stage-v1-" + ProcessHandle.current().pid() + "-",
+                        PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
                 var file = stage.resolve(item.name());
                 try {
                     try { gallery.download(item,file); }

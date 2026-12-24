@@ -357,7 +357,7 @@ public final class DecoderPump implements FrameSink, AutoCloseable {
         while (running) {
             byte[] chunk = takeChunk();
             if (chunk == null) {
-                continue;
+                break;
             }
             try {
                 pumpOne(chunk);
@@ -485,7 +485,7 @@ public final class DecoderPump implements FrameSink, AutoCloseable {
         synchronized (queueLock) {
             while (running && pending.isEmpty()) {
                 try {
-                    queueLock.wait(200);
+                    queueLock.wait();
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     return null;
@@ -525,6 +525,7 @@ public final class DecoderPump implements FrameSink, AutoCloseable {
     public void stop() {
         running = false;
         synchronized (queueLock) {
+            pending.clear();
             queueLock.notifyAll();
         }
     }
@@ -547,6 +548,7 @@ public final class DecoderPump implements FrameSink, AutoCloseable {
     public void close() {
         stop();
         joinPumpThread();
+        latest.set(null);
         closeDecoder();
     }
 

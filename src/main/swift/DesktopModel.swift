@@ -339,6 +339,47 @@ final class BrowserIndex<Item> {
     }
 }
 
+// Only directories from this protocol are disposable. Never infer ownership
+// from a legacy filename, a download path or a date alone.
+enum Scratch {
+    // Leave the same free-space reserve as automatic Photos imports.
+    static func checkSpace(_ bytes: Int64, available: Int64? = nil) throws {
+        let space = available ?? (try? FileManager.default.temporaryDirectory
+            .resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity).map(Int64.init)
+        guard bytes >= 0, let space, bytes <= space - 1_073_741_824 else {
+            throw DesktopError(ui("Mac 临时存储空间不足", "Not enough temporary space on this Mac"))
+        }
+    }
+
+    static func location(clipboard: Bool = false, root: URL = FileManager.default.temporaryDirectory,
+                         pid: pid_t = getpid()) -> URL {
+        let kind = clipboard ? "paste" : "work"
+        return root.appendingPathComponent("ScreenMoor-v1-\(kind)-\(pid)-\(UUID())", isDirectory: true)
+    }
+
+    static func reap(in root: URL = FileManager.default.temporaryDirectory, exiting: Bool = false,
+                     clipboard: Int, now: Date = Date()) {
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) else { return }
+        for url in entries where url.lastPathComponent.hasPrefix("ScreenMoor-v1-") {
+            let parts = url.lastPathComponent.split(separator: "-", maxSplits: 4, omittingEmptySubsequences: false)
+            guard parts.count == 5, ["work", "paste"].contains(parts[2]),
+                  let pid = pid_t(parts[3]), pid > 0, UUID(uuidString: String(parts[4])) != nil,
+                  exiting ? pid == getpid() : (kill(pid, 0) == -1 && errno == ESRCH),
+                  let attrs = try? fm.attributesOfItem(atPath: url.path),
+                  attrs[.type] as? FileAttributeType == .typeDirectory,
+                  attrs[.ownerAccountID] as? UInt32 == getuid(),
+                  attrs[.posixPermissions] as? Int == 0o700 else { continue }
+            if parts[2] == "paste" {
+                guard !exiting, let date = attrs[.modificationDate] as? Date,
+                      now.timeIntervalSince(date) >= 3600,
+                      !fm.fileExists(atPath: url.appendingPathComponent(".board-\(clipboard)").path) else { continue }
+            }
+            try? fm.removeItem(at: url)
+        }
+    }
+}
+
 // Only retain private Quick Look copies. A copy opened in another app may be
 // edited, so never use the user's Downloads folder as the source of a cache hit.
 @MainActor
@@ -359,6 +400,11 @@ final class DocumentCache {
         // Preserve distinct byte spellings on the phone, including Unicode names.
         let key = Data((folder + "/" + file.name).utf8)
         if let task = pending[key] { return try await task.value }
+        // The bridge has two document workers. Avoid a backlog of stale
+        // selections when the user navigates faster than USB can respond.
+        guard pending.count < 4 else {
+            throw DesktopError(ui("正在读取其他文件，请稍后重试", "Other files are loading. Try again shortly."))
+        }
         let task = Task {
             defer { if !Task.isCancelled { pending[key] = nil } }
             try Task.checkCancellation()
@@ -405,6 +451,7 @@ final class DocumentCache {
 final class DesktopModel: ObservableObject {
     @Published private(set) var status = PhoneStatus()
     @Published private(set) var metrics: DeviceMetrics?
+    @Published var workspaceVisible = true
     @Published private(set) var refreshingMetrics = false
     @Published var page = Page.overview {
         didSet { if page != .overview { versionTaps = 0 } }
@@ -708,7 +755,7 @@ final class DesktopModel: ObservableObject {
     }
 
     func refreshMetrics() async {
-        guard status.online, status.supported, page == .overview, !transferring, !refreshingMetrics else { return }
+        guard workspaceVisible, status.online, status.supported, page == .overview, !transferring, !refreshingMetrics else { return }
         let session = cacheID
         refreshingMetrics = true
         let developer = developerMode
@@ -775,6 +822,9 @@ final class DesktopModel: ObservableObject {
         let session = cacheID
         if let cached = movies.first(where: { $0.0 == asset.id }) { return cached.1 }
         if let task = loadingMovies[asset.id] { return try await task.value }
+        guard loadingMovies.count < 4 else {
+            throw DesktopError(ui("正在读取其他视频，请稍后重试", "Other videos are loading. Try again shortly."))
+        }
         let task = Task {
             let file = try FilePreview(PhoneFile(name: "preview." + (asset.name as NSString).pathExtension,
                                                  directory: false, size: asset.size))
@@ -816,7 +866,8 @@ final class DesktopModel: ObservableObject {
                 try Self.thumbnail(CGImageSourceCreateWithData(bytes as CFData, nil), edge: edge)
             }.value
         } else {
-            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ScreenMoor-\(UUID())")
+            try Scratch.checkSpace(asset.size)
+            let dir = Scratch.location()
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false,
                                                     attributes: [.posixPermissions: 0o700])
             defer { try? FileManager.default.removeItem(at: dir) }
@@ -1001,7 +1052,7 @@ enum GalleryClipboard {
                      write: (Int, MediaAsset, URL) async throws -> Void) async throws {
         guard !items.isEmpty else { return }
         let files = FileManager.default
-        let folder = files.temporaryDirectory.appendingPathComponent("ScreenMoor-copy-" + UUID().uuidString)
+        let folder = Scratch.location(clipboard: true)
         try files.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         var published = false
         defer { if !published { try? files.removeItem(at: folder) } }
@@ -1024,6 +1075,7 @@ enum GalleryClipboard {
                 target = folder.appendingPathComponent("\(stem) \(suffix)").appendingPathExtension(original.pathExtension)
                 suffix += 1
             }
+            try Scratch.checkSpace(asset.size)
             try await write(index, asset, target)
             urls.append(target as NSURL)
         }
@@ -1033,6 +1085,7 @@ enum GalleryClipboard {
         published = true
         // Keep URLs valid for repeated pastes. Allow an in-flight Finder copy to finish.
         let generation = board.changeCount
+        try? Data().write(to: folder.appendingPathComponent(".board-\(generation)"), options: .withoutOverwriting)
         Task {
             while board.changeCount == generation { try? await Task.sleep(for: .seconds(10)) }
             try? await Task.sleep(for: .seconds(60))

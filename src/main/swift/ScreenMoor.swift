@@ -9,6 +9,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var appearance: NSKeyValueObservation?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        let generation = NSPasteboard.general.changeCount
+        Task.detached(priority: .utility) { Scratch.reap(clipboard: generation) }
         let settings = InterfaceSettings.shared
         settings.onTheme = { NSApp.appearance = $0.appearance }
         settings.onLanguage = { [weak self] in
@@ -39,6 +41,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         appearance = NSApp.observe(\.effectiveAppearance) { [weak self] _, _ in
             Task { @MainActor in self?.model.appearanceChanged() }
         }
+        model.workspaceVisible = main.occlusionState.contains(.visible)
         model.start(backgroundUpdate: backgroundUpdate)
     }
 
@@ -66,10 +69,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         window.deminiaturize(nil)
         window.makeKeyAndOrderFront(nil)
     }
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        model.workspaceVisible = window.occlusionState.contains(.visible)
+    }
+
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         NSApp.terminate(nil)
         return false
     }
+    func applicationWillTerminate(_ notification: Notification) {
+        Scratch.reap(exiting: true, clipboard: NSPasteboard.general.changeCount)
+    }
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard !model.transferring else {
             model.notice = ui("文件正在传输，完成后即可退出", "You can quit once the transfer finishes.")

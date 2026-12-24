@@ -381,7 +381,7 @@ final class BrowserTable: NSTableView, NSTableViewDataSource, NSTableViewDelegat
             let index = row(at: convert(event.locationInWindow, from: nil))
             guard rows.indices.contains(index) else { return }
             selectRowIndexes([index], byExtendingSelection: false)
-            page?.activate(rows[index])
+            open(rows[index])
             return
         }
         super.mouseDown(with: event)
@@ -405,13 +405,18 @@ final class BrowserTable: NSTableView, NSTableViewDataSource, NSTableViewDelegat
             }
         }
         let divider = items.firstIndex(where: \.destructive) ?? 0
-        page.showMenu(WorkspaceMenu(title: ui("文件", "Files"), width: 224, items: items,
+        page.showMenu(WorkspaceMenu(title: ui("文件", "Files"), width: 264, items: items,
                                     pinnedCount: divider, point: point))
+    }
+
+    private func open(_ file: PhoneFile) {
+        if file.directory { page?.activate(file) }
+        else { page?.quickLook(file) }
     }
 
     @objc private func openSelected() {
         if isEnabled, numberOfSelectedRows == 1, rows.indices.contains(selectedRow) {
-            page?.activate(rows[selectedRow])
+            open(rows[selectedRow])
         }
     }
 
@@ -422,9 +427,12 @@ final class BrowserTable: NSTableView, NSTableViewDataSource, NSTableViewDelegat
     private func fileChoices(_ page: FileTable) -> [MenuChoice] {
         var items: [MenuChoice] = []
         if chosen.count == 1, let file = chosen.first {
-            items.append(MenuChoice(title: ui("打开", "Open"), icon: file.directory ? "folder" : "arrow.up.forward.app") {
-                [weak self] in self?.openSelected()
-            })
+            if file.directory || file.canOpenOnMac {
+                let title = file.directory ? ui("打开", "Open") : ui("存到下载并打开", "Save to Downloads and Open")
+                items.append(MenuChoice(title: title, icon: file.directory ? "folder" : "arrow.up.forward.app") {
+                    [weak self] in self?.page?.activate(file)
+                })
+            }
             if !file.directory {
                 items.append(MenuChoice(title: ui("快速查看", "Quick Look"), icon: "eye") {
                     [weak self] in self?.page?.quickLook(file)

@@ -5,6 +5,7 @@ import CryptoKit
 // A missing or unreadable cache always falls back to PhotoKit. The cache alone cannot mark a duplicate.
 struct SizeIndex {
     let file: URL
+    private var dirty = false
     private var sizes: [String:[Int]]
     init(file: URL) {
         self.file = file
@@ -25,13 +26,23 @@ struct SizeIndex {
     }
     mutating func update(_ key: String, _ values: [Int?]) {
         let valid = values.compactMap { $0 }.filter { $0 > 0 }
-        sizes[key] = !valid.isEmpty && valid.count == values.count ? valid : nil
+        let next = !valid.isEmpty && valid.count == values.count ? valid : nil
+        guard sizes[key] != next else { return }
+        sizes[key] = next
+        dirty = true
     }
     mutating func save(keeping: Set<String>? = nil) {
-        if let keep = keeping { sizes = sizes.filter { keep.contains($0.key) } }
+        if let keep = keeping, sizes.keys.contains(where: { !keep.contains($0) }) {
+            sizes = sizes.filter { keep.contains($0.key) }
+            dirty = true
+        }
+        guard dirty else { return }
         let encoder = PropertyListEncoder()
         encoder.outputFormat = .binary
-        try? encoder.encode(sizes).write(to: file,options: .atomic)
+        do {
+            try encoder.encode(sizes).write(to: file, options: .atomic)
+            dirty = false
+        } catch { /* Optional cache. Retry at the next checkpoint. */ }
     }
 }
 

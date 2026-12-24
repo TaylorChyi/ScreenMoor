@@ -60,11 +60,8 @@ final class Library {
     static func counts() -> String {
         guard let album = collection() else { return "no-album" }
         let assets = PHAsset.fetchAssets(in: album, options: nil)
-        var pictures = 0, videos = 0
-        assets.enumerateObjects { asset, _, _ in
-            if asset.mediaType == .image { pictures += 1 }
-            if asset.mediaType == .video { videos += 1 }
-        }
+        let pictures = assets.countOfAssets(with: .image)
+        let videos = assets.countOfAssets(with: .video)
         return "album " + String(pictures) + " " + String(videos)
     }
 
@@ -79,7 +76,7 @@ final class Library {
         let root = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".puralink/photos")
         var index = SizeIndex(file: root.appendingPathComponent("resource-sizes.plist"))
         var live = Set<String>()
-        var changed = 0
+        var checkpoint = 5000
         assets.enumerateObjects { asset, position, _ in
             autoreleasepool {
                 if progress && position % 1000 == 0 { reply("scan " + String(position) + " / " + String(assets.count)) }
@@ -91,8 +88,11 @@ final class Library {
                 let originals = PHAssetResource.assetResources(for: asset).filter { $0.type == .photo || $0.type == .video }
                 if let key = key {
                     index.update(key, originals.map { $0.dataSize })
-                    changed += 1
-                    if changed % 5000 == 0 { index.save() }
+                    // Geometric checkpoints keep total serialisation linear on a first scan.
+                    if position >= checkpoint {
+                        index.save()
+                        checkpoint *= 2
+                    }
                 }
                 for r in originals {
                     if let size = r.dataSize {

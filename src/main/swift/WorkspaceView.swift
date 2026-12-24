@@ -676,8 +676,8 @@ struct WorkspaceView: View {
             }
         }
         .onChange(of: model.developerMode) { refreshID = UUID() }
-        .task(id: refreshID) {
-            while phone.online && phone.supported && model.page == .overview && !Task.isCancelled {
+        .task(id: model.workspaceVisible ? refreshID : nil) {
+            while model.workspaceVisible && phone.online && phone.supported && model.page == .overview && !Task.isCancelled {
                 await model.refreshMetrics()
                 try? await Task.sleep(for: .seconds(model.refreshingMetrics ? 1 : 30))
             }

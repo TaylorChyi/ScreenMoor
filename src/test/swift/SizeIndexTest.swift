@@ -21,6 +21,13 @@ struct SizeIndexTest {
         precondition(cache.canSkip(key,[2,4]))
         precondition(!cache.canSkip(key,[3,5]))
         precondition(!cache.canSkip(updated,[2,4]))
+        try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: file.path)
+        for _ in 0..<100 {
+            cache.update(key, [1,3])
+            cache.save(keeping: [key])
+        }
+        let attrs = try FileManager.default.attributesOfItem(atPath: file.path)
+        precondition(attrs[.modificationDate] as? Date == date)
         cache.update(key,[1,nil])
         precondition(!cache.canSkip(key,[2]))
         cache.update(key,[0])

@@ -319,6 +319,8 @@ enum DesktopTest {
         precondition(max(image.width,image.height) <= 41)
         try checkFileListing()
         try checkFileActions(in: directory)
+        try await checkScratch(in: directory)
+        try await checkCacheBounds()
         try await checkDocumentCache()
         try await checkBrowserIndex()
         let clip = MediaAsset(album: "Camera", name: "clip.mp4", video: true, size: 21_600_000, modified: 1)
@@ -487,6 +489,67 @@ enum DesktopTest {
         print("Preview concurrency, cancellation, detail priority and reuse PASS")
     }
 
+    @MainActor private static func checkCacheBounds() async throws {
+        let cache = DocumentCache()
+        var paths = [URL]()
+        func retained() -> Int { paths.filter { FileManager.default.fileExists(atPath: $0.path) }.count }
+        for (count, size, limit) in [(100, 1, 24), (5, 64 * 1024 * 1024, 2)] {
+            for i in 0..<count {
+                let file = PhoneFile(name: "test-\(i).pdf", directory: false, size: Int64(size))
+                _ = try await cache.read(file, in: "", version: { "v1" }) { url in
+                    // Sparse files exercise the byte limit without writing large originals.
+                    try Data().write(to: url)
+                    let handle = try FileHandle(forWritingTo: url)
+                    try handle.truncate(atOffset: UInt64(size))
+                    try handle.close()
+                    paths.append(url)
+                    return "v1"
+                }
+            }
+            precondition(retained() == limit)
+            cache.clear()
+            precondition(retained() == 0)
+        }
+        print("100 small previews retained 24, five 64 MiB previews retained two, clear retained zero PASS")
+    }
+
+    @MainActor private static func checkScratch(in root: URL) async throws {
+        let fm = FileManager.default
+        try Scratch.checkSpace(1, available: 1_073_741_825)
+        precondition((try? Scratch.checkSpace(2, available: 1_073_741_825)) == nil)
+        precondition((try? Scratch.checkSpace(.max, available: .max)) == nil)
+        let dead = pid_t.max
+        let work = Scratch.location(root: root, pid: dead)
+        let live = Scratch.location(root: root)
+        let paste = Scratch.location(clipboard: true, root: root, pid: dead)
+        let legacy = root.appendingPathComponent("ScreenMoor-" + UUID().uuidString)
+        let link = Scratch.location(root: root, pid: dead)
+        for entry in [work, live, paste, legacy] {
+            try fm.createDirectory(at: entry, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        }
+        try fm.createSymbolicLink(at: link, withDestinationURL: legacy)
+        try Data().write(to: paste.appendingPathComponent(".board-42"))
+        let later = Date().addingTimeInterval(4000)
+        Scratch.reap(in: root, clipboard: 42, now: later)
+        precondition(!fm.fileExists(atPath: work.path))
+        precondition([live, paste, legacy, link].allSatisfy { fm.fileExists(atPath: $0.path) })
+        Scratch.reap(in: root, clipboard: 43)
+        precondition(fm.fileExists(atPath: paste.path))
+        Scratch.reap(in: root, clipboard: 43, now: later)
+        precondition(!fm.fileExists(atPath: paste.path))
+        Scratch.reap(in: root, exiting: true, clipboard: 43)
+        precondition(!fm.fileExists(atPath: live.path))
+        let asset = MediaAsset(album: "Test", name: "sample.mp4", video: true, size: 3, modified: 1)
+        let provider = MediaFilePromise(asset) { try Data([1, 2, 3]).write(to: $0) }.provider()
+        let bytes: Data? = await withCheckedContinuation { continuation in
+            _ = provider.loadFileRepresentation(forTypeIdentifier: "public.mpeg-4") { url, _ in
+                continuation.resume(returning: url.flatMap { try? Data(contentsOf: $0) })
+            }
+        }
+        precondition(bytes == Data([1, 2, 3]))
+        print("Scratch recovery, active and clipboard protection, file-backed drag PASS")
+    }
+
     @MainActor private static func checkFileActions(in directory: URL) throws {
         NSApplication.shared.setActivationPolicy(.prohibited)
         let folder = PhoneFile(name: "Documents", directory: true, size: 0)
@@ -520,15 +583,15 @@ enum DesktopTest {
         let menu = presented!
         precondition(menu.point?.x == 20 && menu.items.allSatisfy { $0.icon != nil })
         precondition(menu.pinnedCount == 6 && menu.items.last?.destructive == true)
-        precondition(menu.items.map(\.title) == ["打开", "快速查看", "存到 Mac…", "重命名", "剪切", "新建文件夹", "从手机删除…"])
-        precondition(table.selectedRow == 1 && menu.items.prefix(2).map(\.title) == ["打开", "快速查看"])
+        precondition(menu.items.map(\.title) == ["存到下载并打开", "快速查看", "存到 Mac…", "重命名", "剪切", "新建文件夹", "从手机删除…"])
+        precondition(table.selectedRow == 1 && menu.items.prefix(2).map(\.title) == ["存到下载并打开", "快速查看"])
         menu.items[0].perform()
         menu.items[1].perform()
         precondition(opened == [pdf] && previews == [pdf])
         table.mouseDown(with: event(0, double: true))
         menu.items[0].perform()
         table.mouseDown(with: event(1, double: true))
-        precondition(opened == [pdf, folder, pdf] && previews == [pdf])
+        precondition(opened == [pdf, folder] && previews == [pdf, pdf])
         table.selectRowIndexes([0, 1], byExtendingSelection: false)
         table.rightMouseDown(with: event(0))
         precondition(table.numberOfSelectedRows == 2 && presented?.items.map(\.title) == ["剪切", "新建文件夹"])

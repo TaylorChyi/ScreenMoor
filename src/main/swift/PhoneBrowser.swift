@@ -58,6 +58,45 @@ private func chosenFiles() -> [URL] {
     return panel.runModal() == .OK ? panel.urls : []
 }
 
+final class MediaFilePromise: NSObject {
+    let asset: MediaAsset
+    let write: @MainActor (URL) async throws -> Void
+
+    init(_ asset: MediaAsset, write: @escaping @MainActor (URL) async throws -> Void) {
+        self.asset = asset
+        self.write = write
+    }
+
+    func provider() -> NSItemProvider {
+        let type = UTType(filenameExtension: (asset.name as NSString).pathExtension) ?? .data
+        let provider = NSItemProvider()
+        provider.suggestedName = asset.name
+        provider.registerFileRepresentation(forTypeIdentifier: type.identifier, fileOptions: [], visibility: .all) { completion in
+            let progress = Progress(totalUnitCount: 1)
+            Task { @MainActor in
+                let directory = Scratch.location()
+                do {
+                    guard !progress.isCancelled, DesktopModel.validFileComponent(self.asset.name) else { throw CancellationError() }
+                    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
+                                                            attributes: [.posixPermissions: 0o700])
+                    defer { try? FileManager.default.removeItem(at: directory) }
+                    try Scratch.checkSpace(self.asset.size)
+                    let target = directory.appendingPathComponent(self.asset.name)
+                    try await self.write(target)
+                    guard !progress.isCancelled else { throw CancellationError() }
+                    // NSItemProvider copies the representation before completion returns.
+                    completion(target, false, nil)
+                } catch {
+                    completion(nil, false, error)
+                }
+                progress.completedUnitCount = 1
+            }
+            return progress
+        }
+        return provider
+    }
+}
+
 @MainActor
 final class PreviewStore {
     static let tileEdge = 512
@@ -399,6 +438,7 @@ enum GalleryImport {
               let suffix = UTType(type as String)?.preferredFilenameExtension,
               extensions.contains(suffix) else { throw DesktopError(ui("不支持所选图片格式", "Unsupported image format")) }
         let url = directory.appendingPathComponent("IMG_" + UUID().uuidString).appendingPathExtension(suffix)
+        try Scratch.checkSpace(Int64(data.count))
         try data.write(to: url, options: .withoutOverwriting)
         return url
     }
@@ -813,7 +853,7 @@ struct GalleryPage: View {
 
     private func importPhotos(_ photos: [PhotosPickerItem], to target: String, session: UUID) async {
         defer { if session == model.cacheID { model.preparingPhotos = nil } }
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("ScreenMoor-" + UUID().uuidString)
+        let directory = Scratch.location()
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
                                                     attributes: [.posixPermissions: 0o700])
@@ -981,7 +1021,8 @@ final class FilePreview: Sendable {
         guard !file.directory, file.size >= 0, file.size <= Self.limit else {
             throw DesktopError(ui("文件超过 64 MB，请先存到 Mac 再查看", "Save files larger than 64 MB to your Mac before previewing"))
         }
-        directory = FileManager.default.temporaryDirectory.appendingPathComponent("ScreenMoor-" + UUID().uuidString, isDirectory: true)
+        try Scratch.checkSpace(file.size)
+        directory = Scratch.location()
         url = directory.appendingPathComponent(file.name, isDirectory: false)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
                                                  attributes: [.posixPermissions: 0o700])

@@ -9,6 +9,24 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 class PhotoSyncTest {
+    @Test void recoveryOnlyRemovesAbandonedPrivateStages(@TempDir Path tmp) throws Exception {
+        var mode = java.nio.file.attribute.PosixFilePermissions.asFileAttribute(
+                java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"));
+        var old = Files.createTempDirectory(tmp, "stage-v1-999999-", mode);
+        var active = Files.createTempDirectory(tmp, "stage-v1-" + ProcessHandle.current().pid() + "-", mode);
+        var legacy = Files.createTempDirectory(tmp, "item-", mode);
+        var unexpected = Files.createTempDirectory(tmp, "stage-v1-999999-", mode);
+        var receipt = Files.writeString(tmp.resolve("imported.sha256"), "keep");
+        Files.createSymbolicLink(unexpected.resolve("link"), receipt);
+        Files.writeString(old.resolve(".puralink-1.part"), "partial");
+        PhotoSync.reapStages(tmp, System.currentTimeMillis());
+        assertTrue(Files.exists(old));
+        PhotoSync.reapStages(tmp, System.currentTimeMillis() + 7200000);
+        assertFalse(Files.exists(old));
+        assertTrue(Files.exists(active) && Files.exists(legacy) && Files.exists(unexpected));
+        assertEquals("keep", Files.readString(receipt));
+    }
+
     @Test void automaticPermissionRequestIsOncePerPhone(@TempDir Path tmp) throws Exception {
         assertTrue(PhotoSync.shouldPrompt(tmp, "phone-one", false, false));
         assertFalse(PhotoSync.shouldPrompt(tmp, "phone-one", false, false));
