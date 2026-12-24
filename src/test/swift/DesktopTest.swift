@@ -227,6 +227,8 @@ enum DesktopTest {
         var previous: [Page: HelpArticle] = [:]
         for language in ["zh-Hans", "en-GB"] {
             InterfaceSettings.shared.refreshLanguage([language])
+            let demos = Page.allCases.flatMap { HelpArticle.content($0).steps.map(\.demo) }
+            precondition(demos.count == HelpDemo.allCases.count && Set(demos) == Set(HelpDemo.allCases))
             precondition(Set(Page.allCases.map(HelpArticle.category)).count == Page.allCases.count)
             for page in Page.allCases {
                 model.selectPage(page)
@@ -250,6 +252,7 @@ enum DesktopTest {
                 precondition(article.questions.allSatisfy { !$0.title.isEmpty && !$0.answer.isEmpty })
                 if let other = previous[page] {
                     precondition(other.title != article.title)
+                    precondition(other.steps.map(\.demo) == article.steps.map(\.demo))
                     precondition(other.steps.map(\.symbol) == article.steps.map(\.symbol))
                     precondition(other.questions.count == article.questions.count)
                     for (a, b) in zip(other.questions, article.questions) {

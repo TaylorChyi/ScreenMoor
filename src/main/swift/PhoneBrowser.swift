@@ -383,7 +383,18 @@ private struct GalleryClick: NSViewRepresentable {
     func updateNSView(_ view: HitArea, context: Context) { view.click = click }
 }
 
-private let galleryMediaShape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+let galleryMediaShape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+
+struct GallerySelectionBorder: View {
+    let ink: Ink
+
+    var body: some View {
+        ZStack {
+            galleryMediaShape.strokeBorder(ink.paper, lineWidth: 4)
+            galleryMediaShape.strokeBorder(ink.text, lineWidth: 3)
+        }
+    }
+}
 
 // Only the small icon redraws. A tile keeps its own rhythm as the grid reflows.
 private struct PreviewIcon: View {
@@ -490,9 +501,7 @@ private struct GalleryTile: View {
         }
         .overlay {
             if selected {
-                let ink = Ink(dark: scheme == .dark)
-                galleryMediaShape.strokeBorder(ink.paper, lineWidth: 4)
-                galleryMediaShape.strokeBorder(ink.text, lineWidth: 3)
+                GallerySelectionBorder(ink: Ink(dark: scheme == .dark))
             }
             GalleryClick(click: click)
         }

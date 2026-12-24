@@ -47,24 +47,7 @@ struct AppHelp: View {
         ScrollViewReader { scroll in
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
-                    VStack(alignment: .leading, spacing: 16) {
-                        Text(content.title).font(.system(size: 18, weight: .semibold))
-                            .accessibilityAddTraits(.isHeader)
-                        ForEach(content.steps.indices, id: \.self) { index in
-                            let step = content.steps[index]
-                            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                                Image(systemName: step.symbol).font(.system(size: 15, weight: .medium))
-                                    .foregroundStyle(ink.muted).frame(width: 20).accessibilityHidden(true)
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(step.label).font(.system(size: 14, weight: .semibold))
-                                    Text(step.detail).foregroundStyle(ink.muted).lineSpacing(2)
-                                        .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-                                }
-                            }
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(20).background(ink.side, in: RoundedRectangle(cornerRadius: 16))
+                    HelpPlayer(article: content, ink: ink)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(ui("常见问题", "Frequently asked questions"))
                             .font(.system(size: 16, weight: .semibold))
@@ -122,7 +105,7 @@ struct AppHelp: View {
 }
 
 struct HelpArticle {
-    typealias Step = (symbol: String, label: String, detail: String)
+    typealias Step = (demo: HelpDemo, symbol: String, label: String, detail: String)
     typealias Question = (title: String, answer: String)
     let title: String
     let steps: [Step]
@@ -147,13 +130,13 @@ struct HelpArticle {
 
     private static var connection: Self {
         Self(title: ui("连接手机", "Connect your phone"), steps: [
-            ("cable.connector", ui("连接并授权", "Connect and authorise"),
+            (.authorise, "cable.connector", ui("连接并授权", "Connect and authorise"),
              ui("在华为手机的开发者选项中开启 USB 调试。用数据线连接 Mac，解锁手机并允许这台 Mac 调试。",
                 "Enable USB debugging in Developer options on your Huawei phone. Connect it to your Mac with a data cable, unlock it and authorise this Mac.")),
-            ("arrow.up.arrow.down", ui("选择「传输文件」", "Choose File transfer"),
+            (.usb, "arrow.up.arrow.down", ui("选择「传输文件」", "Choose File transfer"),
              ui("下拉手机通知栏，点按 USB 连接方式，选择「传输文件」。之后可以同时投屏和浏览文件。",
                 "Open the USB notification on your phone and choose File transfer. You can now mirror and browse files at the same time.")),
-            ("house", ui("查看设备信息", "Check the connection"),
+            (.status, "house", ui("查看设备信息", "Check the connection"),
              ui("在工作台按 ⌘1 打开「设备概览」。看到「USB 已连接」后，可查看电量、存储空间和系统信息。",
                 "Press ⌘1 in the workspace to open Overview. Once it shows USB connected, check the battery, storage and system details."))
         ], questions: [
@@ -174,13 +157,13 @@ struct HelpArticle {
 
     private static var mirror: Self {
         Self(title: ui("用 Mac 操控手机", "Control your phone from your Mac"), steps: [
-            ("rectangle.on.rectangle", ui("打开投屏", "Start mirroring"),
+            (.start, "rectangle.on.rectangle", ui("打开投屏", "Start mirroring"),
              ui("连接后解锁手机，回到手机桌面等待自动投屏。也可以在工作台按 ⌘P，或在「手机投屏」里点「开始投屏」。",
                 "Unlock your phone and return to its home screen for automatic mirroring. Or press ⌘P in the workspace or click Start mirroring in Screen mirror.")),
-            ("cursorarrow", ui("点击、滚动和输入", "Click, scroll and type"),
+            (.control, "cursorarrow", ui("点击、滚动和输入", "Click, scroll and type"),
              ui("在投屏窗口里点击或滚动，点进输入框后用 Mac 键盘打字。按 ⌘⌫ 返回上一页，按 ⇧⌘H 回到手机桌面。",
                 "Click or scroll in the mirror window. Click a text field to type with your Mac keyboard. Press ⌘⌫ to go back or ⇧⌘H for the home screen.")),
-            ("camera", ui("截图和旋转", "Capture or rotate the screen"),
+            (.capture, "camera", ui("截图和旋转", "Capture or rotate the screen"),
              ui("把指针移到投屏窗口顶部，点工具栏的「更多」。在这个窗口按 ⇧⌘S 可截图，按 ⌘R 可旋转画面。",
                 "Move the pointer to the top of the mirror window and click More. In this window, press ⇧⌘S for a screenshot or ⌘R to rotate."))
         ], questions: [
@@ -201,13 +184,13 @@ struct HelpArticle {
 
     private static var gallery: Self {
         Self(title: ui("浏览与保存原件", "Browse and save originals"), steps: [
-            ("photo.on.rectangle", ui("浏览手机相册", "Browse albums"),
+            (.browse, "photo.on.rectangle", ui("浏览手机相册", "Browse albums"),
              ui("按 ⌘2 打开「手机图库」，从顶部选择相册。双击或按空格预览，用左右方向键翻看，按 Esc 返回。",
                 "Press ⌘2 for Phone gallery and choose an album at the top. Double-click or press Space to preview. Use the arrow keys to browse and Esc to return.")),
-            ("square.and.arrow.down", ui("把选中的原件存到 Mac", "Save a selection to your Mac"),
+            (.save, "square.and.arrow.down", ui("把选中的原件存到 Mac", "Save a selection to your Mac"),
              ui("按住 ⌘ 多选，按住 ⇧ 连选。点「保存原件」存到「下载/ScreenMoor」，或点旁边的箭头另选文件夹。",
                 "Hold ⌘ to select items or ⇧ for a range. Click Save originals to use Downloads/ScreenMoor or click the arrow to choose another folder.")),
-            ("square.and.arrow.up", ui("把 Mac 上的图片传到手机", "Send pictures to your phone"),
+            (.add, "square.and.arrow.up", ui("把 Mac 上的图片传到手机", "Send pictures to your phone"),
              ui("先选目标相册，点「导入」，从照片图库或 Finder 选取图片。若选中「全部相册」，图片会存入手机的 ScreenMoor 相册。",
                 "Choose a phone album, click Import and select pictures from Photos or Finder. With All albums selected, pictures go into the ScreenMoor album on your phone."))
         ], questions: [
@@ -228,13 +211,13 @@ struct HelpArticle {
 
     private static var files: Self {
         Self(title: ui("在手机和 Mac 之间传文件", "Transfer files"), steps: [
-            ("square.and.arrow.up", ui("发到手机", "Send to your phone"),
+            (.upload, "square.and.arrow.up", ui("发到手机", "Send to your phone"),
              ui("按 ⌘3 打开「手机文件」，双击进入目标文件夹。从「访达」拖入文件，或点「发到手机」选取文件。",
                 "Press ⌘3 for Phone files and double-click the destination folder. Drag a file in from Finder or click Send to phone.")),
-            ("square.and.arrow.down", ui("存到 Mac", "Save to your Mac"),
+            (.download, "square.and.arrow.down", ui("存到 Mac", "Save to your Mac"),
              ui("选中文件，点「存到 Mac」选择保存位置，也可以拖回「访达」。传输完成前保持数据线连接。",
                 "Select files and click Save to Mac to choose a destination, or drag them to Finder. Keep the cable connected until the transfer finishes.")),
-            ("eye", ui("预览和编辑", "Preview or edit a file"),
+            (.edit, "eye", ui("预览和编辑", "Preview or edit a file"),
              ui("双击文件或按空格快速查看。要编辑文档，右键选「存到下载并打开」，在「下载/ScreenMoor」中编辑本地副本。",
                 "Double-click a file or press Space to preview. To edit a local copy in Downloads/ScreenMoor, right-click and choose Save to Downloads and Open."))
         ], questions: [
