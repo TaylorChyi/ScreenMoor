@@ -473,7 +473,9 @@ final class DesktopModel: ObservableObject {
         detecting = true
         let task = Process(), stdin = Pipe(), stdout = Pipe()
         task.environment = ProcessInfo.processInfo.environment.merging(
-            ["SCREENMOOR_THEME": Self.theme, "SCREENMOOR_LANGUAGE": InterfaceSettings.shared.effectiveLanguage.rawValue]) { _, current in current }
+            ["SCREENMOOR_THEME": Self.theme,
+             "SCREENMOOR_LANGUAGE": InterfaceSettings.shared.effectiveLanguage.rawValue,
+             "SCREENMOOR_REDUCE_MOTION": String(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)]) { _, current in current }
         task.executableURL = Self.core
         task.arguments = [nativeUSB ? "--desktop" : "--desktop-fallback"]
         task.standardInput = stdin

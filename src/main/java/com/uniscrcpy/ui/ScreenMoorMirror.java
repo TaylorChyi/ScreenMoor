@@ -20,7 +20,8 @@ import javafx.geometry.Rectangle2D;
 import javafx.scene.Node;
 import javafx.geometry.Side;
 import javafx.scene.control.*;
-import javafx.scene.image.Image;
+import javafx.scene.Group;
+import javafx.animation.Transition;
 import javafx.scene.image.ImageView;
 import javafx.scene.layout.*;
 import javafx.scene.shape.Circle;
@@ -69,8 +70,73 @@ final class ScreenMoorMirror extends VBox {
     private final Label connection = new Label();
     private final Label title = new Label();
     private final Label hint = new Label();
-    private final ImageView mark = new ImageView();
-    private final VBox placeholder = new VBox(8, mark, title, hint);
+    final WaitingSketch sketch = new WaitingSketch();
+    private final VBox placeholder = new VBox(8, sketch.art, title, hint);
+
+    // Match WorkspaceView.Sketch in a fixed coordinate space so the text never moves.
+    static final class WaitingSketch extends Transition {
+        final Pane art = new Pane();
+        private final SVGPath pointer = path("M37 23V40L42 36 46 43 50 41 46 34H53Z", "-ink");
+        private final SVGPath click = path("M30 24L26 23M33 19L31 15M43 19L46 16", "transparent");
+        private final Group phone = new Group(
+                path("M68 58L75 16 79 14 104 17 106 20 99 62 96 65 71 62Z", "-ink"),
+                path("M71 58L78 18 80 16 103 19 104 21 97 61 95 63 73 60Z", "-video"),
+                path("M88 20L94 21M81 57.5L88 58.5M75 37L100 40M85 31L91 25M90 32L94 28", "transparent"));
+        private final SVGPath reply = path("M96 7V1M103 10L108 4M109 16L115 14", "transparent");
+        private final SVGPath echo = path("M6 31L1 29M5 24L2 19", "transparent");
+
+        WaitingSketch() {
+            art.setPrefSize(118, 68);
+            art.setMaxSize(118, 68);
+            art.setMouseTransparent(true);
+            art.getChildren().addAll(
+                    path("M11 50L13 12 16 10 74 6 76 9 74 48 16 53Z", "-ink"),
+                    path("M14 49L16 14 18 13 73 9 72 46Z M13 50L72 47 84 54 81 57 31 62 4 57 4 55Z", "-video"),
+                    path("M4 56L30 59 83 54M24 53L68 50M34 55L56 53.5", "transparent"),
+                    pointer, click, phone, reply, echo);
+            setCycleDuration(Duration.seconds(2.4));
+            setCycleCount(INDEFINITE);
+            setInterpolator(javafx.animation.Interpolator.LINEAR);
+        }
+
+        private static SVGPath path(String data, String fill) {
+            var path = new SVGPath();
+            path.setContent(data);
+            path.setStyle("-fx-stroke: -ink; -fx-stroke-width: 1.8; -fx-stroke-line-cap: round; "
+                    + "-fx-stroke-line-join: round; -fx-fill: " + fill + ";");
+            return path;
+        }
+
+        private static double pulse(double time, double centre, double radius) {
+            return (1 + Math.cos(Math.PI * Math.min(1, Math.abs(time - centre) / radius))) / 2;
+        }
+
+        @Override protected void interpolate(double fraction) {
+            double time = fraction * 2.4;
+            double tap = pulse(time, 0.45, 0.42);
+            pointer.setTranslateX(-4 * tap);
+            pointer.setTranslateY(-3 * tap);
+            click.setTranslateX(pointer.getTranslateX());
+            click.setTranslateY(pointer.getTranslateY());
+            phone.setTranslateY(-4 * pulse(time, 1.08, 0.38));
+            click.setOpacity(0.14 + 0.86 * pulse(time, 0.52, 0.30));
+            reply.setOpacity(0.14 + 0.86 * pulse(time, 1.18, 0.44));
+            echo.setOpacity(0.14 + 0.86 * pulse(time, 1.78, 0.36));
+        }
+
+        void setWaiting(boolean active) {
+            if (active && !Boolean.parseBoolean(System.getenv("SCREENMOOR_REDUCE_MOTION"))) {
+                play();
+            } else {
+                stop();
+                interpolate(0);
+                click.setOpacity(1);
+                reply.setOpacity(1);
+                echo.setOpacity(1);
+            }
+        }
+    }
+
     private final Label toast = new Label();
     private final PauseTransition timeout = new PauseTransition(Duration.seconds(3));
     private final ContextMenu menu = new ContextMenu();
@@ -109,9 +175,7 @@ final class ScreenMoorMirror extends VBox {
         image.imageProperty().addListener((o, old, frame) -> {
             if (frame != null) videoReady();
         });
-        mark.setFitWidth(72);
-        mark.setPreserveRatio(true);
-        VBox.setMargin(mark, new javafx.geometry.Insets(0, 0, 10, 0));
+        VBox.setMargin(sketch.art, new javafx.geometry.Insets(0, 0, 10, 0));
         placeholder.setAlignment(Pos.CENTER);
         placeholder.getStyleClass().add("waiting");
         title.getStyleClass().add("heading");
@@ -199,8 +263,6 @@ final class ScreenMoorMirror extends VBox {
         menu.setOnShowing(e -> dismiss.stop());
         menu.setOnHidden(e -> scheduleDismiss());
         placeholder.setPadding(new javafx.geometry.Insets(0, 8, 0, 8));
-        mark.visibleProperty().bind(display.heightProperty().greaterThan(280));
-        mark.managedProperty().bind(mark.visibleProperty());
         hint.setWrapText(true);
         hint.setTextAlignment(javafx.scene.text.TextAlignment.CENTER);
         getChildren().add(display);
@@ -441,8 +503,6 @@ final class ScreenMoorMirror extends VBox {
         pseudoClassStateChanged(DARK, dark);
         menu.getStyleClass().remove("night");
         if (dark) menu.getStyleClass().add("night");
-        var asset = getClass().getResource(dark ? "/brand/dark.png" : "/brand/light.png");
-        if (asset != null) mark.setImage(new Image(asset.toExternalForm()));
     }
 
     private Button tool(String key, String path, Runnable action) {
@@ -537,6 +597,7 @@ final class ScreenMoorMirror extends VBox {
         controls.forEach(button -> button.setDisable(true));
         title.setText(heading);
         hint.setText(explanation);
+        sketch.setWaiting(key.equals("mirror.connecting") || key.equals("mirror.retry") || key.equals("mirror.pending"));
         placeholder.setVisible(true);
         connection.pseudoClassStateChanged(PseudoClass.getPseudoClass("live"), false);
         statistics.setText(heading);
@@ -546,6 +607,7 @@ final class ScreenMoorMirror extends VBox {
         state(t("mirror.live"));
         if (placeholder.isVisible()) statistics.setText(t("mirror.measuring"));
         controls.forEach(button -> button.setDisable(false));
+        sketch.stop();
         placeholder.setVisible(false);
         connection.pseudoClassStateChanged(PseudoClass.getPseudoClass("live"), true);
     }
@@ -600,6 +662,7 @@ final class ScreenMoorMirror extends VBox {
     }
 
     void dispose() {
+        sketch.stop();
         timeout.stop();
         hideToolbar();
     }
