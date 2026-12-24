@@ -1,7 +1,11 @@
 package com.uniscrcpy.ui;
 
 import javafx.animation.PauseTransition;
+import javafx.beans.InvalidationListener;
 import javafx.css.PseudoClass;
+import javafx.scene.input.MouseEvent;
+import javafx.stage.Popup;
+import javafx.stage.Window;
 import javafx.geometry.Pos;
 import javafx.geometry.Side;
 import javafx.scene.control.*;
@@ -20,15 +24,20 @@ import static com.uniscrcpy.util.I18n.t;
 
 /** ScreenMoor's USB viewer. All pointer coordinates stay local to the unpadded image. */
 final class ScreenMoorMirror extends VBox {
-    /** Apple-style mirroring keeps the phone canvas intact; controls float over its top edge. */
-    static final int BAR_HEIGHT = 0;
+    private static final int HOT_EDGE = 18;
+    private static final int STRIP_HEIGHT = 64;
+    private final StackPane strip = new StackPane();
+    private final Popup toolbar = new Popup();
+    private final PauseTransition dismiss = new PauseTransition(Duration.millis(500));
+    private final InvalidationListener moved = ignored -> hideToolbar();
+    private Window owner;
+    private boolean overStrip;
+    private boolean atTop;
     private static final PseudoClass DARK = PseudoClass.getPseudoClass("dark");
     static final String STYLE = ScreenMoorMirror.class.getResource("/css/screenmoor-mirror.css").toExternalForm();
     private static final String BACK = "M13 3 L6 10 L13 17";
     private static final String HOME = "M2 9 L10 2 L18 9 V16 Q18 18 16 18 H12 V12 H8 V18 H4 Q2 18 2 16 Z";
     private static final String RECENT = "M3 12 V4 Q3 2 5 2 H14 M8 6 H17 Q19 6 19 8 V16 Q19 18 17 18 H8 Q6 18 6 16 V8 Q6 6 8 6Z";
-    private static final String CAMERA = "M4 6 H6 L8 3 H12 L14 6 H16 Q19 6 19 9 V15 Q19 17 16 17 H4 Q1 17 1 15 V9 Q1 6 4 6Z M13.5 11 A3.5 3.5 0 1 1 6.5 11 A3.5 3.5 0 1 1 13.5 11Z";
-    private static final String ROTATE = "M3 8 A7.5 7.5 0 1 1 5 16 M3 2 V8 H9";
     private static final String MORE = "M3 10 h0.1 M10 10 h0.1 M17 10 h0.1";
 
     final StackPane display = new StackPane();
@@ -92,24 +101,46 @@ final class ScreenMoorMirror extends VBox {
         controls.setAlignment(Pos.CENTER);
         controls.getChildren().addAll(tool("st.back", BACK, actions.onBack()),
                 tool("st.home", HOME, actions.onHome()), tool("st.recent", RECENT, actions.onRecent()));
-        var camera = tool("st.shot", CAMERA, actions.onScreenshot());
-        var rotate = tool("st.rotate", ROTATE, actions.onRotate());
-        camera.disableProperty().bind(controls.disableProperty());
-        rotate.disableProperty().bind(controls.disableProperty());
-        // Keep the top layer to navigation + More, matching iPhone Mirroring's
-        // small two-button chrome. Screenshot/rotation remain in More and shortcuts.
         var bar = new HBox(4, connection, controls, more);
         bar.setAlignment(Pos.CENTER_LEFT);
         bar.getStyleClass().add("mirror-topbar");
         bar.setMaxSize(Region.USE_PREF_SIZE, Region.USE_PREF_SIZE);
-        StackPane.setAlignment(bar, Pos.TOP_CENTER);
-        StackPane.setMargin(bar, new javafx.geometry.Insets(36, 0, 0, 0));
-        placeholder.setPadding(new javafx.geometry.Insets(84, 8, 0, 8));
+        strip.getStyleClass().addAll("mirror", "toolbar-strip");
+        strip.getStylesheets().add(STYLE);
+        strip.getChildren().add(bar);
+        strip.setPrefSize(216, STRIP_HEIGHT);
+        strip.setMinHeight(STRIP_HEIGHT);
+        strip.setMaxHeight(STRIP_HEIGHT);
+        toolbar.setAutoFix(false);
+        toolbar.setHideOnEscape(false);
+        dismiss.setOnFinished(e -> hideToolbar());
+        javafx.event.EventHandler<MouseEvent> trackEdge = e -> {
+            double y = display.sceneToLocal(e.getSceneX(), e.getSceneY()).getY();
+            atTop = y >= 0 && y <= HOT_EDGE + (image.getImage() == null ? 0 : image.getBoundsInParent().getMinY());
+            if (atTop) showToolbar();
+            else scheduleDismiss();
+        };
+        display.addEventHandler(MouseEvent.MOUSE_MOVED, trackEdge);
+        display.addEventHandler(MouseEvent.MOUSE_ENTERED, trackEdge);
+        display.setOnMouseExited(e -> {
+            atTop = false;
+            scheduleDismiss();
+        });
+        strip.setOnMouseEntered(e -> {
+            overStrip = true;
+            dismiss.stop();
+        });
+        strip.setOnMouseExited(e -> {
+            overStrip = false;
+            scheduleDismiss();
+        });
+        menu.setOnShowing(e -> dismiss.stop());
+        menu.setOnHidden(e -> scheduleDismiss());
+        placeholder.setPadding(new javafx.geometry.Insets(0, 8, 0, 8));
         mark.visibleProperty().bind(display.heightProperty().greaterThan(280));
         mark.managedProperty().bind(mark.visibleProperty());
         hint.setWrapText(true);
         hint.setTextAlignment(javafx.scene.text.TextAlignment.CENTER);
-        display.getChildren().add(bar);
         getChildren().add(display);
         menu.getStyleClass().add("mirror-menu");
         menu.getScene().getStylesheets().add(STYLE);
@@ -118,7 +149,59 @@ final class ScreenMoorMirror extends VBox {
         waiting("mirror.connecting");
     }
 
+    private void showToolbar() {
+        dismiss.stop();
+        if (owner != null) return;
+        var top = display.localToScreen(display.getWidth() / 2, 0);
+        if (top == null) return;
+        owner = getScene().getWindow();
+        var screens = Screen.getScreensForRectangle(top.getX(), top.getY(), 1, 1);
+        var bounds = (screens.isEmpty() ? Screen.getPrimary() : screens.getFirst()).getVisualBounds();
+        double y = owner.getY() - STRIP_HEIGHT;
+        if (y >= bounds.getMinY()) {
+            // Keep the entire popup (including its shadow) above the native title bar.
+            double width = strip.getPrefWidth();
+            double x = Math.clamp(top.getX() - width / 2, bounds.getMinX(), bounds.getMaxX() - width);
+            toolbar.getContent().add(strip);
+            toolbar.show(owner, x, y);
+        } else {
+            // At the desktop edge there is no room for a popup. Reserve a separate
+            // row only while visible so the image and its touch coordinates stay paired.
+            getChildren().addFirst(strip);
+        }
+        owner.xProperty().addListener(moved);
+        owner.yProperty().addListener(moved);
+        owner.widthProperty().addListener(moved);
+        owner.heightProperty().addListener(moved);
+        owner.focusedProperty().addListener(moved);
+    }
+
+    private void scheduleDismiss() {
+        // Allow crossing the macOS title bar without resetting the timer on every move.
+        if (owner != null && !overStrip && !atTop && !menu.isShowing()
+                && dismiss.getStatus() != javafx.animation.Animation.Status.RUNNING) {
+            dismiss.playFromStart();
+        }
+    }
+
+    private void hideToolbar() {
+        if (owner == null) return;
+        owner.xProperty().removeListener(moved);
+        owner.yProperty().removeListener(moved);
+        owner.widthProperty().removeListener(moved);
+        owner.heightProperty().removeListener(moved);
+        owner.focusedProperty().removeListener(moved);
+        owner = null;
+        dismiss.stop();
+        menu.hide();
+        toolbar.hide();
+        toolbar.getContent().clear();
+        getChildren().remove(strip);
+        overStrip = atTop = false;
+    }
+
     void setDark(boolean dark) {
+        strip.pseudoClassStateChanged(DARK, dark);
         pseudoClassStateChanged(DARK, dark);
         menu.getStyleClass().remove("night");
         if (dark) menu.getStyleClass().add("night");
@@ -151,6 +234,8 @@ final class ScreenMoorMirror extends VBox {
         if (menu.isShowing()) { menu.hide(); return; }
         menu.getItems().clear();
         item(actions.onToggleTop(), actions.topState().getAsBoolean() ? t("mirror.unpin") : t("mirror.pin"));
+        item(actions.onScreenshot(), t("st.shot"));
+        item(actions.onRotate(), t("st.rotate"));
         item(actions.onPaste(), t("mirror.paste"));
         item(actions.onTextInput(), t("mirror.type"));
         menu.getItems().add(new SeparatorMenuItem());
@@ -163,7 +248,7 @@ final class ScreenMoorMirror extends VBox {
         var footer = new CustomMenuItem(statistics, false);
         footer.setDisable(true);
         menu.getItems().addAll(new SeparatorMenuItem(), footer);
-        menu.show(more, Side.TOP, 0, -4);
+        menu.show(more, Side.BOTTOM, 0, 4);
     }
 
     private void item(Runnable action, String label) {
@@ -252,7 +337,7 @@ final class ScreenMoorMirror extends VBox {
 
     void about() { feedback("about", t("mirror.credit")); }
 
-    // Conserve the video long edge across rotations. Window decoration and footer are never swapped.
+    // The transient toolbar never contributes to the long edge across rotations.
     static double[] videoSize(double ratio, double longEdge, double maxWidth, double maxHeight) {
         double h = Math.min(Math.min(maxWidth / ratio, maxHeight), longEdge / Math.max(1, ratio));
         return new double[]{Math.round(h * ratio), Math.round(h)};
@@ -264,16 +349,16 @@ final class ScreenMoorMirror extends VBox {
         var bounds = (screens.isEmpty() ? Screen.getPrimary() : screens.getFirst()).getVisualBounds();
         double border = window.getWidth() - getScene().getWidth();
         double header = window.getHeight() - getScene().getHeight();
-        double edge = Math.max(getScene().getWidth(), getScene().getHeight() - BAR_HEIGHT);
+        double edge = Math.max(getScene().getWidth(), getScene().getHeight());
         double[] size = videoSize(ratio, Math.max(edge, 280), bounds.getWidth() - 24 - border,
-                bounds.getHeight() - 24 - header - BAR_HEIGHT);
+                bounds.getHeight() - 24 - header);
         window.setWidth(Math.max(window.getMinWidth(), size[0] + border));
-        window.setHeight(Math.max(window.getMinHeight(), size[1] + header + BAR_HEIGHT));
+        window.setHeight(Math.max(window.getMinHeight(), size[1] + header));
         MirrorWindow.clampIntoVisualBounds(window);
     }
 
     void dispose() {
         timeout.stop();
-        menu.hide();
+        hideToolbar();
     }
 }

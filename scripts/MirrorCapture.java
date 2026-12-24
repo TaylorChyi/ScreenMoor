@@ -2,7 +2,13 @@ package com.uniscrcpy.ui;
 
 import com.uniscrcpy.adapter.DeviceCaps;
 import com.uniscrcpy.util.I18n;
+import javafx.animation.PauseTransition;
 import javafx.application.Platform;
+import javafx.scene.input.MouseEvent;
+import javafx.scene.input.MouseButton;
+import javafx.scene.input.PickResult;
+import javafx.stage.Popup;
+import javafx.util.Duration;
 import javafx.scene.Node;
 import javafx.scene.Scene;
 import javafx.scene.SnapshotParameters;
@@ -70,7 +76,10 @@ public final class MirrorCapture {
             }
             return null;
         });
-        Platform.startup(task);
+        Platform.startup(() -> {
+            Platform.setImplicitExit(false);
+            Platform.runLater(task);
+        });
         try { task.get(); } finally { Platform.exit(); }
     }
 
@@ -80,61 +89,129 @@ public final class MirrorCapture {
                 () -> {}, () -> {}, () -> {}, () -> false, () -> false);
         var pane = new ScreenMoorMirror(view, a, SideToolbar.menuEntries(a, DeviceCaps.harmony()), dark);
         Stage stage = new Stage();
-        stage.setScene(new Scene(pane, width, height + ScreenMoorMirror.BAR_HEIGHT));
+        stage.setScene(new Scene(pane, width, height));
+        stage.setX(100);
+        stage.setY(90);
         stage.show(); // Virtual display, no macOS windows.
         String key = (dark ? "dark" : "light") + "-" + width;
         localize(pane, language);
-        save(pane, directory, key + "-waiting", width * 2, (height + ScreenMoorMirror.BAR_HEIGHT) * 2, language);
+        save(pane, directory, key + "-waiting", width * 2, height * 2, language);
         pane.sessionMessage("已连接设备，但设备侧无画面输出");
         localize(pane, language);
-        save(pane, directory, key + "-empty", width * 2, (height + ScreenMoorMirror.BAR_HEIGHT) * 2, language);
+        save(pane, directory, key + "-empty", width * 2, height * 2, language);
         view.setImage(card(width, height, language, Card.BASE));
         pane.sessionMessage("FPS 30 | 解码 180 | 丢帧 0");
         localize(pane, language);
-        save(pane, directory, key, width * 2, (height + ScreenMoorMirror.BAR_HEIGHT) * 2, language);
+        save(pane, directory, key, width * 2, height * 2, language);
         if (dark && width == 410) {
             view.setImage(card(width, height, language, Card.READY));
             localize(pane, language);
-            save(pane, directory, key + "-ready", width * 2, (height + ScreenMoorMirror.BAR_HEIGHT) * 2, language);
+            save(pane, directory, key + "-ready", width * 2, height * 2, language);
             view.setImage(card(width, height, language, Card.TYPING));
             localize(pane, language);
-            save(pane, directory, key + "-typing", width * 2, (height + ScreenMoorMirror.BAR_HEIGHT) * 2, language);
+            save(pane, directory, key + "-typing", width * 2, height * 2, language);
             view.setImage(card(width, height, language, Card.BASE));
             pane.about();
             localize(pane, language);
-            save(pane, directory, key + "-about", width * 2, (height + ScreenMoorMirror.BAR_HEIGHT) * 2, language);
+            save(pane, directory, key + "-about", width * 2, height * 2, language);
         }
-        var bar = pane.lookup(".mirror-topbar");
-        var frame = bar.localToScene(bar.getLayoutBounds());
-        if (Math.abs(frame.getCenterX() - width / 2.0) > 1 || frame.getMinY() < 8 || frame.getMaxY() > height)
-            throw new AssertionError("Misplaced floating toolbar " + frame);
-        var tools = pane.lookupAll(".mirror-tool");
+        if (visibleBar() != null) throw new AssertionError("Toolbar visible before hover");
+        move(pane.display, height / 2);
+        if (visibleBar() != null) throw new AssertionError("Toolbar shown in centre");
+        move(pane.display, 3);
+        var bar = visibleBar();
+        if (bar == null || !(bar.getScene().getWindow() instanceof Popup popup))
+            throw new AssertionError("Missing external toolbar");
+        var strip = bar.getParent();
+        strip.applyCss();
+        strip.layout();
+        var frame = bar.localToScreen(bar.getLayoutBounds());
+        var video = view.localToScreen(view.getLayoutBounds());
+        if (Math.abs(frame.getCenterX() - video.getCenterX()) > 1 || frame.getMaxY() > video.getMinY())
+            throw new AssertionError("Toolbar intersects phone or is off centre " + frame + " / " + video);
+        save(strip, directory, key + "-toolbar", 0, 0, language);
+        var tools = strip.lookupAll(".mirror-tool");
         if (tools.size() != 4) throw new AssertionError("Missing floating controls");
         for (var tool : tools) {
-            var bounds = tool.localToScene(tool.getBoundsInLocal());
-            if (bounds.getMinX() < 0 || bounds.getMaxX() > width ||
+            var bounds = tool.localToScreen(tool.getBoundsInLocal());
+            if (bounds.getMinX() < video.getMinX() || bounds.getMaxX() > video.getMaxX() ||
                     Math.abs(bounds.getCenterY() - frame.getCenterY()) > 1)
                 throw new AssertionError("Clipped or uneven floating toolbar " + bounds);
         }
         if (view.getLayoutBounds().getHeight() != height || view.getLayoutBounds().getWidth() != width)
             throw new AssertionError(view.getLayoutBounds());
-        var more = (Button) pane.lookup("#more");
+        move(pane.display, height / 2);
+        strip.fireEvent(pointer(strip, MouseEvent.MOUSE_ENTERED, 10));
+        waitForDismiss();
+        if (!popup.isShowing()) throw new AssertionError("Toolbar vanished in use");
+        // Monocle only: include both native JavaFX windows in a single virtual-screen capture.
+        var shot = new javafx.scene.robot.Robot().getScreenCapture(null, video.getMinX(), popup.getY(),
+                width, video.getMaxY() - popup.getY());
+        write(shot, directory, key + "-hover");
+        var more = (Button) strip.lookup("#more");
         more.fire();
-        for (var popup : javafx.stage.Window.getWindows()) {
-            if (popup != stage && popup.isShowing()) {
-                if (language == Language.EN && popup instanceof ContextMenu menu)
+        strip.fireEvent(pointer(strip, MouseEvent.MOUSE_EXITED, 70));
+        waitForDismiss();
+        if (!popup.isShowing()) throw new AssertionError("Toolbar vanished with menu open");
+        boolean opened = false;
+        for (var window : java.util.List.copyOf(javafx.stage.Window.getWindows())) {
+            if (window instanceof ContextMenu menu && menu.isShowing()) {
+                opened = true;
+                if (language == Language.EN)
                     menu.getItems().forEach(item -> {
                         if (item.getText() != null)
                             item.setText(english(item.getText()));
                     });
-                var root = popup.getScene().getRoot();
+                var root = menu.getScene().getRoot();
                 localize(root, language);
                 save(root, directory, key + "-menu", 0, 0, language);
+                menu.hide();
             }
         }
+        if (!opened) throw new AssertionError("More menu did not open");
+        waitForDismiss();
+        if (visibleBar() != null) throw new AssertionError("Toolbar did not hide");
+        stage.setY(0);
+        pane.layout();
+        move(pane.display, 2);
+        pane.applyCss();
+        pane.layout();
+        var docked = pane.lookup(".mirror-topbar");
+        if (docked == null || docked.localToScene(docked.getLayoutBounds()).getMaxY()
+                > view.localToScene(view.getLayoutBounds()).getMinY())
+            throw new AssertionError("Top-edge fallback overlaps phone");
+        save(pane, directory, key + "-edge", width * 2, height * 2, language);
         pane.dispose();
+        pane.layout();
+        if (visibleBar() != null || pane.display.getHeight() != height)
+            throw new AssertionError("Toolbar did not release the viewport");
         stage.hide();
         System.out.println(key + " exact video bounds verified");
+    }
+
+    private static Node visibleBar() {
+        for (var window : javafx.stage.Window.getWindows()) {
+            var bar = window.getScene().lookup(".mirror-topbar");
+            if (window.isShowing() && bar != null) return bar;
+        }
+        return null;
+    }
+
+    private static MouseEvent pointer(Node node, javafx.event.EventType<MouseEvent> type, double y) {
+        return new MouseEvent(type, 100, y, 100, y, MouseButton.NONE, 0,
+                false, false, false, false, false, false, false, false, false, false,
+                new PickResult(node, 100, y));
+    }
+
+    private static void move(Node node, double y) {
+        node.fireEvent(pointer(node, MouseEvent.MOUSE_MOVED, y));
+    }
+
+    private static void waitForDismiss() {
+        var delay = new PauseTransition(Duration.millis(600));
+        delay.setOnFinished(e -> Platform.exitNestedEventLoop(delay, null));
+        delay.play();
+        Platform.enterNestedEventLoop(delay);
     }
 
     private static void localize(javafx.scene.Parent root, Language language) {
@@ -176,6 +253,11 @@ public final class MirrorCapture {
                     bounds.getMinY() < -1 || bounds.getMaxY() > root.getLayoutBounds().getHeight() + 1)
                 throw new AssertionError("Clipped text in " + name + ": " + bounds);
         }
+        write(pixels, directory, name);
+    }
+
+    private static void write(Image pixels, File directory, String name) throws Exception {
+        int w = (int) pixels.getWidth(), h = (int) pixels.getHeight();
         BufferedImage png = new BufferedImage(w, h, BufferedImage.TYPE_INT_ARGB);
         int[] rgb = new int[w*h];
         pixels.getPixelReader().getPixels(0, 0, w, h, javafx.scene.image.PixelFormat.getIntArgbInstance(), rgb, 0, w);

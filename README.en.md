@@ -26,7 +26,7 @@
 <details>
 <summary>Automatic mirroring and keyboard shortcuts</summary>
 
-Automatic mirroring starts when ScreenMoor is running and your authorised phone is unlocked on the home screen. Use the bottom bar to take a screenshot, rotate the view or go back. Your phone keeps its usual sleep timer.
+Automatic mirroring starts when ScreenMoor is running and your authorised phone is unlocked on the home screen. Move the pointer to the top edge to show the toolbar above the picture. It hides when you move away. Choose More to take a screenshot or rotate the view. Your phone keeps its usual sleep timer.
 
 <kbd>⌘ 4</kbd> Screen mirror　 <kbd>⌘ P</kbd> Open mirror　 <kbd>⌘ .</kbd> Stop mirroring
 
