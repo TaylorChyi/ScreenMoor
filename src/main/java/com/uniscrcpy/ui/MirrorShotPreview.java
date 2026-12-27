@@ -1,6 +1,8 @@
 package com.uniscrcpy.ui;
 
 import javafx.animation.PauseTransition;
+import javafx.animation.FadeTransition;
+import javafx.animation.ScaleTransition;
 import javafx.geometry.Pos;
 import javafx.scene.control.Button;
 import javafx.scene.image.Image;
@@ -35,6 +37,8 @@ final class MirrorShotPreview {
     private final ImageView thumb = new ImageView();
     private Image thumbnail;
     private final PauseTransition expiry = new PauseTransition(Duration.seconds(12));
+    private ScaleTransition scale;
+    private FadeTransition fade;
 
     MirrorShotPreview(StackPane display, Stage owner, Path screenshot, Consumer<String> feedback) {
         this.display = display;
@@ -71,6 +75,18 @@ final class MirrorShotPreview {
         StackPane.setAlignment(card, Pos.BOTTOM_RIGHT);
         StackPane.setMargin(card, new javafx.geometry.Insets(0, 12, 12, 0));
         display.getChildren().add(card);
+        if (motionAllowed()) {
+            card.setScaleX(0.78);
+            card.setScaleY(0.78);
+            card.setOpacity(0);
+            scale = new ScaleTransition(Duration.millis(220), card);
+            scale.setToX(1);
+            scale.setToY(1);
+            fade = new FadeTransition(Duration.millis(220), card);
+            fade.setToValue(1);
+            scale.play();
+            fade.play();
+        }
         expiry.setOnFinished(e -> dispose());
         expiry.play();
     }
@@ -90,8 +106,31 @@ final class MirrorShotPreview {
         if (image.isError()) { feedback.accept(t("mw.shotCopyFail")); return; }
         var content = new ClipboardContent();
         content.putImage(image);
-        if (Clipboard.getSystemClipboard().setContent(content)) feedback.accept(t("mw.shotCopied"));
+        if (Clipboard.getSystemClipboard().setContent(content)) {
+            feedback.accept(t("mw.shotCopied"));
+            collapse();
+        }
         else feedback.accept(t("mw.shotCopyFail"));
+    }
+
+    private boolean motionAllowed() {
+        return owner.isShowing() && owner.isFocused()
+                && !Boolean.parseBoolean(System.getenv("SCREENMOOR_REDUCE_MOTION"));
+    }
+
+    private void collapse() {
+        if (!motionAllowed()) { dispose(); return; }
+        card.setDisable(true);
+        if (scale != null) scale.stop();
+        if (fade != null) fade.stop();
+        scale = new ScaleTransition(Duration.millis(150), card);
+        scale.setToX(0.72);
+        scale.setToY(0.72);
+        fade = new FadeTransition(Duration.millis(150), card);
+        fade.setToValue(0);
+        fade.setOnFinished(e -> dispose());
+        scale.play();
+        fade.play();
     }
 
     private void save() {
@@ -116,6 +155,8 @@ final class MirrorShotPreview {
 
     void dispose() {
         expiry.stop();
+        if (scale != null) scale.stop();
+        if (fade != null) fade.stop();
         display.getChildren().remove(card);
         if (thumbnail != null && thumbnail.isBackgroundLoading()) thumbnail.cancel();
         thumb.setImage(null);

@@ -4,7 +4,6 @@ import com.uniscrcpy.adapter.DeviceCaps;
 import javafx.animation.Animation.Status;
 import javafx.application.Platform;
 import javafx.scene.image.ImageView;
-import javafx.scene.image.WritableImage;
 import javafx.scene.input.MouseButton;
 import javafx.scene.input.MouseEvent;
 import javafx.scene.input.PickResult;
@@ -68,8 +67,11 @@ class ScreenMoorMirrorTest {
             Runnable noop = () -> {};
             var actions = new SideToolbar.Actions(noop, noop, noop, noop, noop, noop, noop, noop,
                     noop, noop, noop, noop, noop, noop, () -> false, () -> false);
-            var image = new ImageView();
+            var renderer = new com.uniscrcpy.core.render.FrameRenderer();
+            var image = renderer.getView();
             var pane = new ScreenMoorMirror(image, actions, SideToolbar.menuEntries(actions, DeviceCaps.harmony()), false);
+            renderer.onFramePresented(pane::framePresented);
+            var frame = new com.uniscrcpy.core.decode.VideoFrame(8, 8, java.nio.IntBuffer.allocate(64), 0, 1);
             var motion = pane.sketch;
             var waiting = Boolean.parseBoolean(System.getenv("SCREENMOOR_REDUCE_MOTION")) ? Status.STOPPED : Status.RUNNING;
             try {
@@ -78,21 +80,30 @@ class ScreenMoorMirrorTest {
                     motion.jumpTo(Duration.millis(1080));
                     assertThat(motion.art.getChildren().stream().anyMatch(n -> n.getTranslateY() < -3)).isTrue();
                 }
-                image.setImage(new WritableImage(8, 8));
+                renderer.render(frame);
+                var reused = image.getImage();
                 assertThat(motion.getStatus()).isEqualTo(Status.STOPPED);
                 assertThat(motion.art.getParent().isVisible()).isFalse();
                 for (int i = 0; i < 20; i++) {
                     pane.setContentProtected(true);
-                    image.setImage(new WritableImage(8, 8));
+                    renderer.render(frame);
                     pane.refreshLanguage();
                     assertThat(motion.art.getParent().isVisible()).isTrue();
                     assertThat(motion.getStatus()).isEqualTo(Status.STOPPED);
                     pane.setContentProtected(false);
+                    pane.refreshLanguage();
+                    assertThat(pane.isContentCovered()).isTrue();
+                    assertThat(motion.art.getParent().isVisible()).isTrue();
+                    renderer.render(frame);
+                    assertThat(image.getImage()).isSameAs(reused);
+                    assertThat(pane.isContentCovered()).isFalse();
                     assertThat(motion.art.getParent().isVisible()).isFalse();
                 }
                 pane.setContentProtected(true);
                 pane.sessionMessage("设备侧无画面输出");
                 pane.setContentProtected(false);
+                assertThat(motion.art.getParent().isVisible()).isTrue();
+                renderer.render(frame);
                 assertThat(motion.art.getParent().isVisible()).isTrue();
                 pane.videoReady();
                 var toast = (javafx.scene.control.Label) pane.lookup(".notice");

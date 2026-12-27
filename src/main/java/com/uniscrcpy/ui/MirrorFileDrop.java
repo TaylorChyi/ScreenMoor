@@ -1,5 +1,10 @@
 package com.uniscrcpy.ui;
 
+import javafx.animation.KeyFrame;
+import javafx.animation.KeyValue;
+import javafx.animation.Timeline;
+import javafx.scene.Node;
+import javafx.util.Duration;
 import javafx.scene.Scene;
 import javafx.scene.control.ContextMenu;
 import javafx.scene.control.MenuItem;
@@ -34,6 +39,7 @@ final class MirrorFileDrop {
     private final Stage stage;
     private final ContextMenu choice = new ContextMenu();
     private final StackPane overlayHost;
+    private final Timeline enter = new Timeline();
     final Label dropHint = new Label();
     private List<java.io.File> hoveredFiles = List.of();
     private List<Path> hoveredPaths = List.of();
@@ -83,7 +89,24 @@ final class MirrorFileDrop {
             dropHint.setText(hoveredPaths.isEmpty() ? t("mw.dropInvalid")
                     : onlyGalleryImages(hoveredPaths) ? t("mw.dropImageHint") : t("mw.dropDownloadHint"));
             dropHint.setVisible(true);
+            appear(dropHint);
         }
+    }
+
+    private boolean animates() {
+        // Finder can own focus throughout a drop.
+        return stage != null && stage.isShowing()
+                && !Boolean.parseBoolean(System.getenv("SCREENMOOR_REDUCE_MOTION"));
+    }
+
+    private void appear(Node hint) {
+        if (!animates()) return;
+        enter.stop();
+        hint.setOpacity(0.3);
+        hint.setTranslateY(9);
+        enter.getKeyFrames().setAll(new KeyFrame(Duration.millis(160),
+                new KeyValue(hint.opacityProperty(), 1), new KeyValue(hint.translateYProperty(), 0)));
+        enter.playFromStart();
     }
 
     private void drop(DragEvent event) {
@@ -118,6 +141,10 @@ final class MirrorFileDrop {
     }
 
     private void hideHint() {
+        enter.stop();
+        enter.getKeyFrames().clear();
+        dropHint.setOpacity(1);
+        dropHint.setTranslateY(0);
         hoveredFiles = List.of();
         hoveredPaths = List.of();
         dropHint.setVisible(false);

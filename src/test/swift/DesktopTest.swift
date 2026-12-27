@@ -427,6 +427,34 @@ enum DesktopTest {
         precondition(!model.needsFileTransferGuide)
     }
 
+    private static func checkCatMotion() {
+        let rest = CatScene.waiting.pose(at: 1)
+        precondition(rest.rise > 0.7 && rest.rest == 1)
+        precondition(CatScene.catchFile.pose(at: 0, from: rest) == rest)
+        for frame in 0...12 {
+            let head = CatScene.catchFile.pose(at: Double(frame) / 48, from: rest)
+            precondition(head.rise >= rest.rise && head.paws == 1)
+        }
+        precondition(CatScene.retreat.pose(at: 1, from: rest).rise == 0)
+        for frame in 0...48 {
+            let unplug = CatScene.unplug.pose(at: Double(frame) / 48)
+            precondition(CatScene.reconnect.pose(at: 0, from: unplug) == unplug)
+            precondition(CatScene.reconnect.pose(at: 0.6, from: unplug).pull == 0)
+        }
+        let syncing = CatSignals(online: true, trouble: false, transferring: true, syncing: true,
+                                 added: false, dark: false, delivered: nil, complete: false)
+        var state = syncing
+        state.syncing = false
+        precondition(state.action(after: syncing, quickReturn: false, resting: false) == nil)
+        state.added = true
+        precondition(state.action(after: syncing, quickReturn: false, resting: false) == .photo)
+        state.online = false
+        state.complete = true
+        precondition(state.action(after: syncing, quickReturn: false, resting: true) == .unplug)
+        precondition(syncing.action(after: state, quickReturn: true, resting: false) == .reconnect)
+        print("Cat handoffs, disconnect priority and real photo additions PASS")
+    }
+
     @MainActor private static func checkBatchChoices(in directory: URL) async throws {
         let duplicate = TransferReceipt(succeeded: 0, total: 1, lastError: "exists", cancelled: false, conflict: true)
         let ok = TransferReceipt(succeeded: 1, total: 1, lastError: "", cancelled: false)
@@ -468,9 +496,22 @@ enum DesktopTest {
         precondition(meter.fraction == 0.225 && meter.metrics.contains("/s") && meter.metrics.contains("剩余"))
         meter.sample(200_000)
         precondition(meter.currentBytes == 90_000)
+        precondition(meter.recoveryPoint == .zero)
+        let mixed = TransferBatch(total: 4)
+        mixed.prepare([100, 400, 100, 200])
+        await mixed.perform(isCurrent: { mixed.processed < 2 }, name: String.init) { index in
+            index == 0 ? ok : duplicate
+        }
+        precondition(mixed.recoveryPoint == TransferCheckpoint(resolved: 1, fraction: 0.125))
+        let resumed = TransferBatch(total: 3, checkpoint: mixed.recoveryPoint)
+        resumed.prepare([400, 100, 200])
+        resumed.sample(200)
+        precondition(resumed.fraction == 0.375 && resumed.recoveryPoint == mixed.recoveryPoint)
         let unknown = TransferBatch(total: 2)
         unknown.prepare([-1, 100_000])
         precondition(unknown.totalBytes == nil)
+        await unknown.perform(isCurrent: { unknown.processed == 0 }, name: String.init) { _ in ok }
+        precondition(unknown.recoveryPoint == TransferCheckpoint(resolved: 1, fraction: 0.5))
         let tree = directory.appendingPathComponent("Transfer")
         try FileManager.default.createDirectory(at: tree, withIntermediateDirectories: false)
         try Data("keep".utf8).write(to: tree.appendingPathComponent("file.txt"))
@@ -521,9 +562,13 @@ enum DesktopTest {
         precondition(model.batch?.currentBytes == 0)
         model.receive(Data(#"{"progressID":2,"byteCount":5}"#.utf8))
         precondition(model.batch?.currentBytes == 5)
+        precondition(model.batch?.fraction == 0.5)
         try connect(2, nil)
         await job.value
+        let paused = TransferCheckpoint(resolved: 1, fraction: 1.0 / 3)
+        precondition(model.pausedCheckpoint == paused)
         try connect(3, "test-b")
+        precondition(model.pausedCheckpoint == nil)
         precondition(model.resumable == nil && model.favorites.isEmpty && !model.transferring)
         model.pin("Stale", session: session)
         precondition(model.favorites.isEmpty)
@@ -533,12 +578,14 @@ enum DesktopTest {
         precondition(plan.request.paths == ["b", "c"] && plan.request.sizes == [10,10])
         let resume = Task { await model.resume(plan) }
         while model.batch?.wireID != 3 { await Task.yield() }
+        precondition(model.batch?.fraction == paused.fraction)
         model.receive(Data(#"{"id":3,"value":{"succeeded":0,"total":1,"lastError":"exists","cancelled":false,"conflict":true}}"#.utf8))
         while model.batch?.conflict == nil { await Task.yield() }
         try connect(5, nil)
         await resume.value
         try connect(6, "test-a")
         precondition(model.resumable?.request.paths == ["b", "c"])
+        precondition(model.resumable?.checkpoint == paused)
         model.discard(model.resumable!)
         precondition(model.resumable == nil && !model.transferring)
         print("Interrupted transfer, device isolation, stale events and conflict dismissal PASS")
@@ -559,6 +606,7 @@ enum DesktopTest {
         let bytes = try Data(contentsOf: firstImage)
         precondition(firstImage != secondImage && firstImage.pathExtension == "png" && bytes == png)
         precondition((try? GalleryImport.stage(Data("invalid".utf8), in: directory)) == nil)
+        checkCatMotion()
         try await checkBatchChoices(in: directory)
         try await checkReconnect(in: directory)
         try checkDeviceMetrics()
@@ -978,6 +1026,13 @@ enum DesktopTest {
         precondition(BrowserTable.fileURLs(board)?.map(\.path) == [directory.path, first.path])
         precondition(pdf.openDestination(in: directory).lastPathComponent == "Notes 2.PDF")
 
+        let narrowed = FileRowChanges(from: [folder, pdf], to: [pdf])
+        precondition(narrowed?.removed == IndexSet(integer: 0) && narrowed?.inserted.isEmpty == true)
+        precondition(FileRowChanges(from: [pdf], to: [folder, pdf])?.inserted == IndexSet(integer: 0))
+        precondition(FileRowChanges(from: [folder, pdf], to: [pdf, folder]) == nil)
+        precondition(FileRowChanges(from: [pdf, pdf], to: [pdf]) == nil)
+        let large = (0...80).map { PhoneFile(name: "\($0)", directory: false, size: 10) }
+        precondition(FileRowChanges(from: large, to: []) == nil)
         var opened: [PhoneFile] = [], previews: [PhoneFile] = []
         var presented: WorkspaceMenu?
         let page = FileTable(files: [pdf, folder], selection: .constant([]), location: "",

@@ -52,6 +52,7 @@ final class ScreenMoorMirror extends VBox {
     private final PauseTransition shotReset = new PauseTransition(Duration.millis(750));
     private ScaleTransition pinPress;
     private ScaleTransition shutter;
+    private ScaleTransition dockPulse;
     private final PauseTransition dismiss = new PauseTransition(Duration.millis(500));
     private final InvalidationListener moved = ignored -> followWindow();
     private final javafx.beans.value.ChangeListener<Boolean> focusChanged = (o, old, focused) -> {
@@ -109,6 +110,11 @@ final class ScreenMoorMirror extends VBox {
     private final Label hint = new Label();
     final WaitingSketch sketch = new WaitingSketch();
     private final VBox placeholder = new VBox(8, sketch.art, title, hint);
+    private final FadeTransition coverFade = new FadeTransition(Duration.millis(180), placeholder);
+    private final Pane lockArt = new Pane();
+    private final SVGPath shackle = WaitingSketch.path("M6 20V11C6 2 22 2 22 11V20", "transparent");
+    private final javafx.animation.TranslateTransition lockClose =
+            new javafx.animation.TranslateTransition(Duration.millis(180), shackle);
 
     // Match WorkspaceView.Sketch in a fixed coordinate space so the text never moves.
     static final class WaitingSketch extends Transition {
@@ -237,11 +243,18 @@ final class ScreenMoorMirror extends VBox {
         image.fitWidthProperty().bind(display.widthProperty());
         image.fitHeightProperty().bind(display.heightProperty());
         image.imageProperty().addListener((o, old, frame) -> {
-            if (frame != null) videoReady();
+            if (frame != null && !awaitClearFrame) videoReady();
         });
         VBox.setMargin(sketch.art, new javafx.geometry.Insets(0, 0, 10, 0));
         placeholder.setAlignment(Pos.CENTER);
         placeholder.getStyleClass().add("waiting");
+        lockArt.setPrefSize(30, 34);
+        lockArt.setMaxSize(30, 34);
+        var lockBody = WaitingSketch.path("M3 17H25V32H3Z", "-ink");
+        lockArt.getChildren().addAll(shackle, lockBody);
+        lockArt.setVisible(false);
+        lockArt.managedProperty().bind(lockArt.visibleProperty());
+        placeholder.getChildren().add(1, lockArt);
         title.getStyleClass().add("heading");
         hint.getStyleClass().add("hint");
         toast.getStyleClass().add("notice");
@@ -548,6 +561,7 @@ final class ScreenMoorMirror extends VBox {
         double offset = (dock.isVertical() ? y : x) - grab.fraction * length;
         position = travel > 0 ? Math.clamp((offset + END_INSET) / travel, 0, 1) : 0.5;
         placeToolbar();
+        if (previous != dock) pulseDock();
         e.consume();
     }
 
@@ -558,6 +572,9 @@ final class ScreenMoorMirror extends VBox {
             sliding = false;
             placeToolbar();
             strip.setCursor(Cursor.OPEN_HAND);
+            if (dockPulse != null) dockPulse.stop();
+            strip.setScaleX(1);
+            strip.setScaleY(1);
             for (Node node : bar.getChildren()) if (node instanceof Button button) button.disarm();
             e.consume();
         }
@@ -754,25 +771,61 @@ final class ScreenMoorMirror extends VBox {
 
     private String waitingKey;
     private boolean contentProtected;
+    private boolean awaitClearFrame;
     private boolean screenLocked;
+    private boolean unlockReveal;
+
+    private void pulseDock() {
+        if (dockPulse != null) dockPulse.stop();
+        strip.setScaleX(dock.isVertical() ? 0.84 : 1.08);
+        strip.setScaleY(dock.isVertical() ? 1.08 : 0.84);
+        if (!motionAllowed()) { strip.setScaleX(1); strip.setScaleY(1); return; }
+        dockPulse = new ScaleTransition(Duration.millis(140), strip);
+        dockPulse.setToX(1);
+        dockPulse.setToY(1);
+        dockPulse.play();
+    }
 
     void setScreenLocked(boolean value) {
         if (screenLocked == value) return;
         screenLocked = value;
-        if (value) waiting(placeholder.isVisible() ? waitingKey : null);
+        lockClose.stop();
+        if (value) {
+            unlockReveal = false;
+            waiting(placeholder.isVisible() ? waitingKey : null);
+            lockArt.setVisible(true);
+            shackle.setTranslateY(-5);
+            if (motionAllowed()) {
+                lockClose.setToY(0);
+                lockClose.playFromStart();
+            } else shackle.setTranslateY(0);
+        }
         else if (contentProtected) waiting(waitingKey);
-        else if (waitingKey == null) videoReady();
+        else if (waitingKey == null) { unlockReveal = true; videoReady(); }
         else waiting(waitingKey);
     }
 
-    boolean isContentCovered() { return screenLocked || contentProtected; }
+    boolean isContentCovered() { return screenLocked || contentProtected || awaitClearFrame; }
+
+    // The renderer reuses one WritableImage until dimensions change. A property
+    // change alone cannot confirm that fresh pixels have reached the view.
+    void framePresented() {
+        if (!awaitClearFrame || contentProtected) return;
+        awaitClearFrame = false;
+        if (!screenLocked && waitingKey == null) {
+            unlockReveal = true;
+            videoReady();
+        }
+    }
 
     void setContentProtected(boolean value) {
         if (contentProtected == value) return;
         contentProtected = value;
-        if (value) waiting(placeholder.isVisible() ? waitingKey : null);
-        else if (waitingKey == null) videoReady();
-        else waiting(waitingKey);
+        if (value) {
+            awaitClearFrame = true;
+            waiting(placeholder.isVisible() ? waitingKey : null);
+        }
+        else if (waitingKey != null) waiting(waitingKey);
     }
 
     private String latestStats;
@@ -792,11 +845,14 @@ final class ScreenMoorMirror extends VBox {
     }
 
     private void waiting(String key) {
+        coverFade.stop();
+        placeholder.setOpacity(1);
         clearNotice();
         statsDots.active(false);
         waitingKey = key;
         if (screenLocked) key = "mirror.locked";
-        else if (contentProtected) key = "mirror.protected";
+        else if (contentProtected || awaitClearFrame) key = "mirror.protected";
+        lockArt.setVisible(screenLocked);
         latestStats = null;
         String heading = t(key + ".title");
         String explanation = t(key + ".hint");
@@ -812,7 +868,7 @@ final class ScreenMoorMirror extends VBox {
     }
 
     void videoReady() {
-        if (contentProtected || screenLocked) {
+        if (contentProtected || screenLocked || awaitClearFrame) {
             waitingKey = null;
             return;
         }
@@ -824,7 +880,21 @@ final class ScreenMoorMirror extends VBox {
         }
         controls.forEach(button -> button.setDisable(false));
         sketch.stop();
-        placeholder.setVisible(false);
+        if (unlockReveal && placeholder.isVisible() && motionAllowed()) {
+            coverFade.stop();
+            coverFade.setFromValue(1);
+            coverFade.setToValue(0);
+            coverFade.setOnFinished(e -> {
+                placeholder.setVisible(false);
+                placeholder.setOpacity(1);
+                lockArt.setVisible(false);
+            });
+            coverFade.play();
+        } else {
+            placeholder.setVisible(false);
+            lockArt.setVisible(false);
+        }
+        unlockReveal = false;
         connection.pseudoClassStateChanged(PseudoClass.getPseudoClass("live"), true);
     }
 
@@ -891,6 +961,9 @@ final class ScreenMoorMirror extends VBox {
     }
 
     void dispose() {
+        lockClose.stop();
+        coverFade.stop();
+        if (dockPulse != null) dockPulse.stop();
         sketch.stop();
         clearNotice();
         statsDots.active(false);

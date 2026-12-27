@@ -59,6 +59,7 @@ public final class MirrorWindow {
     private volatile java.util.function.BiConsumer<java.util.List<java.nio.file.Path>, Boolean> fileDropHandler;
     private MirrorFileDrop fileDrop;
     private MirrorWindowPlacement placement;
+    private final MirrorWindowMotion windowMotion = new MirrorWindowMotion(stage);
     private boolean miniMode;
     private boolean pinnedBeforeMini;
     private MirrorShotPreview shotPreview;
@@ -137,6 +138,7 @@ public final class MirrorWindow {
             var actions = buildActions();
             var entries = SideToolbar.menuEntries(actions, capsFor(device));
             mirror = new ScreenMoorMirror(view, actions, entries, dark);
+            renderer.onFramePresented(mirror::framePresented);
             mirror.setMiniAction(this::toggleMini);
             content = mirror.display;
             scene = mirror.floatingScene(stage, 412, 710);
@@ -172,6 +174,9 @@ public final class MirrorWindow {
         // 与活跃会话互踢设备侧 scrcpy 单例（2026-09-27 卡顿风暴根因）
         stage.setOnCloseRequest(e -> closeSession());
         stage.setOnHidden(e -> closeSession());
+        stage.focusedProperty().addListener((o, old, focused) -> {
+            if (!focused) windowMotion.finishNow();
+        });
         // 语言跟随控制中心：只刷状态栏/工具条文字层，不触碰视频管线（零花屏风险）
         langListener = lang -> {
             if (mirror != null && !windowClosed) {
@@ -413,13 +418,22 @@ public final class MirrorWindow {
                 windowFitApplied = true;
                 lastFitRatio = videoRatio;
                 javafx.application.Platform.runLater(() -> {
+                    if (windowClosed) return;
+                    windowMotion.finishNow();
+                    var before = MirrorWindowMotion.Bounds.of(stage);
                     boolean wasMini = miniMode;
-                    if (wasMini) leaveMini();
+                    if (wasMini) leaveMiniImmediately();
                     if (geometryChanged && placement != null) placement.save();
+                    if (geometryChanged && placement != null) placement.suspend(true);
                     if (geometryChanged && localZoom != null) localZoom.reset();
                     fitWindowToRatio();
                     if (placement != null) placement.orientation(frameLandscape);
-                    if (wasMini) enterMini();
+                    if (wasMini) enterMiniImmediately();
+                    var after = MirrorWindowMotion.Bounds.of(stage);
+                    if (geometryChanged) windowMotion.animate(before, after, () -> {
+                        if (!miniMode && placement != null) placement.suspend(false);
+                    });
+                    else if (!miniMode && placement != null) placement.suspend(false);
                 });
             }
         });
@@ -1070,6 +1084,14 @@ public final class MirrorWindow {
 
     private void enterMini() {
         if (miniMode || mirror == null || !windowFitApplied) return;
+        windowMotion.stop();
+        var before = MirrorWindowMotion.Bounds.of(stage);
+        enterMiniImmediately();
+        windowMotion.animate(before, MirrorWindowMotion.Bounds.of(stage), null);
+    }
+
+    private void enterMiniImmediately() {
+        if (miniMode || mirror == null || !windowFitApplied) return;
         if (placement != null) placement.suspend(true);
         pinnedBeforeMini = alwaysOnTop;
         miniMode = true;
@@ -1094,6 +1116,21 @@ public final class MirrorWindow {
     }
 
     private void leaveMini() {
+        if (!miniMode) return;
+        windowMotion.stop();
+        var before = MirrorWindowMotion.Bounds.of(stage);
+        leaveMiniImmediately();
+        if (placement != null) placement.suspend(true);
+        stage.setMinWidth(180);
+        stage.setMinHeight(160);
+        windowMotion.animate(before, MirrorWindowMotion.Bounds.of(stage), () -> {
+            stage.setMinWidth(278);
+            stage.setMinHeight(250);
+            if (placement != null) placement.suspend(false);
+        });
+    }
+
+    private void leaveMiniImmediately() {
         if (!miniMode) return;
         miniMode = false;
         mirror.setMiniMode(false);
@@ -1229,6 +1266,7 @@ public final class MirrorWindow {
             return;
         }
         windowClosed = true;
+        windowMotion.stop();
         var release = forwarder == null ? null : forwarder.cancelScroll();
         if (localZoom != null) localZoom.reset();
         if (fileDrop != null) fileDrop.dispose();

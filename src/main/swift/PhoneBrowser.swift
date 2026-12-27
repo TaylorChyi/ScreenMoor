@@ -334,7 +334,8 @@ private struct GalleryWaterfall: View {
     var body: some View {
         GeometryReader { bounds in
             let layout = GalleryLayout(width: bounds.size.width, count: assets.count, ratios: ratios.isEmpty ? position.ratios : ratios, zoom: zoom)
-            GalleryViewport(layout: layout, height: bounds.size.height, cursor: reveal, jump: jump, assets: assets, position: position, deselect: deselect) { index in
+            GalleryViewport(layout: layout, height: bounds.size.height, cursor: reveal, jump: jump, assets: assets, position: position,
+                            deselect: deselect, zoom: zoom, animateZoom: animate) { index in
                 GalleryTile(model: model, asset: assets[index], animate: motionActive && preview == nil,
                             selected: selection.indices.contains(index),
                             click: { click(index, $0, $1) }, measured: { size in
@@ -400,6 +401,8 @@ private struct GalleryViewport<Tile: View>: View {
     @State private var scrolling = false
     let position: GalleryPosition
     let deselect: () -> Void
+    let zoom: Int
+    let animateZoom: Bool
     let tile: (Int) -> Tile
     @State private var firstVisible = 0
     @State private var offset: CGFloat = 0
@@ -416,6 +419,7 @@ private struct GalleryViewport<Tile: View>: View {
                     tile(index)
                         .frame(width: frame.width, height: frame.height)
                         .offset(x: frame.minX, y: frame.minY)
+                        .animation(animateZoom ? .easeInOut(duration: 0.24) : nil, value: zoom)
                 }
             }
             .padding(.bottom, 24)
@@ -1573,6 +1577,7 @@ struct FilesPage: View {
     @State private var previewItem: PhoneFile?
     @State private var preview: FilePreview?
     @State private var previewURL: URL?
+    @State private var moveFeedback: FileMoveFeedback?
     @FocusState private var searching: Bool
     private let visit: FileVisit
 
@@ -1614,7 +1619,7 @@ struct FilesPage: View {
                       copyNotice: { if session == model.cacheID { model.notice = $0 } },
                       busy: model.transferring, visit: visit, pin: { file in
                           model.pin(history.current.child(file.name), session: session)
-                      })
+                      }, motionActive: motionActive, reduceMotion: reduceMotion, moveFeedback: moveFeedback)
                 .workspaceMenu(fileMenu) { fileMenu = nil }
                 .onChange(of: loading) { fileMenu = nil }
                 .onChange(of: model.transferring) { fileMenu = nil }
@@ -2004,6 +2009,9 @@ struct FilesPage: View {
             let done = await model.editFiles(edit, in: current, session: session)
             guard current == folder, session == model.cacheID else { return }
             if done {
+                if case .move(_, _, let to) = edit {
+                    moveFeedback = FileMoveFeedback(destination: to)
+                }
                 if !selection.isEmpty { history.current.query = "" }
                 history.current.selection = selection
             }

@@ -614,6 +614,7 @@ final class DesktopModel: ObservableObject {
     private var retryPhotos: StagedPhotos?
     private var activePlan: (request: Request, photos: StagedPhotos?)?
     @Published private var interrupted: [String: PendingTransfer] = [:]
+    private var disconnectedPlan: UUID?
     private var expiry: [String: Task<Void, Never>] = [:]
 
     private func forgetTransfer(_ key: String) {
@@ -626,6 +627,12 @@ final class DesktopModel: ObservableObject {
         return interrupted[key]
     }
 
+    // While unplugged expose only the gauge, never the previous phone's files.
+    var pausedCheckpoint: TransferCheckpoint? {
+        guard !status.online, !status.multiple, let disconnectedPlan else { return nil }
+        return interrupted.values.first { $0.id == disconnectedPlan }?.checkpoint
+    }
+
     func discard(_ plan: PendingTransfer) {
         guard let key = status.deviceKey, interrupted[key]?.id == plan.id else { return }
         forgetTransfer(key)
@@ -634,22 +641,23 @@ final class DesktopModel: ObservableObject {
     func resume(_ plan: PendingTransfer) async {
         guard resumable?.id == plan.id, !hasActiveWork else { return }
         discard(plan)
-        await transfer(plan.request, staged: plan.photos)
+        await transfer(plan.request, staged: plan.photos, checkpoint: plan.checkpoint)
     }
 
     private func rememberInterrupted() {
         guard !closing, let key = status.deviceKey, !key.isEmpty, let batch else { return }
         let plan: PendingTransfer
         if let activePlan, !batch.stopping, !batch.unfinished.isEmpty {
-            plan = PendingTransfer(request: activePlan.request.subset(batch.unfinished), photos: activePlan.photos)
+            plan = PendingTransfer(request: activePlan.request.subset(batch.unfinished), photos: activePlan.photos, checkpoint: batch.recoveryPoint)
         } else if let retryRequest {
-            plan = PendingTransfer(request: retryRequest, photos: retryPhotos)
+            plan = PendingTransfer(request: retryRequest, photos: retryPhotos, checkpoint: batch.recoveryPoint)
         } else { return }
         if interrupted.count >= 4, interrupted[key] == nil,
            let oldest = interrupted.min(by: { $0.value.created < $1.value.created })?.key {
             forgetTransfer(oldest)
         }
         expiry[key]?.cancel()
+        disconnectedPlan = plan.id
         interrupted[key] = plan
         let id = plan.id
         expiry[key] = Task { [weak self] in
@@ -939,6 +947,7 @@ final class DesktopModel: ObservableObject {
             if status.session != state.session { reset() }
             let switched = status.deviceKey != state.deviceKey
             status = state
+            if state.online { disconnectedPlan = nil }
             if switched { favorites = favoriteKey.flatMap { preferences.stringArray(forKey: $0) } ?? [] }
             detecting = requested && !state.online && !state.multiple && nativeUSB
         }
@@ -1204,13 +1213,13 @@ final class DesktopModel: ObservableObject {
         try? send(Request(op: "mirror-feedback", destination: message))
     }
 
-    private func transfer(_ original: Request, staged: StagedPhotos? = nil) async {
+    private func transfer(_ original: Request, staged: StagedPhotos? = nil, checkpoint: TransferCheckpoint = .zero) async {
         var req = original
         guard status.online, req.count > 0, !transferring, exportingOriginals == 0 else { return }
         let session = cacheID
         let result = TransferBatch(total: req.count, destination: req.destination.map {
             URL(fileURLWithPath: $0, isDirectory: true)
-        })
+        }, checkpoint: checkpoint)
         dismissBatch()
         batch = result
         activePlan = (req, staged)

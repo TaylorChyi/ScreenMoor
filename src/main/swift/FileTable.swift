@@ -157,6 +157,9 @@ struct FileTable: NSViewRepresentable {
     var busy = false
     var visit: FileVisit? = nil
     var pin: ((PhoneFile) -> Void)?
+    var motionActive = true
+    var reduceMotion = false
+    var moveFeedback: FileMoveFeedback? = nil
     @Environment(\.isEnabled) private var enabled
 
     func makeNSView(context: Context) -> NSScrollView {
@@ -271,6 +274,61 @@ private final class FileCell: NSTableCellView {
     }
 }
 
+struct FileMoveFeedback: Equatable {
+    let id = UUID()
+    let destination: String
+}
+
+// Apply a bounded insert/delete animation only when surviving rows are unchanged.
+// Renames, sort changes and large searches can always fall back to reloadData().
+struct FileRowChanges {
+    let removed, inserted: IndexSet
+
+    init?(from old: [PhoneFile], to new: [PhoneFile]) {
+        guard max(old.count, new.count) <= 4000, abs(old.count - new.count) <= 80 else { return nil }
+        let oldSet = Set(old.map(\.id)), newSet = Set(new.map(\.id))
+        guard oldSet.count == old.count, newSet.count == new.count else { return nil }
+        let count = oldSet.symmetricDifference(newSet).count
+        guard (1...80).contains(count),
+              old.filter({ newSet.contains($0.id) }) == new.filter({ oldSet.contains($0.id) }) else { return nil }
+        removed = IndexSet(old.indices.filter { !newSet.contains(old[$0].id) })
+        inserted = IndexSet(new.indices.filter { !oldSet.contains(new[$0].id) })
+    }
+}
+
+private final class SpringRing: NSView {
+    private let track = CAShapeLayer()
+    private let progress = CAShapeLayer()
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        let circle = CGPath(ellipseIn: CGRect(x: 2, y: 2, width: 12, height: 12), transform: nil)
+        for shape in [track, progress] {
+            shape.path = circle
+            shape.fillColor = nil
+            shape.lineWidth = 2
+            layer?.addSublayer(shape)
+        }
+        track.strokeColor = NSColor.controlAccentColor.withAlphaComponent(0.22).cgColor
+        progress.strokeColor = NSColor.controlAccentColor.cgColor
+        progress.strokeEnd = 0
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    func start() {
+        let fill = CABasicAnimation(keyPath: "strokeEnd")
+        fill.fromValue = 0
+        fill.toValue = 1
+        fill.duration = 0.75
+        fill.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        progress.strokeEnd = 1
+        progress.add(fill, forKey: "springLoad")
+    }
+}
+
 final class BrowserTable: NSTableView, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate {
     private var page: FileTable?
     private var rows: [PhoneFile] = []
@@ -280,17 +338,37 @@ final class BrowserTable: NSTableView, NSTableViewDataSource, NSTableViewDelegat
     static var activeDrag: FileMove? { dragSource?.draggingFiles }
     private var spring: Task<Void, Never>?
     private var hovered: String?
+    private var springIndicator: SpringRing?
+    private var lastMoveFeedback: UUID?
+
+    private var animates: Bool { page?.motionActive == true && page?.reduceMotion == false && window != nil }
+
+    private func clearSpringIndicator() {
+        springIndicator?.removeFromSuperview()
+        springIndicator = nil
+    }
 
     private func springLoad(_ target: PhoneFile?) {
         guard let page, canChange, let target else {
             spring?.cancel()
             spring = nil
             hovered = nil
+            clearSpringIndicator()
             return
         }
         guard hovered != target.name else { return }
         spring?.cancel()
+        clearSpringIndicator()
         hovered = target.name
+        if animates, let row = rows.firstIndex(of: target),
+           let view = rowView(atRow: row, makeIfNecessary: false) {
+            let ring = SpringRing(frame: NSRect(x: max(0, view.bounds.maxX - 22),
+                                                y: view.bounds.midY - 8, width: 16, height: 16))
+            ring.autoresizingMask = [.minXMargin, .minYMargin, .maxYMargin]
+            view.addSubview(ring)
+            ring.start()
+            springIndicator = ring
+        }
         let session = page.session, location = page.location
         spring = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(750))
@@ -318,6 +396,11 @@ final class BrowserTable: NSTableView, NSTableViewDataSource, NSTableViewDelegat
     private static var clipboard: (board: NSPasteboard.Name, move: FileMove, cut: Bool, change: Int)?
 
     private var canChange: Bool { isEnabled && page?.busy != true }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil { springLoad(nil) }
+    }
 
     func rememberPosition() {
         guard let page, let visit = page.visit, let scroll = enclosingScrollView, !rows.isEmpty else { return }
@@ -390,6 +473,13 @@ final class BrowserTable: NSTableView, NSTableViewDataSource, NSTableViewDelegat
         renaming = file
         renameField = field
         cell.addSubview(field)
+        if animates {
+            field.alphaValue = 0
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.14
+                field.animator().alphaValue = 1
+            }
+        }
         window.makeFirstResponder(field)
         let stem = file.directory ? file.name : (file.name as NSString).deletingPathExtension
         field.currentEditor()?.selectedRange = NSRange(location: 0, length: stem.utf16.count)
@@ -401,7 +491,14 @@ final class BrowserTable: NSTableView, NSTableViewDataSource, NSTableViewDelegat
         renaming = nil
         field.delegate = nil
         let name = field.stringValue
-        field.removeFromSuperview()
+        if animates {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.12
+                field.animator().alphaValue = 0
+            } completionHandler: {
+                field.removeFromSuperview()
+            }
+        } else { field.removeFromSuperview() }
         if commit, canChange, name != file.name { page?.edit(.rename(file, name)) }
     }
 
@@ -424,21 +521,44 @@ final class BrowserTable: NSTableView, NSTableViewDataSource, NSTableViewDelegat
     }
 
     func update(_ next: FileTable, resort: Bool = false) {
+        let previous = page
         let restoringVisit = (page == nil || rows.isEmpty) && next.visit?.location == next.location
         let navigated = page?.location != next.location
-        if navigated && page != nil { next.visit?.location = "" }
+        let folderNavigated = previous?.folder != next.folder
+        if folderNavigated && page != nil { next.visit?.location = "" }
         let reload = resort || navigated || page?.files != next.files
         if reload || !isEnabled || page?.session != next.session { endRename(commit: false); springLoad(nil) }
         if next.busy { springLoad(nil) }
+        if !next.motionActive || next.reduceMotion { clearSpringIndicator() }
         page = next
         restoring = true
         defer { restoring = false }
         if reload {
             let sort = sortDescriptors.first
             let field = FileColumn(rawValue: sort?.key ?? "") ?? .name
-            rows = field.sorted(next.files, ascending: sort?.ascending ?? true)
+            let updated = field.sorted(next.files, ascending: sort?.ascending ?? true)
+            let stableFolder = previous?.folder == next.folder && previous?.session == next.session
+            if animates, stableFolder, !resort, let changes = FileRowChanges(from: rows, to: updated) {
+                let clip = enclosingScrollView?.contentView
+                let top = clip.map { row(at: NSPoint(x: 1, y: $0.bounds.minY + 1)) } ?? -1
+                let anchor = rows.indices.contains(top) ? rows[top].id : nil
+                let inset = top >= 0 ? (clip?.bounds.minY ?? 0) - rect(ofRow: top).minY : 0
+                beginUpdates()
+                rows = updated
+                removeRows(at: changes.removed, withAnimation: .slideUp)
+                insertRows(at: changes.inserted, withAnimation: .effectFade)
+                endUpdates()
+                if let clip, let anchor, let row = rows.firstIndex(where: { $0.id == anchor }) {
+                    var rect = clip.bounds
+                    rect.origin.y = self.rect(ofRow: row).minY + inset
+                    clip.scroll(to: clip.constrainBoundsRect(rect).origin)
+                    enclosingScrollView?.reflectScrolledClipView(clip)
+                }
+            } else {
+                rows = updated
+                reloadData()
+            }
             usesAlternatingRowBackgroundColors = !rows.isEmpty
-            reloadData()
         }
         let wanted = IndexSet(rows.indices.filter { next.selection.contains(rows[$0].id) })
         if selectedRowIndexes != wanted { selectRowIndexes(wanted, byExtendingSelection: false) }
@@ -453,8 +573,23 @@ final class BrowserTable: NSTableView, NSTableViewDataSource, NSTableViewDelegat
                 clip.scroll(to: clip.constrainBoundsRect(rect).origin)
                 scroll.reflectScrolledClipView(clip)
             }
-        } else if reload, let first = wanted.first { scrollRowToVisible(first) }
-        else if navigated && !rows.isEmpty { scrollRowToVisible(0) }
+        } else if reload, let first = wanted.first, folderNavigated { scrollRowToVisible(first) }
+        else if folderNavigated && !rows.isEmpty { scrollRowToVisible(0) }
+        if let feedback = next.moveFeedback, feedback.id != lastMoveFeedback {
+            lastMoveFeedback = feedback.id
+            let parent = (feedback.destination as NSString).deletingLastPathComponent
+            let name = (feedback.destination as NSString).lastPathComponent
+            if animates, next.folder == parent,
+               let row = rows.firstIndex(where: { $0.directory && $0.name == name }),
+               let view = rowView(atRow: row, makeIfNecessary: false) {
+                view.wantsLayer = true
+                let bounce = CAKeyframeAnimation(keyPath: "transform.scale")
+                bounce.values = [1, 1.045, 0.985, 1]
+                bounce.keyTimes = [0, 0.32, 0.67, 1]
+                bounce.duration = 0.28
+                view.layer?.add(bounce, forKey: "moveDestination")
+            }
+        }
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int { rows.count }

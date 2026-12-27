@@ -23,6 +23,12 @@ public final class FrameRenderer {
     private WritableImage image;
     private PixelBuffer<IntBuffer> pixelBuffer;
     private IntBuffer buffer;
+    private Runnable presented;
+
+    /** Called on the FX thread after uploading pixels, including same-size frames. */
+    public void onFramePresented(Runnable listener) {
+        presented = listener;
+    }
 
     public ImageView getView() {
         return view;
@@ -46,6 +52,7 @@ public final class FrameRenderer {
             b.rewind();
             return null;
         });
+        if (presented != null) presented.run();
     }
 
     /** 渲染区域尺寸（未初始化返回 0x0）。 */

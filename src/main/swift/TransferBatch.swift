@@ -17,11 +17,19 @@ final class StagedPhotos {
     deinit { try? FileManager.default.removeItem(at: directory) }
 }
 
+struct TransferCheckpoint: Equatable {
+    let resolved: Int
+    let fraction: Double
+    var skipped = 0
+    static let zero = Self(resolved: 0, fraction: 0)
+}
+
 struct PendingTransfer: Identifiable {
     let id = UUID()
     let created = ContinuousClock.now
     let request: Request
     let photos: StagedPhotos?
+    var checkpoint: TransferCheckpoint = .zero
 }
 
 extension Request {
@@ -141,16 +149,37 @@ final class TransferBatch {
     private(set) var currentBytes: Int64 = 0
     private(set) var speed: Double?
     private var bytes: Int64 { doneBytes + currentBytes }
+    let checkpoint: TransferCheckpoint
+    private func progress(_ part: Double) -> Double {
+        checkpoint.fraction + (1 - checkpoint.fraction) * min(1, max(0, part))
+    }
     var fraction: Double {
-        if let totalBytes, totalBytes > 0 { return min(1, Double(bytes) / Double(totalBytes)) }
-        return Double(processed) / Double(max(1,total))
+        if let totalBytes, totalBytes > 0 { return progress(Double(bytes) / Double(totalBytes)) }
+        return progress(Double(processed) / Double(max(1, total)))
+    }
+    // An interrupted file starts from byte zero. Failed items are retried too,
+    // so use the original sizes, before exclusions made for the live speed gauge.
+    var recoveryPoint: TransferCheckpoint {
+        let resolved = processed - failures.count
+        guard resolved > 0 else { return checkpoint }
+        var part = Double(resolved) / Double(total)
+        if totalBytes != nil {
+            let original = sizes.reduce(0, +)
+            let pending = unfinished.reduce(Int64.zero) { $0 + sizes[$1] }
+            if original > 0 && pending > 0 { part = Double(original - pending) / Double(original) }
+        }
+        return TransferCheckpoint(resolved: checkpoint.resolved + resolved, fraction: progress(part),
+                                  skipped: checkpoint.skipped + skipped)
     }
     var metrics: String {
         func size(_ value: Int64) -> String {
             value == 0 ? "0 B" : ByteCountFormatter.string(fromByteCount: value, countStyle: .file)
         }
         var fields: [String] = []
-        if let totalBytes { fields.append("\(size(bytes)) / \(size(totalBytes))") }
+        if let totalBytes {
+            let scope = checkpoint.resolved > 0 ? ui("本次 ", "This run ") : ""
+            fields.append("\(scope)\(size(bytes)) / \(size(totalBytes))")
+        }
         if let speed, speed > 0, speed < Double(Int64.max) {
             fields.append("\(size(Int64(speed)))/s")
             if let totalBytes, bytes < totalBytes, Double(totalBytes - bytes) / speed < Double(Int.max) {
@@ -195,7 +224,8 @@ final class TransferBatch {
     var complete: Bool { finished && total > 0 && succeeded == total }
     var canCancel: Bool { !finished && !stopping && remaining > 1 }
 
-    init(total: Int, destination: URL? = nil) {
+    init(total: Int, destination: URL? = nil, checkpoint: TransferCheckpoint = .zero) {
+        self.checkpoint = checkpoint
         self.total = total
         self.destination = destination
     }
@@ -251,17 +281,21 @@ struct TransferShelf: View {
     var body: some View {
         HStack(spacing: 12) {
             if let conflict = batch.conflict {
-                ConflictChoice(batch: batch, name: conflict.name).id(conflict.id)
+                ConflictChoice(batch: batch, conflict: conflict).id(conflict.id)
+                    .transition(.offset(y: 9).combined(with: .scale(scale: 0.96, anchor: .bottom)).combined(with: .opacity))
             } else if batch.finished {
                 let failed = batch.failures.count
+                let total = batch.checkpoint.resolved + batch.total
+                let succeeded = batch.checkpoint.resolved - batch.checkpoint.skipped + batch.succeeded
+                let skipped = batch.checkpoint.skipped + batch.skipped
                 let ok = batch.complete
                 Image(systemName: ok ? "checkmark.circle.fill" : batch.succeeded > 0 ? "exclamationmark.circle.fill" : "xmark.circle.fill")
                     .foregroundStyle(ok ? ink.green : .orange)
                     .transition(.scale(scale: 0.65).combined(with: .opacity))
-                Text(ui("已传输 \(batch.succeeded)/\(batch.total) 项", "Transferred \(batch.succeeded) of \(batch.total)"))
+                Text(ui("已传输 \(succeeded)/\(total) 项", "Transferred \(succeeded) of \(total)"))
                     .lineLimit(1).minimumScaleFactor(0.8)
-                if batch.skipped > 0 {
-                    Text(ui("已跳过 \(batch.skipped) 项", "\(batch.skipped) skipped")).foregroundStyle(ink.muted)
+                if skipped > 0 {
+                    Text(ui("已跳过 \(skipped) 项", "\(skipped) skipped")).foregroundStyle(ink.muted)
                 }
                 if batch.remaining > 0 {
                     Text(ui("已取消 \(batch.remaining) 项", "\(batch.remaining) cancelled")).foregroundStyle(ink.muted)
@@ -296,17 +330,18 @@ struct TransferShelf: View {
                     Label(ui("关闭", "Dismiss"), systemImage: "xmark").labelStyle(.iconOnly)
                 }.buttonStyle(.plain)
             } else {
-                let current = min(batch.processed + 1, batch.total)
+                let current = batch.checkpoint.resolved + min(batch.processed + 1, batch.total)
+                let total = batch.checkpoint.resolved + batch.total
                 ResourceGaugeFill(fraction: batch.fraction,
                                   tint: ink.blue, track: ink.line)
                     .frame(minWidth: 56, maxWidth: 155).frame(height: 5)
                     .accessibilityHidden(true)
                     .transition(.scale(scale: 0.1, anchor: .leading).combined(with: .opacity))
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(ui("正在传输 \(current)/\(batch.total) 项", "Transferring \(current) of \(batch.total)"))
+                    Text(ui("正在传输 \(current)/\(total) 项", "Transferring \(current) of \(total)"))
                     .contentTransition(animate ? .numericText(countsDown: false) : .identity)
                     .animation(animate ? .easeOut(duration: 0.18) : nil, value: current)
-                    .accessibilityValue(ui("已处理 \(batch.processed) 项", "\(batch.processed) processed"))
+                    .accessibilityValue(ui("已处理 \(current - 1) 项", "\(current - 1) processed"))
                     if !batch.metrics.isEmpty { Text(batch.metrics).font(.caption).foregroundStyle(ink.muted) }
                 }
                 Spacer(minLength: 0)
@@ -322,6 +357,7 @@ struct TransferShelf: View {
             }
         }
         .animation(animate ? .easeOut(duration: 0.22) : nil, value: batch.finished)
+        .animation(animate ? .smooth(duration: 0.22) : nil, value: batch.conflict?.id)
         .font(.callout).monospacedDigit().controlSize(.small)
         .padding(.horizontal, 24).padding(.vertical, 10).background(ink.side)
     }
@@ -329,10 +365,19 @@ struct TransferShelf: View {
 
 private struct ConflictChoice: View {
     let batch: TransferBatch
-    let name: String
+    let conflict: TransferBatch.Conflict
+    private var name: String { conflict.name }
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.workspaceMotionActive) private var motionActive
     @State private var all = false
     @State private var editing = false
     @State private var draft = ""
+
+    // A disappearing row must not answer the following file's prompt.
+    private func choose(_ choice: TransferBatch.Decision) {
+        guard batch.conflict?.id == conflict.id else { return }
+        batch.choose(choice, applyAll: all)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
@@ -342,21 +387,22 @@ private struct ConflictChoice: View {
                 if editing {
                     TextField(ui("新名称", "New name"), text: $draft)
                     Button(ui("取消", "Cancel")) { editing = false }
-                    Button(ui("另存为", "Save As")) { batch.choose(.named(draft)) }
+                    Button(ui("另存为", "Save As")) { choose(.named(draft)) }
                         .disabled(!TransferBatch.validName(draft) || draft == name)
                 } else {
                     if batch.remaining > 1 {
                         Toggle(ui("应用到其余同名项", "Apply to all conflicts"), isOn: $all)
                     }
                     Spacer()
-                    Button(ui("跳过", "Skip")) { batch.choose(.skip, applyAll: all) }
-                    Button(ui("保留两者", "Keep Both")) { batch.choose(.keepBoth, applyAll: all) }
+                    Button(ui("跳过", "Skip")) { choose(.skip) }
+                    Button(ui("保留两者", "Keep Both")) { choose(.keepBoth) }
                     Button(ui("另存为…", "Save As…")) {
                         draft = TransferBatch.numbered(name, number: 2)
                         editing = true
                     }.disabled(all)
                 }
             }
+            .animation(motionActive && !reduceMotion ? .easeInOut(duration: 0.16) : nil, value: editing)
         }
     }
 }
@@ -366,8 +412,11 @@ struct ResumeShelf: View {
     let plan: PendingTransfer
     let ink: Ink
     var body: some View {
-        HStack {
+        HStack(spacing: 12) {
             let n = plan.request.count
+            ResourceGaugeFill(fraction: plan.checkpoint.fraction, tint: ink.muted, track: ink.line)
+                .frame(minWidth: 56, maxWidth: 155).frame(height: 5)
+                .accessibilityHidden(true)
             Label(ui("上次断开时有 \(n) 项未传完", "\(n) unfinished after disconnection"), systemImage: "arrow.clockwise")
             Spacer()
             Button(ui("放弃", "Discard")) { model.discard(plan) }

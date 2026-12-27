@@ -59,6 +59,14 @@ class MirrorWindowInteractionTest {
                     placement.orientation(true);
                     assertThat(stage.getWidth()).isCloseTo(480, org.assertj.core.data.Offset.offset(3.0));
                     assertThat(stage.getHeight()).isCloseTo(300, org.assertj.core.data.Offset.offset(3.0));
+                    var motion = new MirrorWindowMotion(stage);
+                    var start = MirrorWindowMotion.Bounds.of(stage);
+                    var end = new MirrorWindowMotion.Bounds(45, 55, 310, 410);
+                    placement.suspend(true);
+                    motion.animate(start, end, () -> placement.suspend(false));
+                    motion.finishNow();
+                    assertThat(stage.getWidth()).isCloseTo(310, org.assertj.core.data.Offset.offset(3.0));
+                    assertThat(stage.getHeight()).isCloseTo(410, org.assertj.core.data.Offset.offset(3.0));
                     var drop = new MirrorFileDrop(stage, stage.getScene(), display,
                             () -> (paths, album) -> {}, ignored -> {});
                     drop.preview(java.util.List.of(image.toFile()));

@@ -542,6 +542,7 @@ private struct SidebarPreferences: View {
                 }
             } label: {
                 row(theme.icon, theme.title, menu: true)
+                    .contentTransition(.opacity)
             }
             .accessibilityValue(theme.title)
         }
@@ -564,6 +565,8 @@ struct WorkspaceBrand: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var greeting = false
+    @State private var peek = false
+    @Environment(\.workspaceMotionActive) private var motionActive
     private static let dark = ScreenMoorMark.image(pixels: 68, surface: .darkSidebar)
     private static let light = ScreenMoorMark.image(pixels: 68, surface: .lightSidebar)
 
@@ -576,17 +579,34 @@ struct WorkspaceBrand: View {
                 Image(decorative: mark, scale: 2)
                     .interpolation(.high)
                     .frame(width: 34, height: 34)
+                    .contentTransition(.opacity)
             } keyframes: { _ in
                 MoveKeyframe(0)
                 LinearKeyframe(1, duration: 0.72)
                 MoveKeyframe(0)
             }
+            .background(alignment: .bottom) {
+                if motionActive && !reduceMotion {
+                    KeyframeAnimator(initialValue: 0.0, trigger: peek) { phase in
+                        Canvas { context, size in
+                            CatScene.peek.draw(in: &context, size: size, phase: phase, ink: Ink(dark: scheme == .dark))
+                        }
+                    } keyframes: { _ in
+                        MoveKeyframe(0)
+                        LinearKeyframe(1, duration: CatScene.peek.duration)
+                        MoveKeyframe(0)
+                    }
+                    .frame(width: 76, height: 44).offset(y: -23)
+                    .allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
             Text("ScreenMoor").font(.system(size: 17, weight: .semibold))
         }
         .contentShape(Rectangle())
         .onHover { inside in
-            if inside && !reduceMotion { greeting.toggle() }
+            if inside && motionActive && !reduceMotion { greeting.toggle() }
         }
+        .onTapGesture(count: 3) { if motionActive && !reduceMotion { peek.toggle() } }
     }
 }
 
@@ -701,6 +721,15 @@ struct WorkspaceView: View {
                 .onPreferenceChange(LoadingBrowser.self) { loadingBrowser = $0 }
                 if let plan = model.resumable, !model.hasActiveWork {
                     ResumeShelf(model: model, plan: plan, ink: ink)
+                } else if let point = model.pausedCheckpoint {
+                    HStack(spacing: 12) {
+                        ResourceGaugeFill(fraction: point.fraction, tint: ink.muted, track: ink.line)
+                            .frame(minWidth: 56, maxWidth: 155).frame(height: 5).accessibilityHidden(true)
+                        Label(ui("传输已暂停，等待重新连接", "Transfer paused until reconnection"), systemImage: "pause.circle")
+                        Spacer()
+                    }
+                    .font(.callout).foregroundStyle(ink.muted)
+                    .padding(.horizontal, 24).padding(.vertical, 10).background(ink.side)
                 }
                 if let batch = model.batch {
                     TransferShelf(model: model, batch: batch, ink: ink).id(ObjectIdentifier(batch))
@@ -743,7 +772,49 @@ struct WorkspaceView: View {
         .environment(\.workspaceMotionActive, motionActive)
         .environment(\.locale, Locale(identifier: InterfaceSettings.shared.effectiveLanguage.rawValue))
         .background(ink.paper).foregroundStyle(ink.text)
+        .animation(motionActive && !reduceMotion ? .easeInOut(duration: 0.25) : nil, value: scheme)
         .ignoresSafeArea()
+    }
+
+    private var favorites: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(ui("常用文件夹", "Favorites")).font(.caption.weight(.medium)).foregroundStyle(ink.muted)
+            if pinTarget {
+                Image(systemName: "folder.badge.plus")
+                    .foregroundStyle(ink.blue).frame(maxWidth: .infinity).frame(height: 25)
+                    .background(ink.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+                    .overlay { RoundedRectangle(cornerRadius: 6).stroke(ink.blue, style: StrokeStyle(dash: [4, 3])) }
+                    .transition(.scale(scale: 0.85, anchor: .leading).combined(with: .opacity))
+                    .accessibilityHidden(true)
+            }
+            if model.favorites.isEmpty && !pinTarget {
+                Text(ui("拖入手机文件夹收藏", "Drag a phone folder here")).font(.caption).foregroundStyle(ink.muted)
+            } else if !model.favorites.isEmpty {
+                ScrollViewReader { reader in
+                    ScrollView {
+                        VStack(spacing: 1) {
+                            ForEach(model.favorites, id: \.self) { folder in
+                                HStack(spacing: 4) {
+                                    Button { model.openFavorite(folder) } label: {
+                                        Label((folder as NSString).lastPathComponent, systemImage: "folder")
+                                            .lineLimit(1).truncationMode(.middle).frame(maxWidth: .infinity, alignment: .leading)
+                                            .frame(height: 26).contentShape(Rectangle())
+                                    }.help(folder)
+                                    Button { model.unpin(folder) } label: {
+                                        Label(ui("移出侧栏", "Remove from Sidebar"), systemImage: "xmark")
+                                            .labelStyle(.iconOnly).font(.caption).frame(width: 20, height: 22)
+                                    }.help(ui("移出侧栏", "Remove from Sidebar"))
+                                }.buttonStyle(HoverRow())
+                                .transition(.scale(scale: 0.88, anchor: .leading).combined(with: .opacity))
+                            }
+                        }
+                    }.frame(height: CGFloat(min(pinTarget ? 2 : 3, model.favorites.count)) * 27)
+                    .onChange(of: model.favorites.first) { _, folder in
+                        if let folder { reader.scrollTo(folder, anchor: .top) }
+                    }
+                }
+            }
+        }.padding(.horizontal, 10).padding(.vertical, 9)
     }
 
     private var sidebar: some View {
@@ -763,30 +834,7 @@ struct WorkspaceView: View {
                 }
             }
             if phone.online && (model.page == .files || !model.favorites.isEmpty || pinTarget) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(ui("常用文件夹", "Favorites")).font(.caption.weight(.medium)).foregroundStyle(ink.muted)
-                    if model.favorites.isEmpty {
-                        Text(ui("拖入手机文件夹收藏", "Drag a phone folder here")).font(.caption).foregroundStyle(ink.muted)
-                    } else {
-                        ScrollView {
-                            VStack(spacing: 1) {
-                                ForEach(model.favorites, id: \.self) { folder in
-                                    HStack(spacing: 4) {
-                                        Button { model.openFavorite(folder) } label: {
-                                            Label((folder as NSString).lastPathComponent, systemImage: "folder")
-                                                .lineLimit(1).truncationMode(.middle).frame(maxWidth: .infinity, alignment: .leading)
-                                                .frame(height: 26).contentShape(Rectangle())
-                                        }.help(folder)
-                                        Button { model.unpin(folder) } label: {
-                                            Label(ui("移出侧栏", "Remove from Sidebar"), systemImage: "xmark")
-                                                .labelStyle(.iconOnly).font(.caption).frame(width: 20, height: 22)
-                                        }.help(ui("移出侧栏", "Remove from Sidebar"))
-                                    }.buttonStyle(HoverRow())
-                                }
-                            }
-                        }.frame(height: CGFloat(min(3, model.favorites.count)) * 27)
-                    }
-                }.padding(.horizontal, 10).padding(.vertical, 9)
+                favorites
             }
             Spacer(minLength: 8)
                 .frame(maxWidth: .infinity)
@@ -795,7 +843,9 @@ struct WorkspaceView: View {
                 }
             SidebarPreferences(model: model, namespace: selection).padding(.bottom, 14)
         }.padding(.horizontal, 11)
-        .background(pinTarget ? ink.blue.opacity(0.12) : .clear)
+        .animation(motionActive && !reduceMotion ? .smooth(duration: 0.18) : nil, value: pinTarget)
+        .animation(motionActive && !reduceMotion && phone.online ? .spring(duration: 0.29, bounce: 0.24) : nil,
+                   value: model.favorites)
         .onDrop(of: [FolderPromiseProvider.pin.rawValue], isTargeted: $pinTarget) { _ in
             guard let drag = BrowserTable.activeDrag, drag.session == model.cacheID, phone.online,
                   drag.files.allSatisfy(\.directory) else { return false }
