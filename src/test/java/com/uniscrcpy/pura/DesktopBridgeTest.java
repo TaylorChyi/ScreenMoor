@@ -70,9 +70,16 @@ class DesktopBridgeTest {
     }
 
     @Test void batchReportsIncompleteTransfers() {
-        assertEquals("2 / 3 项传输成功 · 已存在", DesktopBridge.each(List.of(1,2,3), item -> {
+        assertEquals(new DesktopBridge.TransferReceipt(2,3,"已存在",false), DesktopBridge.each(List.of(1,2,3), item -> {
             if (item==2) throw new IOException("已存在");
         }));
+        var complete = DesktopBridge.each(List.of(1,2,3), item -> {});
+        assertEquals(new DesktopBridge.TransferReceipt(3,3,"",false), complete);
+        assertEquals(DesktopBridge.JSON.readTree("""
+                {"succeeded":3,"total":3,"lastError":"","cancelled":false}
+                """), DesktopBridge.JSON.valueToTree(complete));
+        assertEquals(new DesktopBridge.TransferReceipt(0,0,"",false),
+                DesktopBridge.each(List.<Integer>of(), item -> {}));
     }
     @Test void exactFileDownloadRejectsInvalidRemoteNamesAndFolders() {
         var badName = new DesktopBridge.Request(4,"download-one",1,"Download",

@@ -212,6 +212,17 @@ enum DesktopTest {
     }
 
     @MainActor private static func checkHelp() {
+        let origin = Date(timeIntervalSinceReferenceDate: 0)
+        var clock = HelpTiming()
+        clock.play(at: origin)
+        clock.pause(at: origin.addingTimeInterval(HelpTiming.duration / 2))
+        let later = origin.addingTimeInterval(120)
+        precondition(clock.progress(at: later) == 0.5 && clock.start == nil)
+        precondition(HelpTiming.keyPose.progress(at: later) == 0.5)
+        clock.play(at: later)
+        precondition(clock.progress(at: later.addingTimeInterval(clock.remaining)) == 1)
+        let path = (0...100).map { HelpTiming.travel(Double($0) / 100) }
+        precondition(path.first == 0 && path[50] == 0.5 && path.last == 1 && path == path.sorted())
         defer { InterfaceSettings.shared.refreshLanguage(["zh-Hans"]) }
         NSApplication.shared.setActivationPolicy(.prohibited)
         let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 830, height: 550),
@@ -335,6 +346,16 @@ enum DesktopTest {
         precondition(!move.allows("Documents", session: UUID()))
         precondition(DesktopModel.validFileComponent("报告 1.pdf"))
         precondition(!DesktopModel.validFileComponent("../file"))
+        let complete = TransferReceipt(succeeded: 3, total: 3, lastError: "", cancelled: false)
+        let partial = TransferReceipt(succeeded: 2, total: 3, lastError: "已存在", cancelled: false)
+        precondition(complete.outcome(expected: 3) == .complete)
+        precondition(complete.outcome(expected: 4) == .failed)
+        precondition(partial.outcome(expected: 3) == .partial)
+        precondition(TransferReceipt(succeeded: 0, total: 0, lastError: "", cancelled: false).outcome(expected: 0) == .failed)
+        precondition(TransferReceipt(succeeded: 3, total: 3, lastError: "", cancelled: true).outcome(expected: 3) == .partial)
+        precondition(TransferReceipt(succeeded: 3, total: 3, lastError: "已存在", cancelled: false).outcome(expected: 3) == .partial)
+        precondition(TransferReceipt(succeeded: 0, total: 3, lastError: "已存在", cancelled: false).outcome(expected: 3) == .failed)
+        precondition(TransferReceipt(succeeded: 4, total: 3, lastError: "", cancelled: false).outcome(expected: 3) == .failed)
         checkGalleryLayout()
         checkAlbumMenu()
         checkGallerySelection()
@@ -352,6 +373,16 @@ enum DesktopTest {
         precondition(done.wait(timeout: .now()+2) == .success, "status must reach SwiftUI before EOF")
         try pipe.fileHandleForWriting.close()
         let m = DesktopModel()
+        let result = try JSONDecoder().decode(TransferReceipt.self, from: Data(
+            #"{"succeeded":3,"total":3,"lastError":"","cancelled":false}"#.utf8))
+        m.showTransferReceipt(result, expected: 3)
+        precondition(m.transferOutcome == .complete && m.notice == "已传输 3 项")
+        m.notice = "另一个操作"
+        precondition(m.transferOutcome == nil)
+        m.showTransferReceipt(partial, expected: 3)
+        precondition(m.transferOutcome == .partial && m.notice.contains("2/3") && m.notice.contains("已存在"))
+        m.notice = ""
+        precondition(m.transferOutcome == nil)
         precondition(!m.status.online && m.page == .overview)
         // Page order also determines the existing ⌘1, ⌘2 and ⌘3 menu shortcuts.
         precondition(Page.allCases == [.overview, .gallery, .files, .mirror])

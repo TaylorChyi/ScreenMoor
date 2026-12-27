@@ -31,6 +31,13 @@ enum USBCat {
         let second = ramp(1.70,1.95) - ramp(1.95,2.40)
         let height = arc(0.65,1.86) + 0.42*arc(1.86,2.60)
         let bounce = sin(phase*2)
+        let coil = swing + 0.55*tap
+        let stretch = reach + 0.72*second
+        let flick = ramp(0.08,0.21) - ramp(0.21,0.36)
+        let listen = ramp(2.20,2.46) - ramp(2.50,2.76)
+        let glance = ramp(2.17,2.42) - ramp(2.66,2.95)
+        let tug = ramp(2.12,2.32) - ramp(2.32,2.55)
+        let settle = ramp(2.35,2.56) - ramp(2.56,2.85)
         func move(_ x:CGFloat,_ y:CGFloat){ g.move(to:CGPoint(x:x,y:y)) }
         func line(_ x:CGFloat,_ y:CGFloat){ g.addLine(to:CGPoint(x:x,y:y)) }
         func curve(_ a:CGFloat,_ b:CGFloat,_ c:CGFloat,_ d:CGFloat,_ x:CGFloat,_ y:CGFloat) {
@@ -44,11 +51,26 @@ enum USBCat {
             g.translateBy(x:x,y:y); g.rotate(by:angle); g.translateBy(x:-x,y:-y)
         }
 
-        // The cable stays on the ground. The rear haunch occludes its origin.
+        // The swat sends a glint down the cable. Use the very same path for
+        // the moving dash so it follows both bends as the plug rocks.
+        let lift = 34*tug - 9*settle
         move(710,953); curve(855,943,910,1062,695,1112)
         curve(538,1155,320,1164,342,1095)
         curve(363,1035,493,1066,602,1094)
-        curve(839,1157,865,1048,973,1065); stroke(21,ink)
+        curve(839,1157,865,1048-lift,973,1065-lift)
+        let cable = g.path!
+        stroke(21,ink)
+        if t > 0.72 && t < 2.30 {
+            let distance = 1490 * (t-0.72) / 1.58
+            g.saveGState()
+            g.addPath(cable)
+            g.setLineDash(phase: 64-distance, lengths: [64, 1800])
+            stroke(9,paper)
+            g.restoreGState()
+        }
+        g.saveGState()
+        g.translateBy(x: 0, y: -lift)
+        pivot(973,1065,-0.17*tug+0.08*settle)
         move(951,1069); curve(957,1030,976,1029,999,1031); line(1048,1034)
         curve(1077,1034,1066,1102,1032,1101); line(968,1095)
         curve(951,1094,944,1086,951,1069); fill(ink)
@@ -57,9 +79,20 @@ enum USBCat {
         curve(1038,1088,1034,1085,1035,1079)
         g.closePath(); g.setFillColor(paper); g.setStrokeColor(ink); g.setLineWidth(8); g.drawPath(using:.fillStroke)
         move(1054,1074); line(1082,1075); line(1091,1064); stroke(7,ink)
+        let signal = ramp(2.16,2.31) - ramp(2.42,2.62)
+        if signal > 0 {
+            g.setAlpha(signal)
+            move(1135,1043); line(1135+24*signal,1043-26*signal)
+            move(1147,1074); line(1147+40*signal,1074)
+            move(1135,1105); line(1135+24*signal,1105+26*signal)
+            stroke(13,ink)
+        }
+        g.restoreGState()
 
         // The base of the tail is fixed. Its tip lags the two bends.
-        let tx=37*sin(phase-0.6), ty=28*sin(phase*2-0.3), bend=20*sin(phase)
+        let whip = ramp(0.43,0.86) - ramp(0.86,1.38)
+        let tx=37*sin(phase-0.6)-53*whip, ty=28*sin(phase*2-0.3)-82*whip+62*listen
+        let bend=20*sin(phase)-32*stretch
         move(350,1018); curve(247,1045,148+bend,954,186+bend,827)
         curve(218+bend,714+ty,157+tx,786+ty,114+tx,750+ty)
         curve(64+tx,705+ty,176+tx,608+ty,249+tx,675+ty)
@@ -67,8 +100,8 @@ enum USBCat {
         curve(269+bend,934,299,956,344,965); fill(ink)
 
         // A single contour defines the back, three resting paws and two gaps.
-        let breath=5*sin(phase)
-        move(448,647); curve(351-breath,725,270-breath,847,298,954)
+        let breath=5*sin(phase) + 17*coil - 14*stretch
+        move(448,647+breath); curve(351-breath,725+breath,270-breath,847,298,954)
         curve(308,1018,324,1035,388,1032); line(514,1032)
         curve(560,1030,538,937,524,901); curve(524,889,558,948,552,1006)
         curve(549,1037,580,1035,600,1033); curve(619,1030,615,1008,614,1000)
@@ -85,15 +118,24 @@ enum USBCat {
         curve(px+55,py+3,px+35,py+35,px+3,py+45)
         curve(px-17,py+95,766+20*swing,728+30*swing,707,792)
         line(651,740); fill(ink)
+        if stretch > 0 {
+            g.saveGState()
+            g.setAlpha(stretch)
+            move(px-22,py-17); curve(px-23,py-11,px-22,py-6,px-18,py-1)
+            move(px-6,py-23); curve(px-7,py-16,px-6,py-12,px-2,py-7)
+            stroke(6,paper)
+            g.restoreGState()
+        }
 
         // Pivot the entire skull, then articulate eyes, pupils and whiskers in its space.
         g.saveGState()
         g.translateBy(x:6*reach-9*swing, y:breath-10*height+7*swing)
-        pivot(566,618,0.034*swing-0.058*height+0.016*sin(phase))
+        pivot(566,618,0.06*coil-0.078*height+0.016*sin(phase)+0.17*glance)
         move(410,683); curve(357,632,371,577,382,547)
-        curve(341,402,366,351,489,428)
+        let ear = flick + 0.6*listen
+        curve(341-19*ear,402+33*ear,366-46*ear,351+36*ear,489,428)
         curve(498,422,510,415,529,407)
-        curve(538,289,576,264,650,385)
+        curve(538+34*listen,289+16*listen,576+23*listen,264+10*listen,650,385)
         curve(779,420,796,551,713,624)
         curve(661,728,491,747,410,683); fill(ink)
 
@@ -106,13 +148,13 @@ enum USBCat {
             g.addEllipse(in:socket); g.clip()
             g.setAlpha(min(1,blink*3))
             g.setFillColor(ink)
-            g.fillEllipse(in:CGRect(x:5-4*height,y:-32-4*height+5*swing,width:29,height:42))
+            g.fillEllipse(in:CGRect(x:5-6*height-8*glance,y:-32-9*height+9*coil+31*glance,width:29,height:42))
             g.restoreGState()
         }
         eye(579,519,78,95); eye(675,478,65,91)
-        move(431,597); curve(457,581,478,578,508,577)
+        move(431,597-13*stretch); curve(457,581,478,578,508,577)
         move(448,633); curve(471,612,493,603,515,597)
-        move(478,662); curve(491,640,503,630,524,615)
+        move(478-9*stretch,662+12*stretch); curve(491,640,503,630,524,615)
         move(725,499); curve(738,489,752,481,773,477)
         move(729,518); curve(749,513,754,512,776,512); stroke(7,paper)
         g.restoreGState()
@@ -120,7 +162,8 @@ enum USBCat {
         // Two ballistic arcs. The ink marks only flash on contact.
         g.saveGState()
         g.translateBy(x:24*height+6*sin(phase),y:-103*height+4*bounce)
-        pivot(978,363,0.21*height+0.026*sin(phase*2))
+        let flutter = arc(0.65,1.86) * sin((t-0.65)*2*CGFloat.pi/1.21)
+        pivot(978,363,0.21*height+0.026*sin(phase*2)+0.13*flutter-0.09*settle)
         move(846,269); curve(912,240,988,216,1049,203)
         curve(1058,201,1061,204,1065,214); line(1139,443)
         curve(1142,452,1138,453,1131,456); line(921,525)

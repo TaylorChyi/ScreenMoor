@@ -40,15 +40,56 @@ struct HelpCarousel: Equatable {
     }
 }
 
+// Advance the slides and their local gestures from the same playhead.
+// Keeping just the start and pause times avoids updating the whole panel on every tick.
+struct HelpTiming {
+    static let duration = 1.75
+    private var elapsed = 0.0
+    private(set) var start: Date?
+
+    var remaining: Double { Self.duration - elapsed }
+
+    func progress(at date: Date) -> Double {
+        let delta = start.map { max(0, date.timeIntervalSince($0)) } ?? 0
+        return min(1, (elapsed + delta) / Self.duration)
+    }
+
+    mutating func play(at date: Date) { start = date }
+
+    mutating func pause(at date: Date) {
+        elapsed = progress(at: date) * Self.duration
+        start = nil
+    }
+
+    // A manual jump should show the gesture at its most legible point.
+    static var keyPose: Self { Self(elapsed: duration / 2) }
+
+    // Give the item time to appear at the source and settle at its destination.
+    static func travel(_ progress: Double) -> Double {
+        let x = min(1, max(0, (progress - 0.12) / 0.76))
+        return x * x * (3 - 2 * x)
+    }
+}
+
 struct HelpPlayer: View {
     let article: HelpArticle
     let ink: Ink
     @Environment(\.accessibilityReduceMotion) private var reduced
-    @Environment(\.appearsActive) private var active
+    @Environment(\.workspaceMotionActive) private var motionActive
     @State private var visible = false
     @State private var carousel = HelpCarousel()
+    @State private var timing = HelpTiming()
     private var topic: HelpArticle.Topic { article.topics[carousel.selection] }
-    private var running: Bool { visible && active && !carousel.stopped }
+    private var running: Bool { visible && motionActive && !carousel.stopped }
+
+    private func hold(_ index: Int, at frame: Int) {
+        if index != carousel.selection || frame != carousel.frame {
+            timing = .keyPose
+        } else {
+            timing.pause(at: .now)
+        }
+        carousel.hold(index, at: frame)
+    }
 
     var body: some View {
         HStack(alignment: .top, spacing: 16) {
@@ -57,7 +98,7 @@ struct HelpPlayer: View {
                     let item = article.topics[index]
                     let selected = carousel.selection == index
                     Button {
-                        carousel.hold(index, at: selected ? carousel.frame : item.demo.keyFrame)
+                        hold(index, at: selected ? carousel.frame : item.demo.keyFrame)
                     } label: {
                         HStack(spacing: 8) {
                             Image(systemName: item.symbol).frame(width: 18)
@@ -76,11 +117,11 @@ struct HelpPlayer: View {
             }
             .containerRelativeFrame(.horizontal) { width, _ in min(310, width * 0.365) }
             VStack(spacing: 0) {
-                HelpScene(demo: topic.demo, frame: carousel.frame, ink: ink)
+                HelpScene(demo: topic.demo, frame: carousel.frame, ink: ink, timing: timing)
                     .id(topic.demo)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .contentShape(Rectangle())
-                    .onTapGesture { carousel.hold(carousel.selection, at: carousel.frame) }
+                    .onTapGesture { hold(carousel.selection, at: carousel.frame) }
                 controls
             }
             .frame(minWidth: 308, minHeight: 322)
@@ -89,13 +130,15 @@ struct HelpPlayer: View {
             .onScrollVisibilityChange(threshold: 0.5) { visible = $0 }
         }
         .onChange(of: reduced, initial: true) { _, value in
-            if value { carousel.hold(carousel.selection, at: topic.demo.keyFrame) }
+            if value { hold(carousel.selection, at: topic.demo.keyFrame) }
         }
         .task(id: running ? carousel : nil) {
-            guard running else { return }
+            guard running else { timing.pause(at: .now); return }
             let position = carousel
-            do { try await Task.sleep(for: .milliseconds(1750)) } catch { return }
+            timing.play(at: .now)
+            do { try await Task.sleep(for: .seconds(timing.remaining)) } catch { return }
             guard !Task.isCancelled && position == carousel && running else { return }
+            timing = HelpTiming()
             withAnimation(reduced ? nil : .smooth(duration: 0.46)) {
                 carousel.advance(count: article.topics.count)
             }
@@ -106,7 +149,7 @@ struct HelpPlayer: View {
         HStack(spacing: 0) {
             ForEach(HelpCarousel.frames, id: \.self) { index in
                 Button {
-                    carousel.hold(carousel.selection, at: index)
+                    hold(carousel.selection, at: index)
                 } label: {
                     Circle().fill(index == carousel.frame ? ink.text : ink.text.opacity(0.2))
                         .frame(width: 6, height: 6)
@@ -134,6 +177,15 @@ private struct HelpScene: View {
     let demo: HelpDemo
     let frame: Int
     let ink: Ink
+    let timing: HelpTiming
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    // Only the drawing in motion needs a display clock. Grids and labels stay still.
+    private func motion<Content: View>(@ViewBuilder _ draw: @escaping (Double) -> Content) -> some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 20, paused: reduced || timing.start == nil)) { tick in
+            draw(reduced ? 0.5 : timing.progress(at: tick.date))
+        }
+    }
 
     // Only information that the demonstration cannot show on its own.
     private var note: String? {
@@ -210,10 +262,8 @@ private struct HelpScene: View {
             handset
                 .rotationEffect(.degrees(phoneSettings ? 3 : 5))
                 .position(x: phoneSettings ? 260 : 307, y: phoneSettings ? 105 : 120)
-            if !unplugged {
-                Capsule().fill(ink.text).frame(width: 6, height: 12)
-                    .position(x: phoneSettings ? 255 : 300, y: phoneSettings ? 207 : 197)
-            }
+            Capsule().fill(ink.text).frame(width: 6, height: phoneSettings ? 16 : 12)
+                .position(x: phoneSettings ? 255 : 300, y: phoneSettings ? (unplugged ? 218 : 209) : 197)
             if let direction { travellingItem(direction: direction) }
         }.font(.system(size: 12, weight: .medium)).frame(width: 366, height: 236)
     }
@@ -232,9 +282,9 @@ private struct HelpScene: View {
             var cable = Path()
             cable.move(to: CGPoint(x: 163, y: 191))
             cable.addCurve(to: CGPoint(x: 213, y: 222), control1: CGPoint(x: 191, y: 221), control2: CGPoint(x: 128, y: 226))
-            cable.addQuadCurve(to: CGPoint(x: plugX, y: 210), control: CGPoint(x: plugX, y: 222))
+            cable.addQuadCurve(to: CGPoint(x: plugX, y: phoneSettings ? 216 : 210), control: CGPoint(x: plugX, y: 222))
             g.stroke(cable, with: pen, lineWidth: 2.6)
-            line([.init(x: plugX, y: 211), .init(x: plugX, y: phoneSettings ? 201 : 192)], width: 6)
+            if !phoneSettings { line([.init(x: plugX, y: 211), .init(x: plugX, y: 197)], width: 4) }
             line([.init(x: 26, y: 185), .init(x: 260, y: 175), .init(x: 284, y: 189),
                   .init(x: 279, y: 194), .init(x: 18, y: 203), .init(x: 7, y: 198)], width: 2.6, fill: ink.paper)
             line([.init(x: 8, y: 198), .init(x: 283, y: 189)], width: 2)
@@ -270,7 +320,7 @@ private struct HelpScene: View {
             }.foregroundStyle(ink.text).offset(x: 4, y: -14)
         }
         .background(RoundedRectangle(cornerRadius: 18).fill(ink.side).padding(-5))
-        .offset(y: unplugged ? -6 : 0)
+        .offset(y: unplugged ? -3 : 0)
     }
 
     @ViewBuilder private var screen: some View {
@@ -294,7 +344,7 @@ private struct HelpScene: View {
     }
 
     // All four prints use the same ink, including the original USB Cat drawing.
-    private func printPhoto(_ index: Int, selected: Bool = false) -> some View {
+    private func printPhoto(_ index: Int, selected: Bool = false, phase: Double? = nil) -> some View {
         Canvas { g, size in
             let scale = min(size.width, size.height) / 100
             g.translateBy(x: (size.width - 100 * scale) / 2, y: (size.height - 100 * scale) / 2)
@@ -302,12 +352,15 @@ private struct HelpScene: View {
             if index == 1 {
                 g.withCGContext { context in
                     USBCat.render(in: CGRect(x: -2, y: -4, width: 104, height: 104),
-                                  seconds: 0.05, context: context,
+                                  seconds: phase.map { $0 * USBCat.period } ?? 0.05, context: context,
                                   ink: CGColor(gray: ink.dark ? 0.93 : 0.12, alpha: 1),
                                   paper: CGColor(gray: ink.dark ? 0.145 : 0.97, alpha: 1))
                 }
                 return
             }
+            let t = phase ?? 0
+            let lift = (1 - cos(2 * .pi * t)) / 2
+            let blink = max(0, 1 - abs(t - 0.72) * 12)
             let pen = GraphicsContext.Shading.color(ink.text)
             let paper = GraphicsContext.Shading.color(ink.side)
             var path = Path()
@@ -328,12 +381,16 @@ private struct HelpScene: View {
                 g.fill(Path(ellipseIn: CGRect(x: x, y: y, width: w, height: h)), with: light ? paper : pen)
             }
             func eye(_ x: CGFloat, _ y: CGFloat, size: CGFloat) {
-                oval(x, y, size, size * 1.22, light: true)
-                oval(x + size * 0.12, y + size * 0.28, size * 0.44, size * 0.61)
+                let open = 1 - 0.86 * blink
+                oval(x, y + size * 0.61 * (1 - open), size, size * 1.22 * open, light: true)
+                oval(x + size * (0.12 + 0.24 * lift), y + size * (0.61 - 0.33 * open),
+                     size * 0.44, size * 0.61 * open)
             }
             switch index {
             case 0:
                 // Peeking over a ledge, with one paw just higher than the other.
+                let ledge = g
+                g.translateBy(x: 3 * lift, y: -6 * lift)
                 move(20,73); bend(12,64,12,52,17,44)
                 bend(10,17,13,12,34,26); bend(40,23,45,22,50,22)
                 bend(63,1,70,5,73,30); bend(88,41,91,64,77,74)
@@ -345,13 +402,14 @@ private struct HelpScene: View {
                 move(69,59); bend(75,57,80,56,87,56)
                 g.stroke(path, with: paper, style: .init(lineWidth: 2, lineCap: .round))
                 path = Path()
+                g = ledge
                 move(8,82); bend(34,82,68,81,92,81); stroke(3)
                 oval(21,69,21,24,light: true); oval(23,71,17,20)
                 oval(60,66,21,24,light: true); oval(62,68,17,20)
             case 2:
                 // A sleeping kitten with its tail curled around its nose.
-                move(18,68); bend(9,46,28,21,58,23)
-                bend(92,23,105,65,81,78); bend(66,88,26,84,18,68); fill()
+                move(18,68); bend(9,46,28,21-6*lift,58,23-6*lift)
+                bend(92,23-6*lift,105,65,81,78); bend(66,88,26,84,18,68); fill()
                 move(15,69); bend(9,64,8,57,11,51)
                 bend(6,31,10,29,23,40); bend(27,38,33,38,36,39)
                 bend(49,26,52,31,49,48); bend(57,57,54,66,51,71)
@@ -364,6 +422,8 @@ private struct HelpScene: View {
                 g.stroke(path, with: paper, style: .init(lineWidth: 2.7, lineCap: .round))
                 path = Path()
                 for (x, y, w) in [(CGFloat(28), CGFloat(22), CGFloat(7)), (39, 9, 10)] {
+                    let y = y - lift * (w == 7 ? 4 : 7)
+                    let x = x + lift * (w == 7 ? 2 : 5)
                     move(x,y)
                     path.addLine(to: .init(x: x+w, y: y-2))
                     path.addLine(to: .init(x: x+1, y: y+w))
@@ -372,8 +432,9 @@ private struct HelpScene: View {
                 stroke(2.6)
             default:
                 // Front paws stretched forwards, hindquarters high, tail hooked.
-                move(70,44); bend(93,43,96,12,80,13)
-                bend(71,13,71,25,78,23); stroke(8)
+                let curl = 12 * sin(2 * .pi * t)
+                move(70,44); bend(93,43,96+curl/2,12,80+curl,13)
+                bend(71+curl,13,71+curl,25,78+curl,23); stroke(8)
                 move(34,62); bend(50,57,49,31,66,32)
                 bend(79,32,82,49,79,62); bend(78,74,89,75,85,81)
                 bend(82,85,75,84,73,80); bend(69,72,69,63,66,61)
@@ -382,6 +443,7 @@ private struct HelpScene: View {
                 bend(24,78,8,82,8,76); bend(8,70,15,71,22,70); fill()
                 move(42,76); bend(38,85,14,89,15,83)
                 bend(15,79,27,80,32,78); fill()
+                g.translateBy(x: -2 * lift, y: 5 * lift)
                 move(15,61); bend(10,40,13,38,25,47)
                 bend(29,46,32,46,35,47); bend(49,37,51,42,47,58)
                 bend(53,78,13,81,15,61); fill()
@@ -392,14 +454,35 @@ private struct HelpScene: View {
         .overlay { if selected { RoundedRectangle(cornerRadius: 7).strokeBorder(ink.text, lineWidth: 2) } }
     }
 
+    private func ripple(_ progress: Double) -> some View {
+        let wave = min(1, max(0, (progress - 0.21) / 0.43))
+        return Circle().stroke(ink.text, lineWidth: 1.4)
+            .frame(width: 26, height: 26)
+            .scaleEffect(0.32 + wave)
+            .opacity(reduced ? 0 : sin(.pi * wave) * 0.7)
+    }
+
     private var touch: some View {
-        Circle().fill(ink.text.opacity(0.18)).stroke(ink.muted, lineWidth: 1.2)
-            .frame(width: 20, height: 20)
+        motion { progress in
+            Circle().fill(ink.text.opacity(0.18)).stroke(ink.muted, lineWidth: 1.2)
+                .frame(width: 20, height: 20)
+                .scaleEffect(1 - 0.26 * max(0, 1 - abs(progress - 0.25) * 8))
+                .overlay { ripple(progress) }
+        }
+    }
+
+    private var arrow: some View {
+        Image(systemName: "cursorarrow").font(.system(size: 14, weight: .medium))
+            .foregroundStyle(ink.text).shadow(color: ink.paper, radius: 1).shadow(color: ink.paper, radius: 1)
     }
 
     private var pointer: some View {
-        Image(systemName: "cursorarrow").font(.system(size: 14, weight: .medium))
-            .foregroundStyle(ink.text).shadow(color: ink.paper, radius: 1).shadow(color: ink.paper, radius: 1)
+        motion { progress in
+            let press = max(0, 1 - abs(progress - 0.25) * 8)
+            arrow
+                .scaleEffect(1 - 0.2 * press, anchor: .topLeading)
+                .background { ripple(progress).offset(x: -4, y: -6) }
+        }
     }
 
     private func key(_ name: String, pressed: Bool = false) -> some View {
@@ -456,7 +539,8 @@ private struct HelpScene: View {
                 Image(systemName: "doc.text").font(.title2)
                 Text(sampleName + (demo == .edit ? ".txt" : ".pdf")).font(.caption)
             }
-        case .stream: printPhoto(frame % 4).frame(width: 56, height: 56)
+        case .stream:
+            motion { printPhoto(frame % 4, phase: $0).frame(width: 56, height: 56) }
         case .privacy, .waiting, .start:
             if frame < 2 { Image(systemName: "lock").font(.title2) } else { smile }
         case .control:
@@ -481,16 +565,24 @@ private struct HelpScene: View {
                 .font(.system(size: 21, weight: .semibold))
                 .padding(4).background(ink.paper, in: Circle())
                 .position(x: 265, y: 65)
-            Group {
-                if file { Image(systemName: "doc.text.fill").font(.title) }
-                else { printPhoto(demo == .add ? 3 : 1).frame(width: 45, height: 45) }
+            if frame == 2 {
+                motion { progress in
+                    let travel = HelpTiming.travel(progress)
+                    let lift = sin(.pi * travel)
+                    let towardPhone = direction < 0 ? travel : 1 - travel
+                    let x = 172 + (307 - 172) * towardPhone
+                    Group {
+                        if file { Image(systemName: "doc.text.fill").font(.title) }
+                        else { printPhoto(demo == .add ? 3 : 1).frame(width: 45, height: 45) }
+                    }
+                    .padding(4).background(ink.paper, in: RoundedRectangle(cornerRadius: 8))
+                    .shadow(color: .black.opacity(0.14), radius: 4, y: 2)
+                    .rotationEffect(.degrees(-10 * direction * lift))
+                    .scaleEffect(0.65 + 0.35 * lift)
+                    .position(x: x, y: 136 - 22 * lift)
+                    .opacity(min(1, 8 * min(progress, 1 - progress)))
+                }
             }
-            .padding(4).background(ink.paper, in: RoundedRectangle(cornerRadius: 8))
-            .shadow(color: .black.opacity(0.14), radius: 4, y: 2)
-            .rotationEffect(.degrees(frame == 2 ? -9 : 0))
-            .position(x: 224 + direction * (frame < 2 ? 83 : frame == 2 ? 37 : -82),
-                      y: frame == 2 ? 103 : 122)
-            .opacity(frame == 2 ? 1 : 0)
         }.opacity(frame >= 1 && frame <= 3 ? 1 : 0)
     }
 
@@ -505,7 +597,11 @@ private struct HelpScene: View {
         .padding(.horizontal, 10).frame(width: 192, height: 30)
         .background(ink.side, in: RoundedRectangle(cornerRadius: 7))
         .overlay(alignment: .trailing) {
-            if frame < 4 { pointer.offset(x: frame == 0 ? -78 : -6, y: frame == 2 ? 5 : 12) }
+            if frame < 4 {
+                Group {
+                    if frame == 2 { pointer } else { arrow }
+                }.offset(x: frame == 0 ? -78 : -6, y: frame == 2 ? 5 : 12)
+            }
         }
     }
 
@@ -607,8 +703,8 @@ private struct HelpScene: View {
                         .minimumScaleFactor(0.82).lineLimit(1)
                 } else {
                     HStack {
-                        printPhoto(demo == .add ? 3 : 1).frame(width: 56, height: 56)
                         Text(demo == .add ? ui("访达", "Finder") : ui("华为手机", "Huawei Phone"))
+                        printPhoto(demo == .add ? 3 : 1).frame(width: 56, height: 56)
                         if frame >= 3 { Image(systemName: "checkmark.circle.fill").foregroundStyle(ink.green) }
                     }
                 }
@@ -637,7 +733,7 @@ private struct HelpScene: View {
                 if preview {
                     HStack(spacing: 20) {
                         Image(systemName: "chevron.left")
-                        printPhoto(frame-1).frame(width: 88, height: 66).id(frame)
+                        motion { printPhoto(frame-1, phase: $0).frame(width: 88, height: 66) }.id(frame)
                             .transition(.asymmetric(insertion: .offset(x: 31), removal: .offset(x: -31)).combined(with: .opacity))
                         Image(systemName: "chevron.right")
                     }.transition(.scale(scale: 0.6).combined(with: .opacity))
@@ -670,8 +766,8 @@ private struct HelpScene: View {
                 command(upload ? ui("发到手机", "Send to phone") : ui("存到 Mac", "Save to Mac"),
                         icon: upload ? "square.and.arrow.up" : "square.and.arrow.down", pointing: frame == 1)
                 HStack {
-                    Image(systemName: upload || frame >= 3 ? "doc.text" : "folder").font(.title)
                     Text(upload || frame >= 3 ? sampleName + ".pdf" : ui("访达", "Finder"))
+                    Image(systemName: upload || frame >= 3 ? "doc.text" : "folder").font(.title)
                     if frame == 4 { Image(systemName: "checkmark.circle.fill").foregroundStyle(ink.green) }
                 }
                 if upload && frame == 0 { key("⌘3") }
@@ -685,14 +781,21 @@ private struct HelpScene: View {
                 default: Label(ui("下载/ScreenMoor", "Downloads/ScreenMoor"), systemImage: "folder")
                 }
             case .stream:
-                printPhoto(frame % 4).frame(width: 146, height: 74)
-                HStack {
-                    Image(systemName: "play.fill").font(.caption)
-                    Capsule().fill(ink.line).frame(width: 156, height: 3)
-                        .overlay(alignment: .leading) {
-                            Circle().frame(width: 10, height: 10).offset(x: CGFloat(frame) * 36)
-                                .overlay { if frame == 2 { pointer.offset(x: 77, y: 9) } }
+                motion { progress in
+                    let played = (Double(frame) + progress) / Double(HelpCarousel.frames.count)
+                    VStack(spacing: 10) {
+                        printPhoto(frame % 4, phase: progress).frame(width: 146, height: 74)
+                        HStack {
+                            Image(systemName: "play.fill").font(.caption)
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(ink.line).frame(width: 156, height: 3)
+                                Capsule().fill(ink.text).frame(width: 5 + 146 * played, height: 3)
+                                Circle().frame(width: 10, height: 10)
+                                    .overlay { if frame == 2 { arrow.offset(x: 4, y: 7) } }
+                                    .offset(x: 146 * played)
+                            }
                         }
+                    }
                 }
             case .search:
                 refreshRow(.files)
@@ -726,6 +829,15 @@ private struct HelpScene: View {
                     Image(systemName: "folder").font(.title2)
                 } else if demo == .capture || demo == .toolbar {
                     printPhoto(1).frame(width: 44, height: 44)
+                        .rotationEffect(.degrees(landscape ? 90 : 0))
+                    if demo == .capture && frame == 2 && !reduced {
+                        motion { progress in
+                            let shutter = max(0, 1 - abs(progress - 0.38) * 5)
+                            RoundedRectangle(cornerRadius: 8)
+                                .fill(ink.paper.opacity(0.65 * shutter))
+                                .strokeBorder(ink.text.opacity(shutter), lineWidth: 3)
+                        }
+                    }
                 } else if demo == .control && frame < 4 {
                     VStack(spacing: 6) {
                         Text(frame == 2 ? ui("你好", "Hello") : "│").frame(width: 44, height: 18)
@@ -771,7 +883,7 @@ private struct HelpScene: View {
                     Text(frame < 2 ? ui("受保护", "Protected") : ui("手机桌面", "Home screen"))
                 case .toolbar:
                     command(ui("查看投屏", "View mirror"), icon: "rectangle.on.rectangle", pointing: frame == 0)
-                    if frame >= 1 { pointer.offset(x: -90, y: frame == 1 ? -8 : -55) }
+                    if frame >= 1 { arrow.offset(x: -90, y: frame == 1 ? -8 : -55) }
                 default:
                     if frame < 2 { key("⌘W") }
                     else { connected; Label(Page.files.title, systemImage: Page.files.symbol) }

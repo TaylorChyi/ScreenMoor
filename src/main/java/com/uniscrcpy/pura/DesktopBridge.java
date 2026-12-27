@@ -234,7 +234,8 @@ final class DesktopBridge {
     }
 
     interface Copy<T> { void accept(T item) throws IOException; }
-    static <T> String each(List<T> list, Copy<T> copy) {
+    record TransferReceipt(int succeeded, int total, String lastError, boolean cancelled) {}
+    static <T> TransferReceipt each(List<T> list, Copy<T> copy) {
         int count=0;
         String last="";
         for (var entry:list) {
@@ -242,7 +243,7 @@ final class DesktopBridge {
             try { copy.accept(entry); count++; }
             catch (IOException ex) { last=reason(ex); }
         }
-        return count+" / "+list.size()+" 项传输成功"+(last.isEmpty() ? "" : " · "+last);
+        return new TransferReceipt(count,list.size(),last,Thread.currentThread().isInterrupted());
     }
     void close() { documents.shutdownNow(); listings.shutdownNow(); images.shutdownNow(); tasks.shutdownNow(); output.shutdownNow(); }
     void await() throws InterruptedException {

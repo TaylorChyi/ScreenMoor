@@ -567,10 +567,34 @@ struct AlbumMenuSelection {
     }
 }
 
+private struct GalleryDropHint: View {
+    let album: String
+    let ink: Ink
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: 14)
+            .fill(ink.blue.opacity(0.09))
+            .strokeBorder(ink.blue, style: StrokeStyle(lineWidth: 2, lineCap: .round, dash: [7, 6]))
+            .overlay {
+                Label(ui("松开以导入图片到手机相册「\(album)」", "Drop images into “\(album)” on your phone"),
+                      systemImage: "photo.badge.plus")
+                    .font(.headline).foregroundStyle(ink.text)
+                    .lineLimit(2).truncationMode(.middle).multilineTextAlignment(.center)
+                    .padding(.horizontal, 20).padding(.vertical, 14)
+                    .background(ink.paper, in: RoundedRectangle(cornerRadius: 12))
+                    .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
+                    .padding(20)
+            }
+            .padding(.horizontal, 18).padding(.vertical, 8)
+    }
+}
+
 struct GalleryPage: View {
     @ObservedObject var model: DesktopModel
     let refreshID: UUID
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.workspaceMotionActive) private var motionActive
     @FocusState private var focused: Bool
     @State private var assets: [MediaAsset] = []
     @State private var selection = GallerySelection()
@@ -590,6 +614,10 @@ struct GalleryPage: View {
     @State private var photoTarget: (session: UUID, album: String)?
     @State private var preparing = false
     @State private var dropTargeted = false
+
+    private var canImport: Bool {
+        model.status.online && !loading && error == nil && !model.transferring && !preparing
+    }
 
     private var ink: Ink { Ink(dark: scheme == .dark) }
     private var filtered: [MediaAsset] {
@@ -716,7 +744,7 @@ struct GalleryPage: View {
         .buttonStyle(WorkspaceAction())
         .help([ui("导入到手机相册「\(target)」", "Import to “\(target)” on your phone"),
                model.status.supported ? model.status.galleryImportHint : ""].filter { !$0.isEmpty }.joined(separator: "\n"))
-        .disabled(loading || error != nil || model.transferring || preparing)
+        .disabled(!canImport)
     }
 
     private func toolbar(_ items: [MediaAsset]) -> some View {
@@ -806,6 +834,17 @@ struct GalleryPage: View {
                         .padding(.horizontal, 24).padding(.top, 6)
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            .overlay {
+                ZStack {
+                    if dropTargeted && canImport {
+                        GalleryDropHint(album: GalleryImport.destination(album), ink: ink)
+                            .transition(.opacity.combined(with: .scale(scale: 0.98)))
+                    }
+                }
+                .allowsHitTesting(false)
+                .animation(reduceMotion || !motionActive ? nil : .easeOut(duration: 0.18),
+                           value: dropTargeted && canImport)
+            }
             .onDrop(of: [UTType.fileURL.identifier], isTargeted: $dropTargeted, perform: acceptDrop)
         }
         .photosPicker(isPresented: $showingPhotos, selection: $pickedPhotos,
@@ -1003,7 +1042,7 @@ struct GalleryPage: View {
     }
 
     private func acceptDrop(_ providers: [NSItemProvider]) -> Bool {
-        guard !loading, error == nil, !model.transferring else { return false }
+        guard canImport else { return false }
         let target = GalleryImport.destination(album)
         let session = model.cacheID
         Task { @MainActor in

@@ -304,6 +304,36 @@ private struct Event: Decodable {
 }
 private struct Reply<T: Decodable>: Decodable { let value: T }
 
+enum TransferOutcome: Equatable { case complete, partial, failed }
+
+struct TransferReceipt: Decodable {
+    let succeeded: Int
+    let total: Int
+    let lastError: String
+    let cancelled: Bool
+
+    func outcome(expected: Int) -> TransferOutcome {
+        guard expected > 0, total == expected, succeeded >= 0, succeeded <= total else { return .failed }
+        if cancelled || !lastError.isEmpty || succeeded < total {
+            return succeeded > 0 ? .partial : .failed
+        }
+        return .complete
+    }
+
+    func message(expected: Int) -> String {
+        let result = outcome(expected: expected)
+        let summary: String
+        switch result {
+        case .complete: summary = ui("已传输 \(succeeded) 项", succeeded == 1 ? "Transferred 1 item" : "Transferred \(succeeded) items")
+        case .partial: summary = ui("已传输 \(succeeded)/\(total) 项", "Transferred \(succeeded) of \(total) items")
+        case .failed: summary = ui("传输未完成（\(succeeded)/\(total)）", "Transfer incomplete (\(succeeded)/\(total))")
+        }
+        if !lastError.isEmpty { return summary + " · " + lastError }
+        if cancelled { return summary + " · " + ui("已取消", "Cancelled") }
+        return summary
+    }
+}
+
 // Keep decoded values on the UI side of the pipe so a revisit doesn't even
 // have to wait for the Java worker or JSON decoding. Share outstanding reads.
 @MainActor
@@ -534,7 +564,11 @@ final class DesktopModel: ObservableObject {
     private var activeFileCopies = 0
     let galleryCopy = PassthroughSubject<Void, Never>()
     private var batchTransferActive = false
-    @Published var notice = ""
+    @Published var notice = "" {
+        didSet { if transferOutcome != nil { transferOutcome = nil } }
+    }
+    // Only the operation that produced the visible notice sets its icon state.
+    @Published private(set) var transferOutcome: TransferOutcome?
     @Published var detecting = false
     @Published var failed = false
     private(set) var cacheID = UUID()
@@ -927,6 +961,7 @@ final class DesktopModel: ObservableObject {
 
     func copyToFinder(_ items: [MediaAsset], session: UUID, change: Int) async {
         guard session == cacheID, !transferring, !items.isEmpty else { return }
+        transferOutcome = nil
         batchTransferActive = true
         transferring = true
         defer {
@@ -939,9 +974,14 @@ final class DesktopModel: ObservableObject {
                 self.notice = ui("正在复制原件 \(index + 1)/\(items.count)…", "Copying originals \(index + 1)/\(items.count)…")
                 try await self.copyAsset(asset, to: url, session: session)
             }
+            guard session == cacheID else { return }
             notice = ui("已复制 \(items.count) 项，可在访达按 ⌘V 粘贴", "Copied \(items.count). Press ⌘V in Finder to paste.")
+            transferOutcome = .complete
         } catch {
-            if session == cacheID { notice = error.localizedDescription }
+            if session == cacheID {
+                notice = error.localizedDescription
+                transferOutcome = .failed
+            }
         }
     }
 
@@ -961,9 +1001,23 @@ final class DesktopModel: ObservableObject {
             batchTransferActive = false
             transferring = activeFileCopies > 0
         }
-        notice = ui("正在传输 \(req.items?.count ?? req.paths?.count ?? 0) 项…", "Transferring \(req.items?.count ?? req.paths?.count ?? 0) items…")
-        do { notice = try await query(req) }
-        catch { notice = error.localizedDescription }
+        let expected = req.items?.count ?? req.paths?.count ?? 0
+        notice = ui("正在传输 \(expected) 项…", expected == 1 ? "Transferring 1 item…" : "Transferring \(expected) items…")
+        do {
+            let receipt: TransferReceipt = try await query(req)
+            guard session == cacheID else { return }
+            showTransferReceipt(receipt, expected: expected)
+        } catch {
+            if session == cacheID {
+                notice = error.localizedDescription
+                transferOutcome = .failed
+            }
+        }
+    }
+
+    func showTransferReceipt(_ receipt: TransferReceipt, expected: Int) {
+        notice = receipt.message(expected: expected)
+        transferOutcome = receipt.outcome(expected: expected)
     }
 
     func editFiles(_ edit: FileEdit, in folder: String, session: UUID) async -> Bool {

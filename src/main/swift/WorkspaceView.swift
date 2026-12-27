@@ -1,6 +1,10 @@
 import SwiftUI
 import AppKit
 
+extension EnvironmentValues {
+    @Entry var workspaceMotionActive = true
+}
+
 struct Ink {
     let dark: Bool
     var paper: Color { dark ? Color(white: 0.114) : .white }
@@ -355,10 +359,11 @@ struct SidebarItem: View {
 // Small surfaces keep their content in place while work continues.
 struct ActivityDots: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.workspaceMotionActive) private var motionActive
 
     var body: some View {
         Group {
-            if reduceMotion {
+            if reduceMotion || !motionActive {
                 dots(nil)
             } else {
                 TimelineView(.animation(minimumInterval: 1.0 / 15)) { tick in
@@ -401,10 +406,11 @@ struct Sketch: View {
     let ink: Ink
     let waiting: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.workspaceMotionActive) private var motionActive
 
     var body: some View {
         Group {
-            if waiting && !reduceMotion {
+            if waiting && motionActive && !reduceMotion {
                 TimelineView(.animation(minimumInterval: 1.0 / 24)) { tick in
                     illustration(at: tick.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 2.4))
                 }
@@ -439,21 +445,41 @@ struct Sketch: View {
                 return (1 + cos(.pi * distance)) / 2
             }
             let base = ctx
-            let tap = pulse(0.45, 0.42)
+            let tap = pulse(0.47, 0.30)
             ctx.translateBy(x: -4 * tap, y: -3 * tap)
             shape([37,23,37,40,42,36,46,43,50,41,46,34,53,34],ink.text,1.2)
-            if time != nil { ctx.opacity = 0.14 + 0.86 * pulse(0.52, 0.3) }
+            if time != nil { ctx.opacity = 0.24 + 0.76 * pulse(0.51, 0.29) }
             shape([30,24,26,23]); shape([33,19,31,15]); shape([43,19,46,16])
             ctx = base
-            ctx.translateBy(x: 0, y: -4 * pulse(1.08, 0.38))
+            ctx.translateBy(x: 0, y: -4 * pulse(1.03, 0.36))
             shape([68,58,75,16,79,14,104,17,106,20,99,62,96,65,71,62],ink.text)
             shape([71,58,78,18,80,16,103,19,104,21,97,61,95,63,73,60],ink.paper,1.5)
             shape([88,20,94,21]); shape([81,57.5,88,58.5]); shape([75,37,100,40],nil,1.3)
             shape([85,31,91,25]); shape([90,32,94,28])
+            // The response travels with the handset as it lifts.
+            let screen = pulse(1.16, 0.48)
+            if time != nil { ctx.opacity = screen }
+            shape([82,46,94,47],nil,1.4)
+            shape([82,50,89,50.5],nil,1.4)
             ctx = base
-            if time != nil { ctx.opacity = 0.14 + 0.86 * pulse(1.18, 0.44) }
+            if time != nil { ctx.opacity = 0.22 + 0.78 * pulse(1.15, 0.42) }
             shape([96,7,96,1]); shape([103,10,108,4]); shape([109,16,115,14])
-            if time != nil { ctx.opacity = 0.14 + 0.86 * pulse(1.78, 0.36) }
+            ctx = base
+            // The signal crosses the gap in both directions, with a short rest between trips.
+            if let time {
+                for (start, reverse) in [(0.64, false), (1.34, true)] {
+                    let travel = (time - start) / 0.34
+                    if (0...1).contains(travel) {
+                        let x = reverse ? 75 - 22 * travel : 53 + 22 * travel
+                        ctx.opacity = sin(.pi * travel)
+                        ctx.fill(Path(ellipseIn: CGRect(x: x, y: 27 - 3 * sin(.pi * travel),
+                                                       width: 3.5, height: 3.5)), with: .color(ink.text))
+                    }
+                }
+            }
+            ctx = base
+            // A quiet acknowledgement on the Mac closes the exchange before the loop rests.
+            if time != nil { ctx.opacity = 0.18 + 0.82 * pulse(1.70, 0.30) }
             shape([6,31,1,29]); shape([5,24,2,19])
         }
     }
@@ -552,6 +578,9 @@ struct WorkspaceView: View {
     @State private var loadingBrowser: Page?
     @ObservedObject var model: DesktopModel
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.appearsActive) private var appearsActive
+    private var motionActive: Bool { model.workspaceVisible && appearsActive }
     private var ink: Ink { Ink(dark: scheme == .dark) }
     private var phone: PhoneStatus { model.status }
     private func refreshHint(_ item: Page) -> String? {
@@ -596,12 +625,22 @@ struct WorkspaceView: View {
                 if !model.notice.isEmpty || model.transferring {
                     HStack {
                         if model.transferring { ActivityDots() }
+                        else if let outcome = model.transferOutcome, !model.notice.isEmpty {
+                            Image(systemName: outcome == .complete ? "checkmark.circle.fill" :
+                                  outcome == .partial ? "exclamationmark.circle.fill" : "xmark.circle.fill")
+                                .foregroundStyle(outcome == .complete ? ink.green : ink.muted)
+                                .transition(.scale(scale: 0.65).combined(with: .opacity))
+                                .accessibilityHidden(true)
+                        }
                         Text(model.notice.isEmpty ? ui("正在传输", "Transferring") : model.notice).font(.callout).foregroundStyle(ink.muted)
                         Spacer()
                         if !model.transferring {
                             Button { model.notice = "" } label: { Image(systemName: "xmark") }.buttonStyle(.plain)
                         }
                     }.padding(.horizontal, 26).padding(.vertical, 11).background(ink.side)
+                        .animation(reduceMotion || !motionActive
+                                   ? nil : .easeOut(duration: 0.28),
+                                   value: model.transferring ? nil : model.transferOutcome)
                 }
                 if let activity = model.backgroundActivity {
                     HStack {
@@ -615,6 +654,7 @@ struct WorkspaceView: View {
             }
         }
         .menuLayer()
+        .environment(\.workspaceMotionActive, motionActive)
         .environment(\.locale, Locale(identifier: InterfaceSettings.shared.effectiveLanguage.rawValue))
         .background(ink.paper).foregroundStyle(ink.text)
         .disabled(model.transferring)
@@ -882,12 +922,8 @@ struct WorkspaceView: View {
         VStack(alignment: .leading, spacing: 8) {
             Label(name, systemImage: icon).foregroundStyle(ink.muted)
             Text(value).font(.system(size: 23, weight: .semibold)).monospacedDigit()
-            GeometryReader { geometry in
-                Capsule().fill(ink.line)
-                    .overlay(alignment: .leading) {
-                        Capsule().fill(tint).frame(width: geometry.size.width * fraction)
-                    }
-            }.frame(height: 5).padding(.vertical, 3).accessibilityHidden(true)
+            ResourceGaugeFill(fraction: fraction, tint: tint, track: ink.line)
+                .frame(height: 5).padding(.vertical, 3).accessibilityHidden(true)
             if !detail.isEmpty {
                 Text(detail).font(.callout).foregroundStyle(ink.muted)
                     .fixedSize(horizontal: false, vertical: true)
@@ -995,7 +1031,7 @@ struct WorkspaceView: View {
 
     private var connectionGuide: some View {
         DisconnectedGuide(ink: ink, title: connection, hint: connectionHint,
-                          active: model.workspaceVisible, unplugged: waitingForUSB && !model.detecting, retry: model.retry)
+                          unplugged: waitingForUSB && !model.detecting, retry: model.retry)
     }
 
     private var connectionHint: String {
@@ -1026,11 +1062,30 @@ struct WorkspaceView: View {
     }
 }
 
+private struct ResourceGaugeFill: View {
+    let fraction: Double
+    let tint: Color
+    let track: Color
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.workspaceMotionActive) private var motionActive
+
+    var body: some View {
+        GeometryReader { geometry in
+            Capsule().fill(track)
+                .overlay(alignment: .leading) {
+                    Capsule().fill(tint).frame(width: geometry.size.width * min(1, max(0, fraction)))
+                }
+        }
+        .animation(motionActive && !reduceMotion ? .easeInOut(duration: 0.38) : nil,
+                   value: fraction)
+    }
+}
+
 private struct DisconnectedGuide: View {
     let ink: Ink
     let title: String
     let hint: String
-    let active: Bool
+    @Environment(\.workspaceMotionActive) private var motionActive
     let unplugged: Bool
     let retry: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -1040,10 +1095,14 @@ private struct DisconnectedGuide: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            TimelineView(.animation(minimumInterval: 1.0 / 20, paused: !active || reduceMotion)) { tick in
-                let cycle = tick.date.timeIntervalSinceReferenceDate * .pi / 1.2
-                let pulse = reduceMotion ? 0.5 : (1 - cos(cycle)) / 2
-                connectors(pulse)
+            Group {
+                if motionActive && !reduceMotion {
+                    TimelineView(.animation(minimumInterval: 1.0 / 20)) { tick in
+                        connectors(at: tick.date.timeIntervalSinceReferenceDate)
+                    }
+                } else {
+                    connectors(at: nil)
+                }
             }
             .frame(width: 146, height: 76).accessibilityHidden(true)
             Text(title).font(.system(size: 17, weight: .semibold)).padding(.top, 16)
@@ -1073,8 +1132,19 @@ private struct DisconnectedGuide: View {
         .contentShape(Rectangle()).onHover { hovering = $0 }
     }
 
-    private func connectors(_ pulse: Double) -> some View {
+    private func connectors(at time: Double?) -> some View {
         let near = hovering || checking
+        let detecting = checking
+        let cycle = (time ?? 0).truncatingRemainder(dividingBy: 2.4)
+        func ease(_ value: Double) -> Double {
+            let x = min(1, max(0, value))
+            return x * x * (3 - 2 * x)
+        }
+        // The loose plugs approach, rest briefly, then separate. A retry draws them closer.
+        let approach = ease((cycle - 0.20) / 0.62) - ease((cycle - 1.55) / 0.58)
+        let distance = time == nil ? 2 : detecting ? 7 + 1.5 * sin(cycle * .pi * 2 / 0.6)
+                       : near ? 7 : 2 + 3.5 * approach
+        let signal = near ? 1 : time == nil ? 0.6 : 0.24 + 0.70 * approach
         let accent = near ? ink.green : ink.text
         return ZStack {
             ForEach([false, true], id: \.self) { socket in
@@ -1098,15 +1168,18 @@ private struct DisconnectedGuide: View {
                 }
                 .frame(width: 146, height: 76)
                 .rotationEffect(.degrees(socket ? 180 : 0))
-                .offset(x: (socket ? -1 : 1) * (near && !reduceMotion ? 8 : 2 * pulse))
+                .offset(x: (socket ? -1 : 1) * distance)
             }
             ForEach([0, 1, 2], id: \.self) { i in
                 Capsule().fill(accent).frame(width: 2.5, height: 8)
                     .offset(y: -23).rotationEffect(.degrees(Double(i - 1) * 28))
+                    .opacity(detecting && time != nil
+                             ? 0.20 + 0.80 * (1 - cos((cycle / 0.6 - Double(i) / 3) * 2 * .pi)) / 2
+                             : 1)
             }
-            .opacity(near ? 1 : 0.3 + 0.6 * pulse)
+            .opacity(signal)
         }
         .rotationEffect(.degrees(-8))
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: near)
+        .animation(time == nil ? nil : .easeInOut(duration: 0.24), value: near)
     }
 }
