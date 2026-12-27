@@ -50,6 +50,12 @@ public final class TextInjector implements com.uniscrcpy.adapter.TextChannel {
     private volatile int[] anchor;
     private ScheduledFuture<?> pending;
     private volatile boolean closed;
+    private volatile java.util.function.Consumer<Boolean> typingResult = ok -> { };
+
+    @Override
+    public void setTypingResultListener(java.util.function.Consumer<Boolean> listener) {
+        typingResult = listener == null ? ok -> { } : listener;
+    }
 
     /** 仅 hdc 通道（测试/无桥场景）。 */
     public TextInjector(HdcClient hdc, String sn) {
@@ -98,18 +104,27 @@ public final class TextInjector implements com.uniscrcpy.adapter.TextChannel {
 
     /** 粘贴/整段注入：先冲刷打字缓冲，再立即注入整段文本。 */
     public void injectNow(String text) {
+        injectNowResult(text);
+    }
+
+    @Override
+    public java.util.concurrent.CompletionStage<Boolean> injectNowResult(String text) {
         if (text == null || text.isEmpty()) {
-            return;
+            return java.util.concurrent.CompletableFuture.completedFuture(false);
         }
         synchronized (lock) {
             if (closed) {
-                return;
+                return java.util.concurrent.CompletableFuture.completedFuture(false);
             }
         }
-        executor.execute(() -> {
-            flushLocked();
-            injectSegments(text);
-        });
+        try {
+            return java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+                flushLocked();
+                return injectSegments(text);
+            }, executor);
+        } catch (java.util.concurrent.RejectedExecutionException e) {
+            return java.util.concurrent.CompletableFuture.completedFuture(false);
+        }
     }
 
     /** 同步冲刷打字缓冲（特殊按键前调用，保证文本先于按键到达）。 */
@@ -156,35 +171,46 @@ public final class TextInjector implements com.uniscrcpy.adapter.TextChannel {
             DiagnosticRegistry.record(sn, Type.TEXT_INJECT_FAILED,
                     "无锚点：尚未在设备上点击过输入框");
             log.warn("text dropped (no anchor): {} chars", text.length());
+            typingResult.accept(false);
             return;
         }
+        boolean success = true;
         for (String slice : slices(text)) {
-            injectSlice(slice);
+            success = injectSlice(slice) && success;
         }
+        typingResult.accept(success);
     }
 
     /** 按序注入各分片；"\n" 分片表示换行，注入 Enter 键。 */
-    private void injectSegments(String text) {
+    private boolean injectSegments(String text) {
+        if (anchor == null) return false;
+        boolean success = true;
         for (String slice : slices(text)) {
-            injectSlice(slice);
+            success = injectSlice(slice) && success;
         }
+        return success;
     }
 
-    private void injectSlice(String slice) {
+    private boolean injectSlice(String slice) {
         if ("\n".equals(slice)) {
-            String out = shell.exec("uinput -K -d " + DeviceController.KEY_ENTER
-                    + " -u " + DeviceController.KEY_ENTER, 10);
-            log.debug("newline -> uinput ENTER: {}", out.trim());
-            return;
+            try {
+                String out = shell.exec("uinput -K -d " + DeviceController.KEY_ENTER
+                        + " -u " + DeviceController.KEY_ENTER, 10);
+                log.debug("newline -> uinput ENTER: {}", out.trim());
+                return !out.contains("[Fail]");
+            } catch (RuntimeException e) {
+                DiagnosticRegistry.record(sn, Type.TEXT_INJECT_FAILED, e.toString());
+                return false;
+            }
         }
-        doInject(slice);
+        return doInject(slice);
     }
 
-    private void doInject(String text) {
+    private boolean doInject(String text) {
         int[] a = anchor;
         if (a == null) {
             DiagnosticRegistry.record(sn, Type.TEXT_INJECT_FAILED, "无锚点");
-            return;
+            return false;
         }
         String cmd = buildInputCommand(a[0], a[1], text);
         try {
@@ -192,13 +218,15 @@ public final class TextInjector implements com.uniscrcpy.adapter.TextChannel {
             if (out.contains("[Fail]")) {
                 DiagnosticRegistry.record(sn, Type.TEXT_INJECT_FAILED, out.trim());
                 log.warn("inputText failed: {}", out.trim());
+                return false;
             } else {
-                log.debug("inputText ok ({} chars): {}", text.length(),
-                        text.length() <= 20 ? text : text.substring(0, 20) + "…");
+                log.debug("inputText ok ({} chars)", text.length());
+                return true;
             }
         } catch (RuntimeException e) {
             DiagnosticRegistry.record(sn, Type.TEXT_INJECT_FAILED, e.toString());
             log.warn("inputText exception: {}", e.toString());
+            return false;
         }
     }
 

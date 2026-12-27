@@ -211,6 +211,90 @@ enum DesktopTest {
         precondition(selection.indices.isEmpty && selection.current == nil)
     }
 
+    @MainActor private static func checkInteractionFlows() async throws {
+        let model = DesktopModel()
+        var state = PhoneStatus()
+        state.session = 5
+        state.online = true
+        state.supported = true
+        state.syncing = true
+        model.receive(try JSONEncoder().encode(state))
+        let gallery = model.galleryVisit
+        let files = model.fileVisit
+        let photos = (0..<5).map {
+            MediaAsset(album: "Camera", name: "photo\($0).jpg", video: false, size: 10, modified: 1)
+        }
+        gallery.assets = photos
+        gallery.album = "Camera"
+        gallery.kind = "照片"
+        gallery.zoom = 1
+        gallery.position.offset = 1000
+        gallery.selection.select(1)
+        gallery.selection.select(3, modifiers: .command)
+        let drag = gallery.selection.dragIndices(from: 3)
+        precondition(drag == [1, 3] && gallery.selection.dragIndices(from: 4) == [4])
+        let promises = model.dragOriginals(drag, in: photos)
+        precondition(promises.map { ($0.userInfo as? PhoneFilePromise)?.file.name } == ["photo1.jpg", "photo3.jpg"])
+        gallery.selection.remap(from: photos, to: Array(photos.dropFirst()))
+        precondition(gallery.selection.indices == [0, 2] && gallery.selection.current == 2)
+        files.history.open("Download")
+        files.history.current.query = "pdf"
+        files.history.current.selection = ["Example.pdf"]
+        files.scrollY = 432
+        for _ in 0..<100 {
+            model.selectPage(.gallery)
+            model.selectPage(.files)
+        }
+        precondition(model.fileVisit === files && model.galleryVisit === gallery)
+        precondition(files.history.current.query == "pdf" && files.scrollY == 432 && gallery.zoom == 1 && gallery.position.offset == 1000)
+        let before = model.refreshID
+        model.refresh(.files)
+        precondition(model.refreshID != before && model.status.syncing && model.notice.isEmpty)
+        precondition(AppDelegate().applicationShouldTerminateAfterLastWindowClosed(NSApplication.shared) == false)
+        state.session += 1
+        model.receive(try JSONEncoder().encode(state))
+        precondition(model.galleryVisit !== gallery && model.fileVisit !== files)
+        precondition(model.galleryVisit.assets.isEmpty && model.fileVisit.history.current.folder.isEmpty)
+        let batch = TransferBatch(total: 100)
+        let success = TransferReceipt(succeeded: 1, total: 1, lastError: "", cancelled: false)
+        await batch.perform(isCurrent: { true }, name: String.init) { index in
+            if index == 16 { throw DesktopError("offline") }
+            if [2, 75].contains(index) { return TransferReceipt(succeeded: 0, total: 1, lastError: "conflict", cancelled: false) }
+            return success
+        }
+        precondition(batch.finished && batch.succeeded == 97 && batch.failures.map(\.id) == [2, 16, 75])
+        let failed = batch.failures.map(\.id)
+        let upload = Request(op: "upload", folder: "Download", paths: (0..<100).map { "/tmp/\($0).jpg" })
+        let retry = upload.subset(failed)
+        precondition(retry.paths == ["/tmp/2.jpg", "/tmp/16.jpg", "/tmp/75.jpg"])
+        precondition(retry.folder == "Download" && retry.count == 3 && retry.label(1) == "16.jpg")
+        let export = Request(op: "export", items: photos.map(Request.Original.init), destination: "/tmp")
+        precondition(export.subset([1, 4]).items?.map(\.name) == ["photo1.jpg", "photo4.jpg"])
+        let staged = StagedPhotos()
+        let folder = staged.directory
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        for name in ["ok", "failed", "cancelled"] {
+            try Data().write(to: folder.appendingPathComponent(name))
+        }
+        staged.keepOnly([folder.appendingPathComponent("failed").path])
+        let leftovers = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+        precondition(leftovers == ["failed"])
+        let cancel = TransferBatch(total: 100)
+        await cancel.perform(isCurrent: { true }, name: String.init) { index in
+            if index == 2 { cancel.cancel() }
+            return success
+        }
+        precondition(cancel.succeeded == 3 && cancel.remaining == 97 && cancel.failures.isEmpty)
+        let unplug = TransferBatch(total: 40)
+        var connected = true
+        await unplug.perform(isCurrent: { connected }, name: String.init) { index in
+            if index == 5 { connected = false }
+            return success
+        }
+        precondition(unplug.processed == 5 && unplug.finished)
+        print("Session navigation, gallery promises, refresh, partial transfer and safe cancellation PASS")
+    }
+
     @MainActor private static func checkHelp() {
         let origin = Date(timeIntervalSinceReferenceDate: 0)
         var clock = HelpTiming()
@@ -319,6 +403,7 @@ enum DesktopTest {
     }
 
     @MainActor static func main() async throws {
+        NSApplication.shared.setActivationPolicy(.prohibited)
         InterfaceSettings.shared.refreshLanguage(["zh-Hans"])
         precondition(GalleryImport.destination("全部相册") == "ScreenMoor")
         precondition(GalleryImport.destination("旅行") == "旅行")
@@ -359,6 +444,7 @@ enum DesktopTest {
         checkGalleryLayout()
         checkAlbumMenu()
         checkGallerySelection()
+        try await checkInteractionFlows()
         try await checkGalleryClipboard()
         let pipe = Pipe()
         let done = DispatchSemaphore(value: 0)
@@ -697,12 +783,18 @@ enum DesktopTest {
         Scratch.reap(in: root, exiting: true, clipboard: 43)
         precondition(!fm.fileExists(atPath: live.path))
         let asset = MediaAsset(album: "Test", name: "sample.mp4", video: true, size: 3, modified: 1)
-        let provider = MediaFilePromise(asset) { try Data([1, 2, 3]).write(to: $0) }.provider()
-        let bytes: Data? = await withCheckedContinuation { continuation in
-            _ = provider.loadFileRepresentation(forTypeIdentifier: "public.mpeg-4") { url, _ in
-                continuation.resume(returning: url.flatMap { try? Data(contentsOf: $0) })
+        let promise = PhoneFilePromise(PhoneFile(name: asset.name, directory: false, size: asset.size)) {
+            try Data([1, 2, 3]).write(to: $0)
+        }
+        let provider = promise.provider()
+        let url = root.appendingPathComponent(asset.name)
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            promise.filePromiseProvider(provider, writePromiseTo: url) { error in
+                if let error { continuation.resume(throwing: error) }
+                else { continuation.resume() }
             }
         }
+        let bytes = try Data(contentsOf: url)
         precondition(bytes == Data([1, 2, 3]))
         print("Scratch recovery, active and clipboard protection, file-backed drag PASS")
     }
@@ -745,6 +837,13 @@ enum DesktopTest {
                 location: table.convert(point, to: nil), modifierFlags: [], timestamp: 0, windowNumber: 0,
                 context: nil, eventNumber: 0, clickCount: double ? 2 : 1, pressure: 1)!
         }
+        var busy = page
+        busy.busy = true
+        table.update(busy)
+        table.rightMouseDown(with: event(1))
+        precondition(presented?.items.map(\.title) == ["快速查看"])
+        precondition(table.tableView(table, pasteboardWriterForRow: 1) == nil)
+        table.update(page)
         table.rightMouseDown(with: event(1))
         let menu = presented!
         precondition(menu.point?.x == 20 && menu.items.allSatisfy { $0.icon != nil })

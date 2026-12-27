@@ -137,6 +137,23 @@ class InputForwarderTest {
     }
 
     @Test
+    void slowDeviceUsesLatestDragPositionBeforeRelease() throws Exception {
+        Pane pane = attachedPane();
+        var unblock = new CountDownLatch(1);
+        controlExecutor.submit(() -> unblock.await(10, TimeUnit.SECONDS));
+        try {
+            onFx(mouse(MouseEvent.MOUSE_PRESSED, 100, 200, MouseButton.PRIMARY), pane);
+            onFx(mouse(MouseEvent.MOUSE_DRAGGED, 110, 210, MouseButton.PRIMARY), pane);
+            onFx(mouse(MouseEvent.MOUSE_DRAGGED, 130, 220, MouseButton.PRIMARY), pane);
+            onFx(mouse(MouseEvent.MOUSE_RELEASED, 130, 220, MouseButton.PRIMARY), pane);
+        } finally {
+            unblock.countDown();
+        }
+        drainControlExecutor();
+        assertThat(StubJar.log()).isEqualTo("touchDown:100,200;touchMove:130,220;touchUp:130,220;");
+    }
+
+    @Test
     @DisplayName("right button = back key（语义键单发，不跟 drag/release，无杂散 touch）")
     void rightButton_semanticBack() throws Exception {
         Pane pane = attachedPane();
@@ -246,29 +263,27 @@ class InputForwarderTest {
     }
 
     @Test
-    @DisplayName("极小抖动和轻微斜向横滑不会变成点击或翻页")
+    @DisplayName("极小抖动不会变成点击或翻页")
     void trackpad_jitterDoesNotTap() throws Exception {
         assertThat(forwardScroll(scroll(ScrollEvent.SCROLL_STARTED, 0, 0, 0, false),
                 scroll(ScrollEvent.SCROLL, 0, 1, 0, false),
                 scroll(ScrollEvent.SCROLL, 0, -1, 0, false),
-                scroll(ScrollEvent.SCROLL, 100, 20, 0, false),
                 scroll(ScrollEvent.SCROLL_FINISHED, 0, 0, 0, false))).isEmpty();
     }
 
     @Test
-    @DisplayName("触控板纯左右滑动不向手机发送竖向拖动或停止信号")
-    void horizontalScroll_doesNotInterruptVerticalScroll() throws Exception {
+    @DisplayName("触控板横滑转为手机连续横向拖动")
+    void horizontalScroll_forwardsHorizontalDrag() throws Exception {
         InputForwarder forwarder = new InputForwarder(stubController(), new CoordinateMapper(1272, 2860),
                 () -> 1272, () -> 2860, controlExecutor);
-        var activity = new CountDownLatch(1);
-        forwarder.setActivityHook(activity::countDown);
         Pane pane = paneWith(forwarder);
-        onFx(scroll(ScrollEvent.SCROLL, -8, 0, 2, false), pane);
-        onFx(scroll(ScrollEvent.SCROLL, 8, 0, 2, false), pane);
-        assertThat(activity.getCount()).isOne();
-        onFx(scroll(ScrollEvent.SCROLL, 0, 0, 0, false), pane);
-        assertThat(activity.getCount()).isZero();
+        onFx(scroll(ScrollEvent.SCROLL_STARTED, 0, 0, 0, false), pane);
+        onFx(scroll(ScrollEvent.SCROLL, -80, 3, 2, false), pane);
+        onFx(scroll(ScrollEvent.SCROLL, 0, 70, 2, false), pane);
+        onFx(scroll(ScrollEvent.SCROLL_FINISHED, 0, 0, 0, false), pane);
         drainControlExecutor();
+        awaitLift();
+        assertThat(StubJar.log()).isEqualTo("touchDown:529,700;touchMove:449,700;touchUp:449,700;");
     }
 
     @Test

@@ -14,8 +14,17 @@ public interface TextChannel extends AutoCloseable {
     /** 追加文本到攒批队列（键盘打字路径，攒批间隔由实现决定）。 */
     void append(String text);
 
+    /** Reports completion of buffered typing calls. The callback may run off the UI thread. */
+    default void setTypingResultListener(java.util.function.Consumer<Boolean> listener) { }
+
     /** 立即整段注入（⌘I 对话框 / ⌘V 粘贴路径）。 */
     void injectNow(String text);
+
+    /** Completion means the device injection call returned, with true only when it reported success. */
+    default java.util.concurrent.CompletionStage<Boolean> injectNowResult(String text) {
+        injectNow(text);
+        return java.util.concurrent.CompletableFuture.completedFuture(false);
+    }
 
     /** 同步冲刷攒批队列（阻塞至注入完成）。 */
     void flushSync();

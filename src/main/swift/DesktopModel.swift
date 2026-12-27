@@ -228,6 +228,32 @@ struct PhoneStatus: Codable, Equatable {
         return [title, photos, checked.isEmpty ? "" : ui("上次检查  \(checked)", "Last checked  \(checked)")]
             .filter { !$0.isEmpty }.joined(separator: "\n")
     }
+    var syncTitle: String {
+        if syncing { return ui("暂停同步", "Pause Sync") }
+        if photos.contains("已暂停") { return ui("继续同步", "Resume Sync") }
+        return ui("同步到照片", "Sync to Photos")
+    }
+    var syncSummary: String {
+        if photos.hasPrefix("请配置") { return ui("请检查系统照片图库路径或外置硬盘", "Check the system photo library path or external drive") }
+        if photos.hasPrefix("请在系统设置") { return ui("请在系统设置中允许完全访问照片", "Allow full Photos access in System Settings") }
+        if photos.hasPrefix("按 ⌘") || photos.hasPrefix("按 ⇧⌘") { return ui("点「同步到照片」授权访问 Apple 照片", "Click Sync to Photos to authorise Apple Photos access") }
+        if photos.hasPrefix("照片图库路径") { return ui(photos, "Paused. Check the system photo library path or external drive.") }
+        if photos.hasPrefix("存储空间不足") { return ui(photos, "Paused. Free up storage on your Mac to continue.") }
+        if photos.contains("已暂停") { return ui("本次已暂停，重连后自动同步", "Paused until you resume or reconnect") }
+        if photos.hasPrefix("同步中断") { return ui("请检查 USB 和照片权限后重试", "Check USB and Photos access, then retry") }
+        if photos.hasPrefix("准备同步") || photos.hasPrefix("连接手机后") { return ui("准备同步", "Preparing to sync") }
+        if photos.hasPrefix("暂无可同步") { return ui("暂无可同步的本地照片或视频", "No local photos or videos to sync") }
+        if photos.hasPrefix("无新增") { return ui(photos, "No new items") }
+        if photos.hasPrefix("新增") {
+            let counts = photos.split(whereSeparator: { !$0.isNumber }).compactMap { Int($0) }
+            if counts.count >= 2 {
+                let extra = photos.contains("待重试") && counts.count > 2 ? " · \(counts[2]) to retry" : ""
+                return ui(photos, "\(counts[0]) new · \(counts[1]) existing" + extra)
+            }
+        }
+        return photos
+    }
+
     var projection: String {
         switch mirror {
         case "streaming": ui("投屏中", "Mirroring")
@@ -273,7 +299,7 @@ struct DesktopError: LocalizedError {
     init(_ text: String) { errorDescription = text }
 }
 
-private struct Request: Encodable {
+struct Request: Encodable {
     struct Original: Encodable {
         var album, name: String
         var modified, size: Int64
@@ -294,6 +320,20 @@ private struct Request: Encodable {
     var range: ByteRange?
     var id: Int = 0
     var session: Int = 0
+
+    var count: Int { items?.count ?? paths?.count ?? 0 }
+
+    func subset(_ indices: [Int]) -> Request {
+        var copy = self
+        if let items { copy.items = indices.map { items[$0] } }
+        if let paths { copy.paths = indices.map { paths[$0] } }
+        return copy
+    }
+
+    func label(_ index: Int) -> String {
+        if let items { return items[index].album + " / " + items[index].name }
+        return paths.map { ($0[index] as NSString).lastPathComponent } ?? ""
+    }
 }
 
 private struct Event: Decodable {
@@ -542,7 +582,26 @@ final class DesktopModel: ObservableObject {
     func selectPage(_ destination: Page) {
         showingHelp = false
         page = destination
-        notice = ""
+        if !transferring { notice = "" }
+    }
+
+    @Published var refreshID = UUID()
+    @Published private(set) var batch: TransferBatch?
+    private var retryRequest: Request?
+    private var retryPhotos: StagedPhotos?
+    private(set) var galleryVisit = GalleryVisit()
+    private(set) var fileVisit = FileVisit()
+
+    func refresh(_ item: Page) {
+        guard status.online else { retry(); return }
+        guard item != .mirror else { return }
+        if item == .files { clearFiles() }
+        if item == .gallery {
+            galleryIndex.clear()
+            action("discard-gallery-index")
+        }
+        if !showingHelp && page == item { refreshID = UUID() }
+        else { selectPage(item) }
     }
 
     @Published var sidebar = true
@@ -554,7 +613,12 @@ final class DesktopModel: ObservableObject {
         if let preparingPhotos { return preparingPhotos }
         if exportingOriginals > 0 && !transferring { return ui("正在保存原件", "Saving originals") }
         guard status.online && status.syncing else { return nil }
-        return status.photos
+        return syncProgress
+    }
+
+    var syncProgress: String {
+        status.photos
+            .replacingOccurrences(of: "请在 macOS 弹窗中允许完全访问照片，以便去重", with: ui("请在 macOS 弹窗中允许完全访问照片，以便去重", "Allow full Photos access in the macOS prompt to check for duplicates"))
             .replacingOccurrences(of: "正在检查手机图库", with: ui("正在检查手机图库", "Checking the phone gallery"))
             .replacingOccurrences(of: "正在核对 Apple 照片中的原件", with: ui("正在核对 Apple 照片中的原件", "Checking originals in Apple Photos"))
             .replacingOccurrences(of: "正在核对 Apple 照片", with: ui("正在核对 Apple 照片", "Checking Apple Photos"))
@@ -646,6 +710,9 @@ final class DesktopModel: ObservableObject {
         requests.removeAll()
         for call in old.values { call.resume(throwing: DesktopError(ui("手机连接已改变", "Phone connection changed"))) }
         cacheID = UUID()
+        galleryVisit = GalleryVisit()
+        fileVisit = FileVisit()
+        dismissBatch()
         clearFiles()
         galleryIndex.clear()
         previews = makePreviews()
@@ -798,8 +865,13 @@ final class DesktopModel: ObservableObject {
         writes.async { try? pipe.write(contentsOf: data) }
     }
 
+    func syncPhotos() {
+        guard status.supported else { return }
+        action(status.syncing ? "pause-sync" : "sync-if-idle")
+    }
+
     func action(_ op: String) {
-        notice = ""
+        if !transferring { notice = "" }
         do { try send(Request(op: op)) }
         catch { notice = error.localizedDescription }
     }
@@ -822,7 +894,7 @@ final class DesktopModel: ObservableObject {
     }
 
     func refreshMetrics() async {
-        guard workspaceVisible, status.online, status.supported, page == .overview, !transferring, !refreshingMetrics else { return }
+        guard workspaceVisible, status.online, status.supported, page == .overview, !refreshingMetrics else { return }
         let session = cacheID
         refreshingMetrics = true
         let developer = developerMode
@@ -985,33 +1057,47 @@ final class DesktopModel: ObservableObject {
         }
     }
 
-    private func transfer(_ req: Request) async {
-        guard !transferring else { return }
-        // A partial upload can change a directory too.
+    func dismissBatch() {
+        batch = nil
+        retryRequest = nil
+        retryPhotos = nil
+    }
+
+    func retryFailures(_ result: TransferBatch) async {
+        guard batch === result, let retryRequest, result.finished, !transferring else { return }
+        await transfer(retryRequest, staged: retryPhotos)
+    }
+
+    private func transfer(_ req: Request, staged: StagedPhotos? = nil) async {
+        guard status.online, req.count > 0, !transferring, exportingOriginals == 0 else { return }
         let session = cacheID
-        defer {
-            if session == cacheID {
-                if req.op == "upload" { clearFiles() }
-                if req.op == "upload-gallery" { galleryIndex.clear() }
-            }
-        }
+        let result = TransferBatch(total: req.count, destination: req.destination.map {
+            URL(fileURLWithPath: $0, isDirectory: true)
+        })
+        dismissBatch()
+        batch = result
+        notice = ""
         batchTransferActive = true
         transferring = true
         defer {
             batchTransferActive = false
             transferring = activeFileCopies > 0
         }
-        let expected = req.items?.count ?? req.paths?.count ?? 0
-        notice = ui("正在传输 \(expected) 项…", expected == 1 ? "Transferring 1 item…" : "Transferring \(expected) items…")
-        do {
-            let receipt: TransferReceipt = try await query(req)
-            guard session == cacheID else { return }
-            showTransferReceipt(receipt, expected: expected)
-        } catch {
-            if session == cacheID {
-                notice = error.localizedDescription
-                transferOutcome = .failed
-            }
+        await result.perform(isCurrent: { session == self.cacheID }, name: req.label) { index in
+            try await self.query(req.subset([index]))
+        }
+        guard session == cacheID else { return }
+        if !result.failures.isEmpty {
+            let retry = req.subset(result.failures.map(\.id))
+            retryRequest = retry
+            retryPhotos = staged
+            staged?.keepOnly(Set(retry.paths ?? []))
+        }
+        // Even partial writes invalidate listings. Refresh whichever folder is visible now.
+        if req.op == "upload" { clearFiles() }
+        if req.op == "upload-gallery" { galleryIndex.clear() }
+        if (req.op == "upload" && page == .files) || (req.op == "upload-gallery" && page == .gallery) {
+            refreshID = UUID()
         }
     }
 
@@ -1066,11 +1152,11 @@ final class DesktopModel: ObservableObject {
               folder.isEmpty || folder.split(separator: "/", omittingEmptySubsequences: false)
                 .allSatisfy({ Self.validFileComponent(String($0)) })
         else { throw DesktopError(ui("文件或文件夹名称无效", "Invalid file or folder name")) }
-        guard !batchTransferActive else { throw DesktopError(ui("请等待传输完成", "Wait for the transfer to finish")) }
     }
 
     func copyFile(_ file: PhoneFile, from folder: String, to url: URL, session: UUID, opening: Bool = false) async throws {
         try validateFile(file, in: folder, session: session)
+        guard !batchTransferActive else { throw DesktopError(ui("请等待传输完成", "Wait for the transfer to finish")) }
         guard url.isFileURL, url.path.hasPrefix("/"),
               file.directory || !url.hasDirectoryPath,
               !url.lastPathComponent.isEmpty else { throw DesktopError(ui("目标文件路径无效", "Invalid destination path")) }
@@ -1160,8 +1246,30 @@ final class DesktopModel: ObservableObject {
     func export(_ selection: [MediaAsset], to folder: URL) async {
         await transfer(Request(op: "export", items: selection.map(Request.Original.init), destination: folder.path))
     }
+    func dragOriginals(_ indices: IndexSet, in items: [MediaAsset]) -> [NSFilePromiseProvider] {
+        let session = cacheID
+        return indices.compactMap { index in
+            guard items.indices.contains(index) else { return nil }
+            let asset = items[index]
+            let file = PhoneFile(name: asset.name, directory: false, size: asset.size)
+            return PhoneFilePromise(file) { url in
+                guard !self.batchTransferActive else { throw DesktopError(ui("请等待传输完成", "Wait for the transfer to finish")) }
+                self.activeFileCopies += 1
+                self.transferring = true
+                defer {
+                    self.activeFileCopies -= 1
+                    self.transferring = self.batchTransferActive || self.activeFileCopies > 0
+                }
+                try await self.copyAsset(asset, to: url, session: session)
+            }.provider()
+        }
+    }
+
+    var hasActiveWork: Bool { transferring || exportingOriginals > 0 || preparingPhotos != nil }
+
     func copyAsset(_ asset: MediaAsset, to url: URL, session: UUID) async throws {
         guard session == cacheID else { throw CancellationError() }
+        guard Self.validFileComponent(asset.name) else { throw DesktopError(ui("文件名无效", "Invalid filename")) }
         exportingOriginals += 1
         defer { if session == cacheID { exportingOriginals -= 1 } }
         let _: Bool = try await query(Request(op: "export-one", items: [Request.Original(asset)], destination: url.path))
@@ -1170,8 +1278,8 @@ final class DesktopModel: ObservableObject {
     func upload(_ urls: [URL], to folder: String) async {
         await transfer(Request(op: "upload", folder: folder, paths: urls.map(\.path)))
     }
-    func uploadGallery(_ urls: [URL], to album: String) async {
-        await transfer(Request(op: "upload-gallery", folder: album, paths: urls.map(\.path)))
+    func uploadGallery(_ urls: [URL], to album: String, staged: StagedPhotos? = nil) async {
+        await transfer(Request(op: "upload-gallery", folder: album, paths: urls.map(\.path)), staged: staged)
     }
     func download(_ selection: [PhoneFile], from folder: String, to destination: URL) async {
         await transfer(Request(op: "download", folder: folder, paths: selection.map(\.name), destination: destination.path))

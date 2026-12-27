@@ -110,9 +110,11 @@ public final class Workspace extends Application {
             case "sync" -> toggleSync();
             // The import menu must never pause a sync that started since the last UI update.
             case "sync-if-idle" -> startSync("manual");
+            case "pause-sync" -> { if (syncing) toggleSync(); }
             default -> {
-                if (transferring) { host.fail(q,"请等待传输完成"); return; }
+                // Separate read pools can keep listing and previewing during a transfer.
                 boolean transfer = DesktopBridge.transfer(q);
+                if (transfer && transferring) { host.fail(q,"请等待传输完成"); return; }
                 if (transfer) transferring = true;
                 host.submit(q,hdc,phone.serial(),() -> { if (transfer) transferring = false; });
             }

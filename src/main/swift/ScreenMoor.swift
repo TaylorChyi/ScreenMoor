@@ -73,17 +73,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         model.workspaceVisible = window.occlusionState.contains(.visible)
     }
 
-    func windowShouldClose(_ sender: NSWindow) -> Bool {
-        NSApp.terminate(nil)
-        return false
-    }
+    // Closing the workspace leaves the USB session, mirror and active transfers alone.
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
     func applicationWillTerminate(_ notification: Notification) {
         Scratch.reap(exiting: true, clipboard: NSPasteboard.general.changeCount)
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard !model.transferring else {
-            model.notice = ui("文件正在传输，完成后即可退出", "You can quit once the transfer finishes.")
+        guard !model.hasActiveWork && !model.status.syncing else {
+            model.notice = model.hasActiveWork
+                ? ui("文件正在传输，完成后即可退出", "You can quit once the transfer finishes.")
+                : ui("正在同步照片，完成或暂停后即可退出", "Finish or pause photo sync before quitting.")
+            if !window.isVisible { restoreWorkspace() }
             return .terminateCancel
         }
         return model.shutdown { sender.reply(toApplicationShouldTerminate: true) } ? .terminateNow : .terminateLater
@@ -118,10 +120,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let sidebar = view.addItem(withTitle: ui("切换侧栏", "Toggle sidebar"), action: #selector(toggleSidebar), keyEquivalent: "s")
         sidebar.target = self
         sidebar.keyEquivalentModifierMask = [.control,.command]
+        view.addItem(withTitle: ui("刷新当前页面", "Refresh Current Page"), action: #selector(refreshPage), keyEquivalent: "r").target = self
         let device = addMenu(ui("设备", "Device"))
         device.addItem(withTitle: ui("打开投屏", "Open Mirror"), action: #selector(startMirror), keyEquivalent: "p").target = self
         device.addItem(withTitle: ui("结束投屏", "Stop mirroring"), action: #selector(stopMirror), keyEquivalent: ".").target = self
-        device.addItem(withTitle: ui("立即同步", "Sync Now"), action: #selector(sync), keyEquivalent: "r").target = self
+        let syncItem = device.addItem(withTitle: ui("同步到照片", "Sync to Photos"), action: #selector(sync), keyEquivalent: "r")
+        syncItem.keyEquivalentModifierMask = [.command, .shift]
+        syncItem.target = self
         let windows = addMenu(ui("窗口", "Window"))
         windows.addItem(withTitle: ui("最小化", "Minimise"), action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         windows.addItem(withTitle: ui("关闭", "Close"), action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
@@ -144,20 +149,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @objc func selectPage(_ item: NSMenuItem) { model.selectPage(Page.allCases[item.tag]) }
     @objc func startMirror() { model.action("start") }
     @objc func stopMirror() { model.action("stop") }
-    @objc func sync() { model.action("sync") }
+    @objc func refreshPage() { model.refresh(model.page) }
+    @objc func sync() { model.syncPhotos() }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        guard !model.transferring else { return false }
         let state = model.status
         switch item.action {
-        case #selector(NSText.copy(_:)): return window.isKeyWindow && !model.showingHelp && model.page == .gallery && state.online
+        case #selector(NSText.copy(_:)): return !model.transferring && window.isKeyWindow && !model.showingHelp && model.page == .gallery && state.online
         case #selector(selectPage(_:)):
             item.state = !model.showingHelp && model.page == Page.allCases[item.tag] ? .on : .off
             return item.tag == 0 || state.online
-        case #selector(startMirror): return state.canProject
+        case #selector(refreshPage): return !model.showingHelp && model.page != .mirror
+        case #selector(startMirror): return state.canProject && (!model.transferring || state.inSession)
         case #selector(stopMirror): return state.inSession
         case #selector(sync):
-            item.title = state.syncing ? ui("暂停同步", "Pause Sync") : ui("立即同步", "Sync Now")
+            item.title = state.syncTitle
             return state.supported
         default: return true
         }

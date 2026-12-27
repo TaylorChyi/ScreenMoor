@@ -136,7 +136,7 @@ final class PhotoSync {
             if (!active.getAsBoolean()) return "同步已暂停";
             boolean ask = shouldPrompt(ROOT, serial, skipped > 0, manual);
             if (status.equals("undetermined")) {
-                if (!ask) return pending.isEmpty() ? "无新增" : "按 ⌘R 授权访问 Apple 照片以继续同步";
+                if (!ask) return pending.isEmpty() ? "无新增" : "按 ⇧⌘R 授权访问 Apple 照片以继续同步";
                 bridge.send(true);
             }
             while (true) {

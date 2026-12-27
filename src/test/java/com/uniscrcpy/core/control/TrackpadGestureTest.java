@@ -44,6 +44,13 @@ class TrackpadGestureTest {
     }
 
     @Test
+    void horizontalDragFollowsDeltaAndReleasesAtLastPosition() throws Exception {
+        gesture.begin();
+        gesture.move(600, 1400, 1272, 2860, -80, true);
+        expect("touchDown:600,1400", "touchMove:520,1400", "touchUp:520,1400");
+    }
+
+    @Test
     void slowDeviceCoalescesFractionalMovesAndReversalWithoutReplayingOldSteps() throws Exception {
         var unblock = new CountDownLatch(1);
         onMove = () -> {

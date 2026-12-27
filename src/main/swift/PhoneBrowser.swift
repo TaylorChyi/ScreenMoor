@@ -78,44 +78,7 @@ private func chosenFiles() -> [URL] {
     return panel.runModal() == .OK ? panel.urls : []
 }
 
-final class MediaFilePromise: NSObject {
-    let asset: MediaAsset
-    let write: @MainActor (URL) async throws -> Void
 
-    init(_ asset: MediaAsset, write: @escaping @MainActor (URL) async throws -> Void) {
-        self.asset = asset
-        self.write = write
-    }
-
-    func provider() -> NSItemProvider {
-        let type = UTType(filenameExtension: (asset.name as NSString).pathExtension) ?? .data
-        let provider = NSItemProvider()
-        provider.suggestedName = asset.name
-        provider.registerFileRepresentation(forTypeIdentifier: type.identifier, fileOptions: [], visibility: .all) { completion in
-            let progress = Progress(totalUnitCount: 1)
-            Task { @MainActor in
-                let directory = Scratch.location()
-                do {
-                    guard !progress.isCancelled, DesktopModel.validFileComponent(self.asset.name) else { throw CancellationError() }
-                    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
-                                                            attributes: [.posixPermissions: 0o700])
-                    defer { try? FileManager.default.removeItem(at: directory) }
-                    try Scratch.checkSpace(self.asset.size)
-                    let target = directory.appendingPathComponent(self.asset.name)
-                    try await self.write(target)
-                    guard !progress.isCancelled else { throw CancellationError() }
-                    // NSItemProvider copies the representation before completion returns.
-                    completion(target, false, nil)
-                } catch {
-                    completion(nil, false, error)
-                }
-                progress.completedUnitCount = 1
-            }
-            return progress
-        }
-        return provider
-    }
-}
 
 @MainActor
 final class PreviewStore {
@@ -253,6 +216,21 @@ struct GallerySelection {
         return indices.compactMap { items.indices.contains($0) ? items[$0] : nil }
     }
 
+    func dragIndices(from index: Int) -> IndexSet {
+        indices.contains(index) ? indices : IndexSet(integer: index)
+    }
+
+    // Preview navigation must never change what Save, Copy or Drag will use on return.
+    mutating func remap(from old: [MediaAsset], to new: [MediaAsset]) {
+        guard !indices.isEmpty else { return }
+        let ids = Set(indices.compactMap { old.indices.contains($0) ? old[$0].id : nil })
+        let focus = current.flatMap { old.indices.contains($0) ? old[$0].id : nil }
+        let start = anchor.flatMap { old.indices.contains($0) ? old[$0].id : nil }
+        indices = IndexSet(new.indices.filter { ids.contains(new[$0].id) })
+        current = indices.first { new[$0].id == focus } ?? indices.last
+        anchor = indices.first { new[$0].id == start } ?? current
+    }
+
     mutating func select(_ index: Int, modifiers: NSEvent.ModifierFlags = []) {
         if modifiers.contains(.shift), let anchor {
             if !modifiers.contains(.command) { indices.removeAll() }
@@ -283,6 +261,22 @@ struct GallerySelection {
     }
 }
 
+// Retained only for this USB session. Do not keep an invisible gallery view playing or
+// loading thumbnails, and never restore a selection against another phone's indices.
+final class GalleryVisit {
+    var album = "全部相册"
+    var kind = "全部类型"
+    var zoom = 0
+    var selection = GallerySelection()
+    var assets: [MediaAsset] = []
+    var position = GalleryPosition()
+}
+
+final class GalleryPosition {
+    var offset: CGFloat = 0
+    var ratios: [Int: CGFloat] = [:]
+}
+
 private struct GalleryWaterfall: View {
     let model: DesktopModel
     let animatePreviews: Bool
@@ -292,21 +286,24 @@ private struct GalleryWaterfall: View {
     let reveal: Int?
     let click: (Int, NSEvent.ModifierFlags, Int) -> Void
     let deselect: () -> Void
-    let drag: (MediaAsset) -> NSItemProvider
+    let position: GalleryPosition
+    let drag: (Int) -> [NSFilePromiseProvider]
     @State private var ratios: [Int: CGFloat] = [:]
 
     var body: some View {
         GeometryReader { bounds in
-            let layout = GalleryLayout(width: bounds.size.width, count: assets.count, ratios: ratios, zoom: zoom)
-            GalleryViewport(layout: layout, height: bounds.size.height, cursor: reveal, deselect: deselect) { index in
+            let layout = GalleryLayout(width: bounds.size.width, count: assets.count, ratios: ratios.isEmpty ? position.ratios : ratios, zoom: zoom)
+            GalleryViewport(layout: layout, height: bounds.size.height, cursor: reveal, position: position, deselect: deselect) { index in
                 GalleryTile(model: model, asset: assets[index], animate: animatePreviews,
                             selected: selection.indices.contains(index),
                             click: { click(index, $0, $1) }, measured: { size in
                     guard size.width > 0, size.height > 0 else { return }
                     let ratio = size.height / size.width
+                    if ratios.isEmpty { ratios = position.ratios }
                     if ratios[index] != ratio { ratios[index] = ratio }
-                }, drag: { drag(assets[index]) })
+                }, drag: { drag(index) })
             }
+            .onDisappear { if !ratios.isEmpty { position.ratios = ratios } }
         }
     }
 }
@@ -323,6 +320,7 @@ private struct GalleryViewport<Tile: View>: View {
     let layout: GalleryLayout
     let height: CGFloat
     let cursor: Int?
+    let position: GalleryPosition
     let deselect: () -> Void
     let tile: (Int) -> Tile
     @State private var firstVisible = 0
@@ -345,6 +343,12 @@ private struct GalleryViewport<Tile: View>: View {
             .padding(.bottom, 24)
         }
         .scrollPosition($scrollPosition)
+        .onAppear {
+            if position.offset > 0 { scrollPosition.scrollTo(y: position.offset) }
+        }
+        .onScrollGeometryChange(for: CGFloat.self) { max(0, $0.visibleRect.minY) } action: { _, y in
+            position.offset = y
+        }
         .onChange(of: cursor) { _, index in
             guard let index, layout.frames.indices.contains(index) else { return }
             let frame = layout.frames[index]
@@ -370,17 +374,63 @@ private struct GalleryViewport<Tile: View>: View {
     }
 }
 
-// Read the actual mouse-down event, so a single click selects immediately
-// without waiting out the system's double-click interval.
+// Defer collapsing a multiple selection until mouse-up. AppKit needs one promise
+// per file, even for selected tiles that are currently outside the viewport.
 private struct GalleryClick: NSViewRepresentable {
+    let selected: Bool
     let click: (NSEvent.ModifierFlags, Int) -> Void
+    let drag: () -> [NSFilePromiseProvider]
 
-    final class HitArea: NSView {
-        var click: ((NSEvent.ModifierFlags, Int) -> Void)?
-        override func mouseDown(with event: NSEvent) { click?(event.modifierFlags, event.clickCount) }
+    final class HitArea: NSView, NSDraggingSource {
+        var tile: GalleryClick?
+        private var origin: NSPoint?
+        private var deferredClick = false
+
+        override func mouseDown(with event: NSEvent) {
+            origin = event.locationInWindow
+            deferredClick = tile?.selected == true && event.clickCount == 1 &&
+                event.modifierFlags.intersection([.command, .shift]).isEmpty
+            if !deferredClick { tile?.click(event.modifierFlags, event.clickCount) }
+        }
+
+        override func mouseUp(with event: NSEvent) {
+            if deferredClick { tile?.click([], 1) }
+            origin = nil
+            deferredClick = false
+        }
+
+        override func mouseDragged(with event: NSEvent) {
+            guard let start = origin, hypot(event.locationInWindow.x - start.x,
+                                            event.locationInWindow.y - start.y) >= 4 else { return }
+            origin = nil
+            deferredClick = false
+            guard let promises = tile?.drag(), !promises.isEmpty else { return }
+            let point = convert(event.locationInWindow, from: nil)
+            let count = promises.count
+            let badge = NSImage(size: NSSize(width: 92, height: 46), flipped: false) { rect in
+                NSColor.controlAccentColor.setFill()
+                NSBezierPath(roundedRect: rect.insetBy(dx: 1, dy: 1), xRadius: 14, yRadius: 14).fill()
+                let title = "\(count)" as NSString
+                let style: [NSAttributedString.Key: Any] = [.font: NSFont.boldSystemFont(ofSize: 17),
+                                                            .foregroundColor: NSColor.white]
+                let size = title.size(withAttributes: style)
+                title.draw(at: NSPoint(x: rect.midX - size.width / 2, y: rect.midY - size.height / 2),
+                           withAttributes: style)
+                return true
+            }
+            let items = promises.map { promise in
+                let item = NSDraggingItem(pasteboardWriter: promise)
+                item.setDraggingFrame(NSRect(origin: point, size: badge.size), contents: badge)
+                return item
+            }
+            beginDraggingSession(with: items, event: event, source: self).draggingFormation = .none
+        }
+
+        func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext)
+            -> NSDragOperation { context == .outsideApplication ? .copy : [] }
     }
     func makeNSView(context: Context) -> HitArea { HitArea() }
-    func updateNSView(_ view: HitArea, context: Context) { view.click = click }
+    func updateNSView(_ view: HitArea, context: Context) { view.tile = self }
 }
 
 let galleryMediaShape = RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -469,7 +519,7 @@ private struct GalleryTile: View {
     let selected: Bool
     let click: (NSEvent.ModifierFlags, Int) -> Void
     let measured: (CGSize) -> Void
-    let drag: () -> NSItemProvider
+    let drag: () -> [NSFilePromiseProvider]
     @State private var image: NSImage?
     @State private var readingTile = false
 
@@ -503,7 +553,7 @@ private struct GalleryTile: View {
             if selected {
                 GallerySelectionBorder(ink: Ink(dark: scheme == .dark))
             }
-            GalleryClick(click: click)
+            GalleryClick(selected: selected, click: click, drag: drag)
         }
         .help("\(asset.album) / \(asset.name) · \(asset.date.formatted(date: .long, time: .omitted)) · \(formattedSize(asset.size))")
         .accessibilityElement(children: .ignore)
@@ -512,7 +562,6 @@ private struct GalleryTile: View {
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction { click([], 1) }
         .accessibilityAction(named: ui("打开", "Open")) { click([], 2) }
-        .onDrag(drag)
         .task(id: asset.id) {
             guard asset.canPreview else { return }
             readingTile = image == nil
@@ -598,6 +647,7 @@ struct GalleryPage: View {
     @FocusState private var focused: Bool
     @State private var assets: [MediaAsset] = []
     @State private var selection = GallerySelection()
+    @State private var beforeClick = GallerySelection()
     @State private var album = "全部相册"
     @State private var openAlbums: AlbumMenuSelection?
     @State private var kind = "全部类型"
@@ -605,7 +655,11 @@ struct GalleryPage: View {
     @State private var loading = true
     @State private var refreshing = false
     @State private var error: String?
-    @State private var previewing = false
+    @State private var previewIndex: Int?
+    private var previewing: Bool {
+        get { previewIndex != nil }
+        nonmutating set { previewIndex = newValue ? selection.current : nil }
+    }
     @State private var reveal: Int?
     @State private var zoom = 0
     @State private var compact = false
@@ -614,6 +668,19 @@ struct GalleryPage: View {
     @State private var photoTarget: (session: UUID, album: String)?
     @State private var preparing = false
     @State private var dropTargeted = false
+
+    private let visit: GalleryVisit
+
+    init(model: DesktopModel, refreshID: UUID) {
+        self.model = model
+        self.refreshID = refreshID
+        visit = model.galleryVisit
+        _assets = State(initialValue: visit.assets)
+        _album = State(initialValue: visit.album)
+        _kind = State(initialValue: visit.kind)
+        _zoom = State(initialValue: visit.zoom)
+        _selection = State(initialValue: visit.selection)
+    }
 
     private var canImport: Bool {
         model.status.online && !loading && error == nil && !model.transferring && !preparing
@@ -708,8 +775,8 @@ struct GalleryPage: View {
 
     private var importMenu: some View {
         let target = GalleryImport.destination(album)
-        return MenuTrigger(title: ui("导入", "Import"), pinnedCount: 2) {
-            var choices = [
+        return MenuTrigger(title: ui("发到手机", "Send to Phone"), pinnedCount: 2) {
+            [
                 MenuChoice(title: ui("从照片图库选取…", "Choose from Photos…"), icon: "photo.on.rectangle") {
                     photoTarget = (model.cacheID, target)
                     showingPhotos = true
@@ -719,31 +786,21 @@ struct GalleryPage: View {
                     let panel = NSOpenPanel()
                     panel.allowedContentTypes = GalleryImport.types
                     panel.allowsMultipleSelection = true
-                    panel.prompt = ui("导入", "Import")
+                    panel.prompt = ui("发到手机", "Send to Phone")
                     panel.message = ui("导入到手机相册「\(target)」", "Import to “\(target)” on your phone")
                     guard panel.runModal() == .OK else { return }
                     let urls = panel.urls
                     Task { await importImages(urls, to: target, session: session) }
                 }
             ]
-            if model.status.supported {
-                let title = model.status.syncing
-                    ? ui("正在同步到 Apple 照片", "Syncing to Apple Photos")
-                    : ui("同步全部新增项目到 Apple 照片", "Sync all new items to Apple Photos")
-                choices.append(MenuChoice(title: title, icon: "arrow.triangle.2.circlepath", busy: model.status.syncing) {
-                    if !model.status.syncing { model.action("sync-if-idle") }
-                })
-            }
-            return choices
         } label: {
             HStack(spacing: 7) {
-                Label(ui("导入", "Import"), systemImage: "square.and.arrow.up")
+                Label(ui("发到手机", compact ? "Send" : "Send to Phone"), systemImage: "square.and.arrow.up")
                 Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold)).foregroundStyle(ink.muted)
             }
         }
         .buttonStyle(WorkspaceAction())
-        .help([ui("导入到手机相册「\(target)」", "Import to “\(target)” on your phone"),
-               model.status.supported ? model.status.galleryImportHint : ""].filter { !$0.isEmpty }.joined(separator: "\n"))
+        .help(ui("发到手机相册「\(target)」", "Send to “\(target)” on your phone"))
         .disabled(!canImport)
     }
 
@@ -796,7 +853,7 @@ struct GalleryPage: View {
 
     var body: some View {
         let items = filtered
-        let preview = previewing ? selection.current.flatMap { items.indices.contains($0) ? $0 : nil } : nil
+        let preview = previewIndex.flatMap { items.indices.contains($0) ? $0 : nil }
         VStack(spacing: 0) {
             if let preview {
                 previewToolbar(items[preview], index: preview, count: items.count)
@@ -814,11 +871,9 @@ struct GalleryPage: View {
                     GalleryWaterfall(model: model, animatePreviews: model.workspaceVisible && preview == nil,
                                      assets: items, zoom: zoom, selection: selection,
                                      reveal: reveal, click: click, deselect: { selection = GallerySelection() },
-                                     drag: { asset in
-                                         let session = model.cacheID
-                                         return MediaFilePromise(asset) { url in
-                                             try await model.copyAsset(asset, to: url, session: session)
-                                         }.provider()
+                                     position: visit.position, drag: { index in
+                                         guard !model.transferring else { return [] }
+                                         return model.dragOriginals(selection.dragIndices(from: index), in: items)
                                      })
                         .id(galleryID)
                         .opacity(preview == nil ? 1 : 0)
@@ -846,6 +901,9 @@ struct GalleryPage: View {
                            value: dropTargeted && canImport)
             }
             .onDrop(of: [UTType.fileURL.identifier], isTargeted: $dropTargeted, perform: acceptDrop)
+            if model.status.supported {
+                PhotoSyncRow(model: model, ink: ink).padding(.horizontal, 24).padding(.vertical, 10)
+            }
         }
         .photosPicker(isPresented: $showingPhotos, selection: $pickedPhotos,
                       matching: .images, preferredItemEncoding: .current)
@@ -864,6 +922,13 @@ struct GalleryPage: View {
             return $0.size.width < breakpoint + (sidebar ? 0 : SidebarToggle.extraInset)
         } action: { compact = $0 }
         .focusable().focusEffectDisabled().focused($focused)
+        .onDisappear {
+            visit.album = album
+            visit.kind = kind
+            visit.selection = selection
+            visit.assets = assets
+            visit.zoom = zoom
+        }
         .onReceive(model.galleryCopy) { copyOriginals(items) }
         .onKeyPress { event in
             handle(event.key, modifiers: event.modifiers, count: items.count)
@@ -876,22 +941,32 @@ struct GalleryPage: View {
     }
 
     private func click(_ index: Int, modifiers: NSEvent.ModifierFlags, count: Int) {
-        guard !model.transferring else { return }
         focused = true
         reveal = nil
-        selection.select(index, modifiers: modifiers)
-        if count == 2 && selection.current == index { previewing = true }
+        if count == 2 {
+            if beforeClick.indices.count > 1 { selection = beforeClick }
+            previewIndex = index
+        } else {
+            beforeClick = selection
+            selection.select(index, modifiers: modifiers)
+        }
     }
 
     private func move(_ direction: Int, count: Int, extend: Bool = false) {
         focused = true
+        if let previewIndex {
+            let next = previewIndex + direction
+            if (0..<count).contains(next) { self.previewIndex = next }
+            return
+        }
         selection.move(direction, count: count, extend: extend)
         reveal = selection.current
     }
 
     private func copyOriginals(_ items: [MediaAsset]) {
         guard !loading, error == nil, !model.transferring else { return }
-        let originals = selection.originals(in: items, previewing: previewing)
+        let originals = previewIndex.flatMap { items.indices.contains($0) ? [items[$0]] : nil }
+            ?? selection.originals(in: items, previewing: false)
         guard !originals.isEmpty else { return }
         let session = model.cacheID
         let change = NSPasteboard.general.changeCount
@@ -899,7 +974,7 @@ struct GalleryPage: View {
     }
 
     private func handle(_ key: KeyEquivalent, modifiers: EventModifiers, count: Int) -> KeyPress.Result {
-        guard !model.transferring, !loading, error == nil, count > 0 else { return .ignored }
+        guard !loading, error == nil, count > 0 else { return .ignored }
         switch key {
         case .space, .return:
             guard selection.current != nil else { return .ignored }
@@ -921,7 +996,9 @@ struct GalleryPage: View {
         selection = GallerySelection()
         openAlbums = nil
         previewing = false
+        beforeClick = GallerySelection()
         reveal = nil
+        visit.position = GalleryPosition()
         galleryID = UUID()
     }
 
@@ -958,9 +1035,21 @@ struct GalleryPage: View {
     private func display(_ updated: [MediaAsset]) {
         // The bridge already orders by descending timestamp, then name.
         guard updated != assets else { return }
+        let previous = filtered
+        let previewID = previewIndex.flatMap { previous.indices.contains($0) ? previous[$0].id : nil }
         assets = updated
         if !albums.contains(album) { album = "全部相册" }
-        resetGallery()
+        if previous.isEmpty {
+            resetGallery()
+        } else {
+            let next = filtered
+            selection.remap(from: previous, to: next)
+            previewIndex = previewID.flatMap { id in next.firstIndex { $0.id == id } }
+            let oldOffset = visit.position.offset
+            visit.position = GalleryPosition()
+            visit.position.offset = oldOffset
+            galleryID = UUID()
+        }
     }
 
     private func saveOriginals(_ items: [MediaAsset]) -> some View {
@@ -980,7 +1069,7 @@ struct GalleryPage: View {
         }
         return HStack(spacing: 0) {
             Button(action: saveDefault) {
-                Label(ui("保存原件", compact ? "Save" : "Save originals"), systemImage: "square.and.arrow.down")
+                Label(ui("存到 Mac", compact ? "Save" : "Save to Mac"), systemImage: "square.and.arrow.down")
                     .padding(.horizontal, 12).frame(height: 34).contentShape(Rectangle())
             }
             .help(destination).accessibilityLabel(destination)
@@ -1005,11 +1094,11 @@ struct GalleryPage: View {
 
     private func importPhotos(_ photos: [PhotosPickerItem], to target: String, session: UUID) async {
         defer { if session == model.cacheID { model.preparingPhotos = nil } }
-        let directory = Scratch.location()
+        let staged = StagedPhotos()
+        let directory = staged.directory
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
                                                     attributes: [.posixPermissions: 0o700])
-            defer { try? FileManager.default.removeItem(at: directory) }
             var urls: [URL] = []
             for photo in photos {
                 guard session == model.cacheID else { throw DesktopError(ui("手机连接已改变", "Phone connection changed")) }
@@ -1023,11 +1112,11 @@ struct GalleryPage: View {
                 urls.append(url)
             }
             if session == model.cacheID { model.preparingPhotos = nil }
-            await importImages(urls, to: target, session: session)
+            await importImages(urls, to: target, session: session, staged: staged)
         } catch { model.notice = error.localizedDescription }
     }
 
-    private func importImages(_ urls: [URL], to target: String, session: UUID) async {
+    private func importImages(_ urls: [URL], to target: String, session: UUID, staged: StagedPhotos? = nil) async {
         guard !urls.isEmpty else { return }
         guard session == model.cacheID, model.status.online else {
             model.notice = ui("手机连接已改变", "Phone connection changed")
@@ -1037,8 +1126,7 @@ struct GalleryPage: View {
             model.notice = ui("请等待当前传输完成后再导入", "Wait for the current transfer before importing")
             return
         }
-        await model.uploadGallery(urls, to: target)
-        if session == model.cacheID { await refresh() }
+        await model.uploadGallery(urls, to: target, staged: staged)
     }
 
     private func acceptDrop(_ providers: [NSItemProvider]) -> Bool {
@@ -1147,6 +1235,13 @@ struct FileListing {
     }
 }
 
+final class FileVisit {
+    var history = FileHistory()
+    var location = ""
+    var scrollY: CGFloat = 0
+    var sort: NSSortDescriptor?
+}
+
 struct FileHistory {
     struct Visit {
         var folder = ""
@@ -1164,6 +1259,7 @@ struct FileHistory {
     mutating func open(_ folder: String) {
         guard folder != current.folder else { return }
         previous.append(current)
+        if previous.count > 64 { previous.removeFirst() }
         next.removeAll()
         let parts = current.parts
         let depth = folder.split(separator: "/").count
@@ -1295,6 +1391,14 @@ struct FilesPage: View {
     @State private var preview: FilePreview?
     @State private var previewURL: URL?
     @FocusState private var searching: Bool
+    private let visit: FileVisit
+
+    init(model: DesktopModel, refreshID: UUID) {
+        self.model = model
+        self.refreshID = refreshID
+        visit = model.fileVisit
+        _history = State(initialValue: visit.history)
+    }
 
     private var ink: Ink { Ink(dark: scheme == .dark) }
     private var folder: String { history.current.folder }
@@ -1322,9 +1426,11 @@ struct FilesPage: View {
                               deleting = files
                           } else { apply(edit) }
                       }, newFolder: newFolder, quickLook: quickLook, showMenu: { fileMenu = $0 },
-                      copyNotice: { if session == model.cacheID { model.notice = $0 } })
+                      copyNotice: { if session == model.cacheID { model.notice = $0 } },
+                      busy: model.transferring, visit: visit)
                 .workspaceMenu(fileMenu) { fileMenu = nil }
                 .onChange(of: loading) { fileMenu = nil }
+                .onChange(of: model.transferring) { fileMenu = nil }
                 .onChange(of: session) { fileMenu = nil; cancelPreview() }
                 .onChange(of: source) { fileMenu = nil }
                 .onDisappear { fileMenu = nil }
@@ -1374,7 +1480,10 @@ struct FilesPage: View {
         .onChange(of: selected) {
             if let previewItem, selected != [previewItem.id] { cancelPreview() }
         }
-        .onDisappear { cancelPreview() }
+        .onDisappear {
+            visit.history = history
+            cancelPreview()
+        }
     }
 
     private var usbFileGuide: some View {
@@ -1439,7 +1548,7 @@ struct FilesPage: View {
             ViewThatFits(in: .horizontal) {
                 actions(downloads).fixedSize()
                 actions(downloads).labelStyle(.iconOnly)
-            }
+            }.disabled(model.transferring)
         }
     }
 
@@ -1625,7 +1734,7 @@ struct FilesPage: View {
 
     private func save(_ files: [PhoneFile]) {
         let from = folder, session = model.cacheID
-        guard !files.isEmpty, !files.contains(where: \.directory), let destination = chosenFolder() else { return }
+        guard !model.transferring, !files.isEmpty, !files.contains(where: \.directory), let destination = chosenFolder() else { return }
         Task {
             guard session == model.cacheID else { return }
             await model.download(files, from: from, to: destination)
@@ -1640,6 +1749,7 @@ struct FilesPage: View {
     }
 
     private func newFolder() {
+        guard !model.transferring else { return }
         let base = ui("未命名文件夹", "untitled folder")
         var name = base, suffix = 2
         let names = Set(entries.map(\.name))
@@ -1681,13 +1791,12 @@ struct FilesPage: View {
     }
 
     private func receive(_ urls: [URL], _ target: PhoneFile?) {
-        guard !urls.isEmpty else { return }
+        guard !model.transferring, !urls.isEmpty else { return }
         let to = target.map { history.current.child($0.name) } ?? folder
         let session = model.cacheID
         Task {
             guard session == model.cacheID else { return }
             await model.upload(urls, to: to)
-            if session == model.cacheID && to == folder { await refresh() }
         }
     }
 }

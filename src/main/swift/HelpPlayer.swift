@@ -194,7 +194,7 @@ private struct HelpScene: View {
         case .replug: ui("拔线重连，再选「传输文件」。", "Reconnect the cable and choose File transfer.")
         case .offline: ui("只接一台手机。解锁后允许 USB 调试。", "Connect one phone, unlock it and allow USB debugging.")
         case .latest: ui("刷新不会导入照片。仅存云端或隐藏的项目可能不显示。", "Refreshing does not import photos. Hidden or cloud-only items may be missing.")
-        case .sync: ui("在「导入」中同步全部相册，新增原件存入「华为手机」。", "Use Import to sync all albums. New originals go to the Huawei Phone album.")
+        case .sync: ui("点「同步到照片」，全部相册的新增原件存入「华为手机」。", "Click Sync to Photos for all albums. New originals go to the Huawei Phone album.")
         case .library: ui("接入系统图库所在的硬盘，允许完整访问「照片」。将图库完整路径写入", "Connect the drive and allow full Photos access. Save the library path in")
         case .copies: ui("已导入的原件会跳过。删除只影响当前设备。", "Previously imported originals are skipped. Deletions stay on one device.")
         case .stream: ui("支持的视频可直接播放。其他需完整下载的文件超过 64 MB 时，先存到 Mac。", "Supported videos stream directly. Save other files over 64 MB to your Mac if a full copy is needed.")
@@ -695,11 +695,11 @@ private struct HelpScene: View {
             VStack(spacing: 8) {
                 HStack {
                     Text(demo == .sync ? ui("全部相册", "All albums") : ui("小猫", "Cats")).bold()
-                    if demo == .sync { key("⌘R") }
-                    else { command(ui("导入", "Import"), icon: "square.and.arrow.up", pointing: frame == 0) }
+                    if demo == .sync { key("⇧⌘R") }
+                    else { command(ui("发到手机", "Send to Phone"), icon: "square.and.arrow.up", pointing: frame == 0) }
                 }
                 if frame < 2 {
-                    key(demo == .sync ? ui("同步全部新增项目到 Apple 照片", "Sync all new items to Apple Photos") : ui("从 Finder 选取…", "Choose from Finder…"), pressed: frame == 1)
+                    key(demo == .sync ? ui("同步到照片", "Sync to Photos") : ui("从 Finder 选取…", "Choose from Finder…"), pressed: frame == 1)
                         .minimumScaleFactor(0.82).lineLimit(1)
                 } else {
                     HStack {
@@ -720,7 +720,7 @@ private struct HelpScene: View {
                 Text(frame == 0 && browsing ? ui("全部相册", "All albums") : ui("小猫", "Cats")).bold()
                 Image(systemName: "chevron.down").font(.caption)
                 if browsing { key(["⌘2", ui("空格", "Space"), "←  →", "→", "Esc"][frame]) }
-                else { command(ui("保存原件", "Save originals"), icon: "square.and.arrow.down", pointing: frame == 3) }
+                else { command(ui("存到 Mac", "Save to Mac"), icon: "square.and.arrow.down", pointing: frame == 3) }
             }.frame(height: 26)
             ZStack {
                 HStack(spacing: 6) {

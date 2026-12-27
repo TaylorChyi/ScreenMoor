@@ -25,6 +25,7 @@ class TextInjectorTest {
     /** 记录 shell 调用的假 hdc（shell 全部覆写，runner 永不触发）。 */
     private static class RecordingHdc extends HdcClient {
         final ConcurrentLinkedQueue<String> commands = new ConcurrentLinkedQueue<>();
+        String result = "OK";
 
         RecordingHdc() {
             super(Path.of("/fake/hdc"));
@@ -33,7 +34,7 @@ class TextInjectorTest {
         @Override
         public String shell(String sn, String command, long timeoutSec) {
             commands.add(command);
-            return "OK";
+            return result;
         }
     }
 
@@ -41,6 +42,22 @@ class TextInjectorTest {
         TextInjector injector = new TextInjector(hdc, "SN99");
         injector.setAnchor(x, y);
         return injector;
+    }
+
+    @Test
+    void injectionResultWaitsForDeviceAndReportsFailures() throws Exception {
+        RecordingHdc hdc = new RecordingHdc();
+        try (TextInjector injector = newInjector(hdc, 100, 200)) {
+            assertThat(injector.injectNowResult("hello").toCompletableFuture().get(2, TimeUnit.SECONDS))
+                    .isTrue();
+            hdc.result = "[Fail] no input";
+            assertThat(injector.injectNowResult("again").toCompletableFuture().get(2, TimeUnit.SECONDS))
+                    .isFalse();
+        }
+        try (TextInjector injector = new TextInjector(hdc, "SN99")) {
+            assertThat(injector.injectNowResult("no anchor").toCompletableFuture().get(2, TimeUnit.SECONDS))
+                    .isFalse();
+        }
     }
 
     @Test

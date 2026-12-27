@@ -11,6 +11,8 @@ import org.slf4j.LoggerFactory;
 
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.DoubleSupplier;
 
 /**
@@ -43,9 +45,43 @@ public final class InputForwarder {
 
     private boolean pressing;
     private MouseButton pressingButton;
-    private long lastMoveMs;
+    private DragFrame drag;
+
+    // Keep just the newest position while the device is busy. Each press owns
+    // its frame so a queued task cannot move a subsequent touch.
+    private final class DragFrame implements Runnable {
+        final MouseButton button;
+        final AtomicReference<int[]> latest = new AtomicReference<>();
+        long nextFrame;
+
+        DragFrame(MouseButton button) { this.button = button; }
+
+        void offer(int[] point) {
+            if (latest.getAndSet(point) != null) return;
+            activityHook.run();
+            long now = System.nanoTime();
+            long wait = Math.max(0, nextFrame - now);
+            nextFrame = now + wait + TimeUnit.MILLISECONDS.toNanos(MOVE_MIN_INTERVAL_MS);
+            controlExecutor.schedule(this, wait, TimeUnit.NANOSECONDS);
+        }
+
+        @Override public void run() {
+            int[] p = latest.getAndSet(null);
+            if (p == null) return;
+            try {
+                if (button == MouseButton.PRIMARY) controller.touchMove(p[0], p[1]);
+                else controller.mouseMove(buttonName(button), p[0], p[1]);
+            } catch (RuntimeException ex) {
+                log.warn("drag failed: {}", ex.toString());
+            }
+        }
+    }
     private enum ScrollPhase { IDLE, ACTIVE, CANCELLED }
+    private enum ScrollAxis { UNDECIDED, VERTICAL, HORIZONTAL }
     private ScrollPhase scrollPhase = ScrollPhase.IDLE;
+    private ScrollAxis scrollAxis = ScrollAxis.UNDECIDED;
+    private double scrollX, scrollY;
+    private long lastTouchScrollNs;
     /**
      * 基准自愈开关（Android mapperFollowsFrame=true）：开启时最新帧几何同时用于
      * 校正 mapper 尺寸基准（折叠屏展开/收起切换显示分辨率——渲染停顿期 frameHook
@@ -64,6 +100,11 @@ public final class InputForwarder {
     private java.util.function.BiConsumer<Integer, Integer> touchListener;
     /** 输入活动钩子（看门狗"输入预言机"：有注入却画面不变 → 流真死）；可空。 */
     private Runnable activityHook = () -> { };
+    private java.util.function.BooleanSupplier scrollGuard = () -> false;
+
+    public void setScrollGuard(java.util.function.BooleanSupplier guard) {
+        scrollGuard = guard == null ? () -> false : guard;
+    }
 
     /** 注册触摸按下监听（设备坐标），用于键盘/粘贴注入的焦点锚点。 */
     public void setTouchListener(java.util.function.BiConsumer<Integer, Integer> listener) {
@@ -100,15 +141,21 @@ public final class InputForwarder {
         node.setOnMouseReleased(this::onReleased);
         node.setOnScrollStarted(e -> {
             scrollPhase = ScrollPhase.ACTIVE;
+            scrollAxis = ScrollAxis.UNDECIDED;
+            scrollX = scrollY = 0;
             trackpad.begin();
-            if (e.getDeltaY() != 0) onScroll(e);
+            if (e.getDeltaX() != 0 || e.getDeltaY() != 0) onScroll(e);
         });
-        node.setOnScrollFinished(e -> scrollPhase = ScrollPhase.IDLE);
+        node.setOnScrollFinished(e -> {
+            scrollPhase = ScrollPhase.IDLE;
+            scrollAxis = ScrollAxis.UNDECIDED;
+        });
         node.setOnScroll(this::onScroll);
     }
 
     public CompletableFuture<Void> cancelScroll() {
         if (scrollPhase == ScrollPhase.ACTIVE) scrollPhase = ScrollPhase.CANCELLED;
+        scrollAxis = ScrollAxis.UNDECIDED;
         return trackpad.cancel();
     }
 
@@ -138,6 +185,7 @@ public final class InputForwarder {
         cancelScroll();
         pressing = true;
         pressingButton = e.getButton();
+        drag = new DragFrame(pressingButton);
         int[] p = map(e);
         if (touchListener != null) {
             touchListener.accept(p[0], p[1]);
@@ -169,19 +217,7 @@ public final class InputForwarder {
         if (pressingButton == MouseButton.SECONDARY || pressingButton == MouseButton.MIDDLE) {
             return; // 语义键单发，不跟拖拽
         }
-        long now = System.currentTimeMillis();
-        if (now - lastMoveMs < MOVE_MIN_INTERVAL_MS) {
-            return;
-        }
-        lastMoveMs = now;
-        int[] p = map(e);
-        submit(p, () -> {
-            if (pressingButton == MouseButton.PRIMARY) {
-                controller.touchMove(p[0], p[1]);
-            } else {
-                controller.mouseMove(buttonName(pressingButton), p[0], p[1]);
-            }
-        });
+        drag.offer(map(e));
     }
 
     private void onReleased(MouseEvent e) {
@@ -196,7 +232,9 @@ public final class InputForwarder {
         log.debug("mouse {} released scene=({},{}) -> device=({},{})",
                 e.getButton(), e.getX(), e.getY(), p[0], p[1]);
         MouseButton btn = pressingButton;
+        DragFrame finalMove = drag;
         submit(p, () -> {
+            finalMove.run();
             if (btn == MouseButton.PRIMARY) {
                 controller.touchUp(p[0], p[1]);
             } else {
@@ -206,22 +244,43 @@ public final class InputForwarder {
     }
 
     private void onScroll(ScrollEvent e) {
+        if (scrollGuard.getAsBoolean()) return;
         // 松手后 macOS 仍会产生惯性事件，不能再转成新一轮手机拖动。
         if (e.isInertia() || scrollPhase == ScrollPhase.CANCELLED) return;
         double delta = e.getDeltaY();
-        if (delta == 0 && e.getDeltaX() != 0) {
-            return; // 纯横滑不改变竖向手势的落点或停止状态
-        }
         double width = viewWidth.getAsDouble(), height = viewHeight.getAsDouble();
-        if (!(width > 0 && height > 0) || !Double.isFinite(delta)) return;
+        if (!(width > 0 && height > 0) || !Double.isFinite(delta) || !Double.isFinite(e.getDeltaX())) return;
         int[] p = mapper.toDevice(e.getX(), e.getY(), width, height);
         if (scrollPhase == ScrollPhase.ACTIVE || e.getTouchCount() > 0) {
-            if (pressing || delta == 0 || Math.abs(e.getDeltaX()) > Math.abs(delta)) return;
+            if (pressing) return;
+            long now = System.nanoTime();
+            if (scrollPhase == ScrollPhase.IDLE && now - lastTouchScrollNs > 200_000_000L) {
+                scrollAxis = ScrollAxis.UNDECIDED;
+                scrollX = scrollY = 0;
+            }
+            lastTouchScrollNs = now;
+            double dx = e.getDeltaX();
+            if (scrollAxis == ScrollAxis.UNDECIDED) {
+                scrollX += dx;
+                scrollY += delta;
+                if (Math.hypot(scrollX, scrollY) < 4) return;
+                scrollAxis = Math.abs(scrollX) > Math.abs(scrollY)
+                        ? ScrollAxis.HORIZONTAL : ScrollAxis.VERTICAL;
+                dx = scrollX;
+                delta = scrollY;
+                scrollX = scrollY = 0;
+            }
+            boolean horizontal = scrollAxis == ScrollAxis.HORIZONTAL;
+            double directionDelta = horizontal ? dx : delta;
+            if (directionDelta == 0) return;
             // JavaFX 已给出内容位移，按画面缩放还原为手机像素，不叠加滚轮步长或加速。
             double scale = mapper.scale(width, height);
-            trackpad.move(p[0], p[1], mapper.displayWidth(), mapper.displayHeight(), delta / scale);
+            trackpad.move(p[0], p[1], mapper.displayWidth(), mapper.displayHeight(), directionDelta / scale,
+                    horizontal);
             return;
         }
+        scrollAxis = ScrollAxis.UNDECIDED;
+        if (delta == 0 && e.getDeltaX() != 0) return;
         trackpad.cancel();
         log.debug("scroll delta={} scene=({},{}) -> device=({},{})", delta, e.getX(), e.getY(), p[0], p[1]);
         lastWheelX = p[0];

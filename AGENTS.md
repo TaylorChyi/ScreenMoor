@@ -104,9 +104,9 @@ fi
 
 Grant full Photos access for original comparison and album creation. A missing or unavailable path prevents import. **PhotoKit uses the System Photo Library.** The file checks availability only. It cannot redirect PhotoKit or confirm that the path matches. Pause imports and review receipts before switching libraries.
 
-用一张新照片验证。首次扫描结束后，在手机拍照，按 ⌘R。对照工作台新增数量与「华为手机」相簿，重连后核对是否重复。连接期间约每五分钟检查一次。导入记录会保留，删除不跨设备传播。
+用一张新照片验证。首次扫描结束后，在手机拍照，按 ⇧⌘R。对照工作台新增数量与「华为手机」相簿，重连后核对是否重复。连接期间约每五分钟检查一次。导入记录会保留，删除不跨设备传播。
 
-After the initial scan, take a new photo and press ⌘R. Compare the new import count with the “华为手机” album and reconnect to check for duplicates. ScreenMoor checks about every five minutes while connected. It keeps import records and never propagates deletions.
+After the initial scan, take a new photo and press ⇧⌘R. Compare the new import count with the “华为手机” album and reconnect to check for duplicates. ScreenMoor checks about every five minutes while connected. It keeps import records and never propagates deletions.
 
 <a name="mcp"></a>
 
@@ -158,8 +158,8 @@ Use a folder relative to the phone’s public `Docs` directory, or an empty stri
   Expect one device. For zero, check the cable and USB debugging authorization. For more than one, disconnect the extra phones.
 - **`activity.firstFrameAt`**　若为空，确认 ScreenMoor 正在运行，把手机解锁到桌面后重新插线。手动按 ⌘P 可以检查投屏功能，但无法验证自动启动。
   If missing, ensure ScreenMoor is running, unlock to the home screen and reconnect. Pressing ⌘P tests manual mirroring only.
-- **`activity.connectionScanFinishedAt`**　若已有时间但新增为零，先在手机拍一张新照片，等当前任务结束后按 ⌘R，再看工作台的新增和已有数量。
-  If the scan finished with no imports, take a new photo. Once the current job finishes, press ⌘R and compare the new and existing item counts in the workspace.
+- **`activity.connectionScanFinishedAt`**　若已有时间但新增为零，先在手机拍一张新照片，等当前任务结束后按 ⇧⌘R，再看工作台的新增和已有数量。
+  If the scan finished with no imports, take a new photo. Once the current job finishes, press ⇧⌘R and compare the new and existing item counts in the workspace.
 
 ## 6　复现演示 / Reproduce the demo
 

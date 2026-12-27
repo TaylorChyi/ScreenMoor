@@ -56,6 +56,7 @@ public final class MirrorWindow {
     private java.util.function.Consumer<I18n.Lang> langListener;
     private volatile MirrorSession session;
     private InputForwarder forwarder;
+    private com.uniscrcpy.core.control.LocalZoom localZoom;
     // ScreenMoor waits for actual stream shutdown before allowing reconnect or application exit.
     private final java.util.concurrent.CompletableFuture<Void> stopped = new java.util.concurrent.CompletableFuture<>();
     private Thread starter;
@@ -362,10 +363,14 @@ public final class MirrorWindow {
             boolean needFit = needsWindowFit(windowFitApplied, windowLandscape,
                     frameLandscape, lastFitRatio, videoRatio);
             if (needFit) {
+                boolean geometryChanged = windowFitApplied;
                 windowLandscape = frameLandscape;
                 windowFitApplied = true;
                 lastFitRatio = videoRatio;
-                javafx.application.Platform.runLater(this::fitWindowToRatio);
+                javafx.application.Platform.runLater(() -> {
+                    if (geometryChanged && localZoom != null) localZoom.reset();
+                    fitWindowToRatio();
+                });
             }
         });
         try {
@@ -403,6 +408,11 @@ public final class MirrorWindow {
             // Android 帧空间注入：基准自愈同步开启（折叠屏展开/收起后 mapper 基准跟随帧尺寸）
             forwarder.setGeometryIsBasis(s.mapperFollowsFrame());
             forwarder.attach(view);
+            localZoom = new com.uniscrcpy.core.control.LocalZoom(view, scene,
+                    () -> status("mw.localZoom", Math.round(localZoom.scale() * 100)),
+                    () -> forwarder.cancelScroll());
+            forwarder.setScrollGuard(() -> localZoom != null && localZoom.isZooming());
+            installLongPressFeedback(view);
             stage.focusedProperty().addListener((obs, before, focused) -> {
                 if (!focused) forwarder.cancelScroll();
             });
@@ -414,7 +424,15 @@ public final class MirrorWindow {
                     new com.uniscrcpy.core.control.KeyInputForwarder(s.controller(),
                             s.textInjector(), s.controlExecutor());
             keyForwarder.setActivityHook(s::noteInputActivity);
+            keyForwarder.setFailureHook(() -> javafx.application.Platform.runLater(() -> {
+                if (!windowClosed && session == s) status("mw.textFailed");
+            }));
             keyForwarder.attach(scene);
+            s.textInjector().setTypingResultListener(ok -> {
+                if (!ok) javafx.application.Platform.runLater(() -> {
+                    if (!windowClosed && session == s) status("mw.textFailed");
+                });
+            });
             // 设备复制 → 宿主剪贴板（scrcpy TYPE_CLIPBOARD 设备消息推送）
             s.onDeviceClipboard(this::onDeviceClipboard);
             // IME（中文输入法）需要焦点节点实现 InputMethodRequests 才会向场景提交事件
@@ -447,6 +465,57 @@ public final class MirrorWindow {
 
     private volatile boolean screenOff;
     private SideToolbar toolbar;
+
+    private void installLongPressFeedback(ImageView view) {
+        if (!(view.getParent() instanceof StackPane layer)) return;
+        var ring = new javafx.scene.shape.Circle(17);
+        ring.setManaged(false);
+        ring.setMouseTransparent(true);
+        ring.setFill(Color.TRANSPARENT);
+        ring.setStroke(Color.web("#4dd2aa"));
+        ring.setStrokeWidth(2);
+        ring.setVisible(false);
+        layer.getChildren().add(ring);
+        var delay = new javafx.animation.PauseTransition(javafx.util.Duration.millis(450));
+        final double[] start = new double[2];
+        delay.setOnFinished(e -> {
+            if (windowClosed) return;
+            ring.setVisible(true);
+            status("mw.longPress");
+        });
+        view.addEventFilter(javafx.scene.input.MouseEvent.MOUSE_PRESSED, e -> {
+            if (e.getButton() != javafx.scene.input.MouseButton.PRIMARY || e.isAltDown() || e.isShiftDown()) return;
+            var point = view.localToParent(e.getX(), e.getY());
+            ring.setCenterX(point.getX());
+            ring.setCenterY(point.getY());
+            start[0] = e.getSceneX();
+            start[1] = e.getSceneY();
+            ring.setVisible(false);
+            delay.playFromStart();
+        });
+        view.addEventFilter(javafx.scene.input.MouseEvent.MOUSE_DRAGGED, e -> {
+            if (Math.hypot(e.getSceneX() - start[0], e.getSceneY() - start[1]) > 9) {
+                delay.stop();
+                ring.setVisible(false);
+            }
+        });
+        view.addEventFilter(javafx.scene.input.MouseEvent.MOUSE_RELEASED, e -> {
+            delay.stop();
+            ring.setVisible(false);
+        });
+        stage.focusedProperty().addListener((o, before, focused) -> {
+            if (!focused) {
+                delay.stop();
+                ring.setVisible(false);
+            }
+        });
+        stage.showingProperty().addListener((o, before, showing) -> {
+            if (!showing) {
+                delay.stop();
+                ring.setVisible(false);
+            }
+        });
+    }
 
     private SideToolbar.Actions buildActions() {
         return new SideToolbar.Actions(
@@ -828,8 +897,35 @@ public final class MirrorWindow {
             status("mw.clipEmpty");
             return;
         }
-        session.textInjector().injectNow(text);
-        status("mw.textSent", String.valueOf(text.length()));
+        sendText(text, null);
+    }
+
+    private void sendText(String text, java.util.function.Consumer<Boolean> completed) {
+        MirrorSession target = session;
+        if (target == null || text == null || text.isEmpty()) {
+            if (completed != null) completed.accept(false);
+            return;
+        }
+        status("mw.textSending");
+        target.textInjector().injectNowResult(text).whenComplete((ok, error) ->
+                javafx.application.Platform.runLater(() -> {
+                    boolean success = !windowClosed && session == target
+                            && error == null && Boolean.TRUE.equals(ok);
+                    if (windowClosed || session != target) {
+                        if (completed != null) completed.accept(false);
+                        return;
+                    }
+                    if (success) {
+                        status("mw.textSent", String.valueOf(text.length()));
+                    } else {
+                        status("mw.textFailed");
+                    }
+                    if (completed != null) completed.accept(success);
+                }));
+    }
+
+    static String remainingDraftAfterSend(String current, String sent, boolean success) {
+        return success && current.startsWith(sent) ? current.substring(sent.length()) : current;
     }
 
     /** 中文/长文本输入对话框：真实 TextArea 完整支持输入法与粘贴，回车整段注入。
@@ -866,14 +962,20 @@ public final class MirrorWindow {
         send.setOnMouseExited(e -> send.setStyle(send.getStyle()
                 .replace("-fx-background-color: #0071E3;", "-fx-background-color: #0A84FF;")));
         send.setOnAction(e -> {
+            if (send.isDisable()) return;
             String text = area.getText();
             if (text.isEmpty()) {
                 return;
             }
-            session.textInjector().injectNow(text);
-            status("mw.textSent", text.length());
-            area.clear();
-            area.requestFocus();
+            send.setDisable(true);
+            sendText(text, success -> {
+                send.setDisable(false);
+                if (!dialog.isShowing()) return;
+                if (success) {
+                    area.setText(remainingDraftAfterSend(area.getText(), text, true));
+                }
+                area.requestFocus();
+            });
         });
         area.setOnKeyPressed(e -> {
             if (e.getCode() == javafx.scene.input.KeyCode.ENTER
@@ -1025,6 +1127,7 @@ public final class MirrorWindow {
         }
         windowClosed = true;
         var release = forwarder == null ? null : forwarder.cancelScroll();
+        if (localZoom != null) localZoom.reset();
         rotationTimeout.stop();
         if (langListener != null) {
             I18n.removeListener(langListener); // 语言监听随窗口销毁，防跨窗口泄漏

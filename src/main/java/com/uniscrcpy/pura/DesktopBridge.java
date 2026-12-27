@@ -119,6 +119,7 @@ final class DesktopBridge {
             default -> tasks;
         };
         worker.submit(() -> {
+            Reply reply;
             try {
                 Object result;
                 if ("gallery".equals(q.op())) {
@@ -130,10 +131,14 @@ final class DesktopBridge {
                 } else {
                     result = perform(q,new PhoneGallery(hdc,serial),new PhoneFiles(hdc,serial));
                 }
-                send(new Reply(q.id(),result,null));
+                reply = new Reply(q.id(), result, null);
             } catch (Exception e) {
-                fail(q,reason(e));
-            } finally { Platform.runLater(done); }
+                reply = new Reply(q.id(), null, reason(e));
+            } finally {
+                // Release the transfer on the FX queue before the next request can arrive.
+                Platform.runLater(done);
+            }
+            send(reply);
         });
     }
 

@@ -573,8 +573,37 @@ struct WorkspaceBrand: View {
     }
 }
 
+struct PhotoSyncRow: View {
+    @ObservedObject var model: DesktopModel
+    let ink: Ink
+
+    var body: some View {
+        let phone = model.status
+        HStack(spacing: 12) {
+            Image(systemName: "photo.on.rectangle").foregroundStyle(ink.muted).frame(width: 20)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 7) {
+                    Text(ui("Apple 照片 · 全部相册", "Apple Photos · All albums")).fontWeight(.medium)
+                    if phone.syncing { ActivityDots() }
+                    else if !phone.checked.isEmpty {
+                        Text(phone.checked).font(.caption).foregroundStyle(ink.muted)
+                    }
+                }
+                Text(phone.syncing ? model.syncProgress : phone.syncSummary)
+                    .font(.callout).foregroundStyle(ink.muted).lineLimit(2).truncationMode(.tail)
+                    .help(phone.galleryImportHint)
+            }
+            Spacer(minLength: 0)
+            Button(phone.syncTitle, action: model.syncPhotos)
+                .buttonStyle(WorkspaceAction()).fixedSize()
+                .help(ui("同步所有相册中的新增原件，与所选项目无关  ⇧⌘R",
+                         "Sync new originals from every album, regardless of selection  ⇧⌘R"))
+        }
+    }
+}
+
 struct WorkspaceView: View {
-    @State private var refreshID = UUID()
+    private var refreshID: UUID { model.refreshID }
     @State private var loadingBrowser: Page?
     @ObservedObject var model: DesktopModel
     @Environment(\.colorScheme) private var scheme
@@ -622,7 +651,10 @@ struct WorkspaceView: View {
                 .environment(\.collapsedSidebar, model.sidebar ? nil : $model.sidebar)
                 .environment(\.toolbarLoading, !model.showingHelp && (loadingBrowser != nil || (model.page == .overview && model.updatingOverview)))
                 .onPreferenceChange(LoadingBrowser.self) { loadingBrowser = $0 }
-                if !model.notice.isEmpty || model.transferring {
+                if let batch = model.batch {
+                    TransferShelf(model: model, batch: batch, ink: ink).id(ObjectIdentifier(batch))
+                }
+                if !model.notice.isEmpty || (model.transferring && model.batch == nil) {
                     HStack {
                         if model.transferring { ActivityDots() }
                         else if let outcome = model.transferOutcome, !model.notice.isEmpty {
@@ -642,7 +674,9 @@ struct WorkspaceView: View {
                                    ? nil : .easeOut(duration: 0.28),
                                    value: model.transferring ? nil : model.transferOutcome)
                 }
-                if let activity = model.backgroundActivity {
+                if let activity = model.backgroundActivity,
+                   !model.status.syncing || model.preparingPhotos != nil || model.showingHelp ||
+                   (model.page != .gallery && model.page != .overview) {
                     HStack {
                         ActivityDots()
                         Text(activity).monospacedDigit().lineLimit(2)
@@ -657,7 +691,6 @@ struct WorkspaceView: View {
         .environment(\.workspaceMotionActive, motionActive)
         .environment(\.locale, Locale(identifier: InterfaceSettings.shared.effectiveLanguage.rawValue))
         .background(ink.paper).foregroundStyle(ink.text)
-        .disabled(model.transferring)
         .ignoresSafeArea()
     }
 
@@ -673,14 +706,8 @@ struct WorkspaceView: View {
                             hint: refreshHint(item)) {
                     model.selectPage(item)
                 } refresh: {
-                    guard loadingBrowser != item, phone.online, !model.transferring else { return }
-                    if item == .files { model.clearFiles() }
-                    if item == .gallery {
-                        model.galleryIndex.clear()
-                        model.action("discard-gallery-index")
-                    }
-                    if !model.showingHelp && model.page == item { refreshID = UUID() }
-                    else { model.selectPage(item) }
+                    guard loadingBrowser != item, phone.online else { return }
+                    model.refresh(item)
                 }
             }
             Spacer(minLength: 8)
@@ -689,7 +716,7 @@ struct WorkspaceView: View {
     }
 
     private func devicePage<Actions: View, Content: View>(
-        waiting: Bool = false, @ViewBuilder actions: @escaping () -> Actions, @ViewBuilder content: () -> Content
+        @ViewBuilder actions: @escaping () -> Actions, @ViewBuilder content: () -> Content
     ) -> some View {
         VStack(spacing: 0) {
             WorkspaceToolbar {
@@ -702,9 +729,6 @@ struct WorkspaceView: View {
             }
             if model.page == .overview && !phone.online {
                 connectionGuide.frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if waiting {
-                PhoneLoading(title: ui("正在读取设备信息", "Loading device details"))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 22, content: content)
@@ -715,7 +739,7 @@ struct WorkspaceView: View {
     }
 
     private var overview: some View {
-        devicePage(waiting: model.waitingForOverview) {
+        devicePage {
             if phone.online {
                 HStack(spacing: 7) {
                     Circle().fill(ink.green).frame(width: 7, height: 7)
@@ -724,6 +748,36 @@ struct WorkspaceView: View {
             }
         } content: {
             if phone.online {
+                VStack(alignment: .leading, spacing: 12) {
+                    if model.needsFileTransferGuide {
+                        Label(ui("请在手机的 USB 连接方式中选择「传输文件」。若无法更改，请拔线重连。",
+                                 "Select File transfer on your phone. Reconnect the cable if necessary."),
+                              systemImage: "cable.connector").foregroundStyle(ink.blue)
+                        Divider()
+                    }
+                    HStack(spacing: 12) {
+                        Image(systemName: Page.mirror.symbol).foregroundStyle(ink.muted).frame(width: 20)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(ui("手机投屏", "Screen mirror")).fontWeight(.medium)
+                            Text(mirrorSummary).font(.callout).foregroundStyle(ink.muted)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 0)
+                        Button(phone.inSession ? ui("查看投屏", "View Mirror") : ui("开始投屏", "Start Mirroring")) {
+                            model.action("start")
+                        }.buttonStyle(WorkspaceAction()).fixedSize().disabled(!canOpenMirror)
+                    }
+                    if phone.supported {
+                        Divider()
+                        PhotoSyncRow(model: model, ink: ink)
+                    }
+                }
+                .padding(.horizontal, 16).padding(.vertical, 14)
+                .background(ink.side, in: RoundedRectangle(cornerRadius: 14))
+                if model.waitingForOverview {
+                    PhoneLoading(title: ui("正在读取设备信息", "Loading device details"))
+                        .frame(maxWidth: .infinity, minHeight: 120)
+                }
                 if let metrics = model.metrics, metrics.hasResources { resources(metrics) }
                 if let details = phone.details {
                     HStack(alignment: .top, spacing: 20) {
@@ -752,7 +806,7 @@ struct WorkspaceView: View {
                 if model.developerMode, let extra = model.metrics?.diagnostics { diagnostics(extra) }
             }
         }
-        .onChange(of: model.developerMode) { refreshID = UUID() }
+        .onChange(of: model.developerMode) { model.refreshID = UUID() }
         .task(id: model.workspaceVisible && phone.online && phone.supported ? refreshID : nil) {
             while model.workspaceVisible && phone.online && phone.supported && model.page == .overview && !Task.isCancelled {
                 await model.refreshMetrics()
@@ -933,6 +987,17 @@ struct WorkspaceView: View {
         .accessibilityElement(children: .combine)
     }
 
+    private var canOpenMirror: Bool {
+        phone.canProject && (phone.inSession || !model.transferring)
+    }
+
+    private var mirrorSummary: String {
+        if phone.mirrorBlock != nil || ["protected", "no_video", "failed"].contains(phone.mirror) {
+            return phone.projection + " · " + mirrorHint
+        }
+        return phone.projection
+    }
+
     private var mirrorHint: String {
         switch phone.mirror {
         case "streaming": ui("在投屏窗口中，用 Mac 的键盘和鼠标操作手机。", "Use your Mac keyboard and mouse to control your phone in the mirror window.")
@@ -976,7 +1041,7 @@ struct WorkspaceView: View {
                     HStack(spacing: 8) {
                         Button { model.action("start") } label: {
                             Label(phone.inSession ? ui("查看投屏", "View mirror") : ui("开始投屏", "Start mirroring"), systemImage: Page.mirror.symbol)
-                        }.buttonStyle(WorkspaceAction(primary: true)).disabled(!phone.canProject)
+                        }.buttonStyle(WorkspaceAction(primary: true)).disabled(!canOpenMirror)
                         if phone.inSession {
                             Button { model.action("stop") } label: {
                                 Label(ui("结束投屏", "Stop mirroring"), systemImage: "stop")

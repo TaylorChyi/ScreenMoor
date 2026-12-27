@@ -35,6 +35,11 @@ public final class KeyInputForwarder {
     private volatile boolean composing;
     /** 输入活动钩子（看门狗"输入预言机"用）；可空。 */
     private Runnable activityHook = () -> { };
+    private Runnable failureHook = () -> { };
+
+    public void setFailureHook(Runnable hook) {
+        failureHook = hook != null ? hook : () -> { };
+    }
 
     public KeyInputForwarder(ControlChannel controller, TextChannel textInjector,
                              ExecutorService controlExecutor) {
@@ -100,7 +105,8 @@ public final class KeyInputForwarder {
                     textInjector.flushSync();
                     controller.typeKeyChar(ch);
                 } catch (RuntimeException ex) {
-                    log.warn("fast key '{}' forward failed: {}", ch, ex.toString());
+                    log.warn("fast key forward failed: {}", ex.toString());
+                    failureHook.run();
                 }
             });
             return;
@@ -156,6 +162,7 @@ public final class KeyInputForwarder {
                 forward.run();
             } catch (RuntimeException ex) {
                 log.warn("key {} forward failed: {}", keyCode, ex.toString());
+                failureHook.run();
             }
         });
     }

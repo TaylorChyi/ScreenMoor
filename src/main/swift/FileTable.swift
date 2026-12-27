@@ -87,11 +87,18 @@ final class PhoneFilePromise: NSObject, NSFilePromiseProviderDelegate {
         file.name
     }
 
+    // Finder can request every promised original at once. Keep just one device
+    // write in flight and finish each request exactly once, even on disconnect.
+    @MainActor private static var lastWrite: Task<Void, Never>?
     func filePromiseProvider(_ provider: NSFilePromiseProvider, writePromiseTo url: URL,
                              completionHandler: @escaping (Error?) -> Void) {
         Task { @MainActor in
-            do { try await write(url); completionHandler(nil) }
-            catch { completionHandler(error) }
+            let previous = Self.lastWrite
+            Self.lastWrite = Task {
+                await previous?.value
+                do { try await write(url); completionHandler(nil) }
+                catch { completionHandler(error) }
+            }
         }
     }
 }
@@ -135,6 +142,8 @@ struct FileTable: NSViewRepresentable {
     let quickLook: (PhoneFile) -> Void
     let showMenu: (WorkspaceMenu) -> Void
     var copyNotice: (String) -> Void = { _ in }
+    var busy = false
+    var visit: FileVisit? = nil
     @Environment(\.isEnabled) private var enabled
 
     func makeNSView(context: Context) -> NSScrollView {
@@ -161,7 +170,7 @@ struct FileTable: NSViewRepresentable {
             column.sortDescriptorPrototype = NSSortDescriptor(key: field.rawValue, ascending: true)
             table.addTableColumn(column)
         }
-        table.sortDescriptors = [table.tableColumns[0].sortDescriptorPrototype!]
+        table.sortDescriptors = [visit?.sort ?? table.tableColumns[0].sortDescriptorPrototype!]
         table.delegate = table
         table.dataSource = table
         table.registerForDraggedTypes([.fileURL] + NSFilePromiseReceiver.readableDraggedTypes.map { .init($0) })
@@ -169,6 +178,10 @@ struct FileTable: NSViewRepresentable {
         table.setDraggingSourceOperationMask(.move, forLocal: true)
         scroll.documentView = table
         return scroll
+    }
+
+    static func dismantleNSView(_ scroll: NSScrollView, coordinator: ()) {
+        (scroll.documentView as? BrowserTable)?.rememberPosition()
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
@@ -256,6 +269,15 @@ final class BrowserTable: NSTableView, NSTableViewDataSource, NSTableViewDelegat
     private(set) var finderCopy: Task<Void, Never>?
     private static var clipboard: (board: NSPasteboard.Name, move: FileMove, cut: Bool, change: Int)?
 
+    private var canChange: Bool { isEnabled && page?.busy != true }
+
+    func rememberPosition() {
+        guard let page, let visit = page.visit, let scroll = enclosingScrollView, !rows.isEmpty else { return }
+        visit.location = page.location
+        visit.scrollY = scroll.contentView.bounds.minY
+        visit.sort = sortDescriptors.first
+    }
+
     private var ownsClipboard: Bool {
         Self.clipboard?.board == fileBoard.name && Self.clipboard?.change == fileBoard.changeCount
     }
@@ -267,7 +289,7 @@ final class BrowserTable: NSTableView, NSTableViewDataSource, NSTableViewDelegat
     }
 
     private func remember(cut: Bool) {
-        guard isEnabled, let page, !chosen.isEmpty else { return }
+        guard canChange, let page, !chosen.isEmpty else { return }
         let board = fileBoard
         board.clearContents()
         // Keep phone paths in memory only. A pasteboard writer cannot supply a source path.
@@ -295,19 +317,19 @@ final class BrowserTable: NSTableView, NSTableViewDataSource, NSTableViewDelegat
     @objc func copy(_ sender: Any?) { remember(cut: false) }
 
     private func moveHere() {
-        guard isEnabled, let page, let source = pendingMove else { return }
+        guard canChange, let page, let source = pendingMove else { return }
         fileBoard.clearContents()
         Self.clipboard = nil
         page.edit(.move(source.files, from: source.folder, to: page.folder))
     }
 
     private func requestDelete() {
-        guard isEnabled, !chosen.isEmpty, !chosen.contains(where: \.directory) else { return }
+        guard canChange, !chosen.isEmpty, !chosen.contains(where: \.directory) else { return }
         page?.edit(.delete(chosen))
     }
 
     func beginRename() {
-        guard isEnabled, chosen.count == 1, let file = chosen.first, let window else { return }
+        guard canChange, chosen.count == 1, let file = chosen.first, let window else { return }
         scrollRowToVisible(selectedRow)
         guard let cell = view(atColumn: 0, row: selectedRow, makeIfNecessary: true) as? FileCell else { return }
         cell.layoutSubtreeIfNeeded()
@@ -332,7 +354,7 @@ final class BrowserTable: NSTableView, NSTableViewDataSource, NSTableViewDelegat
         field.delegate = nil
         let name = field.stringValue
         field.removeFromSuperview()
-        if commit, isEnabled, name != file.name { page?.edit(.rename(file, name)) }
+        if commit, canChange, name != file.name { page?.edit(.rename(file, name)) }
     }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
@@ -354,7 +376,9 @@ final class BrowserTable: NSTableView, NSTableViewDataSource, NSTableViewDelegat
     }
 
     func update(_ next: FileTable, resort: Bool = false) {
+        let restoringVisit = (page == nil || rows.isEmpty) && next.visit?.location == next.location
         let navigated = page?.location != next.location
+        if navigated && page != nil { next.visit?.location = "" }
         let reload = resort || navigated || page?.files != next.files
         if reload || !isEnabled || page?.session != next.session { endRename(commit: false) }
         page = next
@@ -369,7 +393,18 @@ final class BrowserTable: NSTableView, NSTableViewDataSource, NSTableViewDelegat
         }
         let wanted = IndexSet(rows.indices.filter { next.selection.contains(rows[$0].id) })
         if selectedRowIndexes != wanted { selectRowIndexes(wanted, byExtendingSelection: false) }
-        if reload, let first = wanted.first { scrollRowToVisible(first) }
+        if restoringVisit, let visit = next.visit, !rows.isEmpty, let scroll = enclosingScrollView {
+            let y = visit.scrollY
+            DispatchQueue.main.async { [weak self, weak scroll] in
+                guard let self, let scroll, page?.location == visit.location,
+                      page?.visit === visit else { return }
+                let clip = scroll.contentView
+                var rect = clip.bounds
+                rect.origin.y = y
+                clip.scroll(to: clip.constrainBoundsRect(rect).origin)
+                scroll.reflectScrolledClipView(clip)
+            }
+        } else if reload, let first = wanted.first { scrollRowToVisible(first) }
         else if navigated && !rows.isEmpty { scrollRowToVisible(0) }
     }
 
@@ -429,6 +464,7 @@ final class BrowserTable: NSTableView, NSTableViewDataSource, NSTableViewDelegat
                 choice.perform()
             }
         }
+        guard !items.isEmpty else { return }
         let divider = items.firstIndex(where: \.destructive) ?? 0
         page.showMenu(WorkspaceMenu(title: ui("文件", "Files"), width: 264, items: items,
                                     pinnedCount: divider, point: point))
@@ -446,13 +482,13 @@ final class BrowserTable: NSTableView, NSTableViewDataSource, NSTableViewDelegat
     }
 
     @objc private func saveSelected() {
-        if isEnabled { page?.save(chosen) }
+        if canChange { page?.save(chosen) }
     }
 
     private func fileChoices(_ page: FileTable) -> [MenuChoice] {
         var items: [MenuChoice] = []
         if chosen.count == 1, let file = chosen.first {
-            if file.directory || file.canOpenOnMac {
+            if file.directory || (file.canOpenOnMac && !page.busy) {
                 let title = file.directory ? ui("打开", "Open") : ui("存到下载并打开", "Save to Downloads and Open")
                 items.append(MenuChoice(title: title, icon: file.directory ? "folder" : "arrow.up.forward.app") {
                     [weak self] in self?.page?.activate(file)
@@ -464,6 +500,7 @@ final class BrowserTable: NSTableView, NSTableViewDataSource, NSTableViewDelegat
                 })
             }
         }
+        if page.busy { return items }
         if !chosen.isEmpty && !chosen.contains(where: \.directory) {
             items.append(MenuChoice(title: ui("存到 Mac…", "Save to Mac…"), icon: "square.and.arrow.down") {
                 [weak self] in self?.saveSelected()
@@ -519,7 +556,7 @@ final class BrowserTable: NSTableView, NSTableViewDataSource, NSTableViewDelegat
     }
 
     func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
-        guard isEnabled, let page else { return nil }
+        guard canChange, let page else { return nil }
         let file = rows[row], send = page.send
         return PhoneFilePromise(file) { url in try await send(file, url) }.provider()
     }
@@ -536,7 +573,7 @@ final class BrowserTable: NSTableView, NSTableViewDataSource, NSTableViewDelegat
     }
 
     private func localMove(_ row: Int) -> FileEdit? {
-        guard isEnabled, let page, let source = draggingFiles, source.folder == page.folder,
+        guard canChange, let page, let source = draggingFiles, source.folder == page.folder,
               let target = destination(row) else { return nil }
         let path = page.folder.isEmpty ? target.name : page.folder + "/" + target.name
         guard source.allows(path, session: page.session) else { return nil }
@@ -554,7 +591,7 @@ final class BrowserTable: NSTableView, NSTableViewDataSource, NSTableViewDelegat
             setDropRow(row, dropOperation: .on)
             return .move
         }
-        guard isEnabled,
+        guard canChange,
               info.draggingSourceOperationMask.contains(.copy),
               info.draggingPasteboard.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
         else { return [] }
@@ -569,7 +606,7 @@ final class BrowserTable: NSTableView, NSTableViewDataSource, NSTableViewDelegat
             page.edit(edit)
             return true
         }
-        guard isEnabled, let page,
+        guard canChange, let page,
               let urls = Self.fileURLs(info.draggingPasteboard) else { return false }
         page.receive(urls, dropOperation == .on ? destination(row) : nil)
         return true
@@ -596,7 +633,7 @@ final class BrowserTable: NSTableView, NSTableViewDataSource, NSTableViewDelegat
     }
 
     @objc func paste(_ sender: Any?) {
-        guard isEnabled, let page else { return }
+        guard canChange, let page else { return }
         if let source = pendingMove {
             if Self.clipboard?.cut == true { moveHere() }
             else { page.edit(.copy(source.files, from: source.folder, to: page.folder)) }
