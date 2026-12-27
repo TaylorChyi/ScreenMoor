@@ -66,6 +66,28 @@ final class ScreenMoorMirror extends VBox {
     private Side dock = Side.TOP;
     private Side rail = Side.TOP;
     private double position = 0.5;
+    private Runnable miniAction;
+    private boolean miniMode;
+
+    void setMiniAction(Runnable action) { miniAction = action; }
+
+    void setMiniMode(boolean value) {
+        miniMode = value;
+        if (value) {
+            menu.hide();
+            closeToolbar();
+        }
+    }
+    record ToolbarPlacement(Side side, double position) { }
+
+    ToolbarPlacement toolbarPlacement() { return new ToolbarPlacement(dock, position); }
+
+    void setToolbarPlacement(Side side, double fraction) {
+        dock = side == null ? Side.TOP : side;
+        rail = dock;
+        position = Double.isFinite(fraction) ? Math.clamp(fraction, 0, 1) : 0.5;
+        if (owner != null) placeToolbar();
+    }
     private record Grab(double x, double y, double fraction) {}
     private Grab grab;
     private boolean sliding;
@@ -275,6 +297,7 @@ final class ScreenMoorMirror extends VBox {
         toolbar.setHideOnEscape(false);
         dismiss.setOnFinished(e -> checkDismiss());
         javafx.event.EventHandler<MouseEvent> trackEdge = e -> {
+            if (miniMode) return;
             if (drag != null || e.isPrimaryButtonDown()) return;
             double x = e.getSceneX(), y = e.getSceneY();
             boolean top = y >= 0 && y <= TOP_ZONE;
@@ -338,6 +361,7 @@ final class ScreenMoorMirror extends VBox {
         display.addEventFilter(MouseEvent.MOUSE_MOVED, e ->
                 display.setCursor(e.isAltDown() ? Cursor.OPEN_HAND : Cursor.DEFAULT));
         display.addEventFilter(MouseEvent.MOUSE_PRESSED, e -> {
+            if (MirrorShotPreview.contains(e.getTarget())) return;
             if (!e.isAltDown() || e.getButton() != MouseButton.PRIMARY || stage.isFullScreen()) return;
             hideToolbar();
             drag = new Drag(e.getScreenX() - stage.getX(), e.getScreenY() - stage.getY());
@@ -374,6 +398,7 @@ final class ScreenMoorMirror extends VBox {
     }
 
     private void showToolbar() {
+        if (miniMode) return;
         dismiss.stop();
         if (owner != null) {
             if (fadingOut) revealToolbar();
@@ -691,6 +716,7 @@ final class ScreenMoorMirror extends VBox {
         if (menu.isShowing()) { menu.hide(); return; }
         menu.getItems().clear();
         item(actions.onToggleTop(), actions.topState().getAsBoolean() ? t("mirror.unpin") : t("mirror.pin"));
+        if (miniAction != null) item(miniAction, t("mirror.mini"));
         item(actions.onScreenshot(), t("st.shot"));
         item(actions.onRotate(), t("st.rotate"));
         item(actions.onPaste(), t("mirror.paste"));
@@ -728,6 +754,18 @@ final class ScreenMoorMirror extends VBox {
 
     private String waitingKey;
     private boolean contentProtected;
+    private boolean screenLocked;
+
+    void setScreenLocked(boolean value) {
+        if (screenLocked == value) return;
+        screenLocked = value;
+        if (value) waiting(placeholder.isVisible() ? waitingKey : null);
+        else if (contentProtected) waiting(waitingKey);
+        else if (waitingKey == null) videoReady();
+        else waiting(waitingKey);
+    }
+
+    boolean isContentCovered() { return screenLocked || contentProtected; }
 
     void setContentProtected(boolean value) {
         if (contentProtected == value) return;
@@ -757,7 +795,8 @@ final class ScreenMoorMirror extends VBox {
         clearNotice();
         statsDots.active(false);
         waitingKey = key;
-        if (contentProtected) key = "mirror.protected";
+        if (screenLocked) key = "mirror.locked";
+        else if (contentProtected) key = "mirror.protected";
         latestStats = null;
         String heading = t(key + ".title");
         String explanation = t(key + ".hint");
@@ -767,15 +806,17 @@ final class ScreenMoorMirror extends VBox {
         hint.setText(explanation);
         sketch.setWaiting(key.equals("mirror.connecting") || key.equals("mirror.retry") || key.equals("mirror.pending"));
         placeholder.setVisible(true);
+        display.getChildren().getFirst().setVisible(false);
         connection.pseudoClassStateChanged(PseudoClass.getPseudoClass("live"), false);
         statistics.setText(heading);
     }
 
     void videoReady() {
-        if (contentProtected) {
+        if (contentProtected || screenLocked) {
             waitingKey = null;
             return;
         }
+        display.getChildren().getFirst().setVisible(true);
         state(t("mirror.live"));
         if (placeholder.isVisible()) {
             statistics.setText(t("mirror.measuring"));

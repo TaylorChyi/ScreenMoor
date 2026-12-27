@@ -239,47 +239,58 @@ public final class PhoneFiles {
                 if (data == null) return false;
                 out.write(data);
                 offset += count;
+                TransferMeter.progress(offset);
             }
             return true;
         }
     }
 
     public void upload(Path localFile, String absoluteRemoteFolder) throws IOException {
+        upload(localFile,absoluteRemoteFolder,null);
+    }
+
+    private void upload(Path localFile, String absoluteRemoteFolder, String targetName) throws IOException {
         String folder = path(absoluteRemoteFolder);
         if (!info(folder).equals("D")) throw new IOException("文档文件夹不存在");
         Path local = localFile.toAbsolutePath().normalize();
         if (!Files.isRegularFile(local, LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(local)) throw new IOException("本地文件无效");
-        String name = local.getFileName().toString();
-        if (name.equals(".") || name.equals("..") || name.indexOf('/') >= 0 || name.indexOf('\n') >= 0 || name.indexOf('\r') >= 0) throw new IOException("文件名无效");
+        String name = targetName == null ? local.getFileName().toString() : targetName;
+        if (name.isBlank() || name.equals(".") || name.equals("..") || name.indexOf('/') >= 0 || name.indexOf('\n') >= 0 || name.indexOf('\r') >= 0) throw new IOException("文件名无效");
         String dest = folder + "/" + name;
-        if (!info(dest).equals("X")) throw new IOException("手机上已有同名文件");
+        if (!info(dest).equals("X")) throw new TransferConflict("手机上已有同名文件");
         // Public media storage rejects shell rename for HDC-created files on some devices.
         // HDC can create the destination directly; verify absence first and validate afterward.
         run(600, "file", "send", local.toString(), dest);
-        if (!info(dest).equals("F") || size(dest) != Files.size(local))
+        long bytes = Files.size(local);
+        if (!info(dest).equals("F") || size(dest) != bytes)
             throw new IOException("上传文件大小校验失败");
+        TransferMeter.uploaded(bytes);
     }
 
     public void uploadTree(Path local, String absoluteRemoteFolder) throws IOException {
-        uploadTree(local.toAbsolutePath().normalize(), absoluteRemoteFolder, 0);
+        uploadTree(local.toAbsolutePath().normalize(), absoluteRemoteFolder, 0, null, false);
     }
 
-    private void uploadTree(Path local, String absoluteRemoteFolder, int depth) throws IOException {
+    public void uploadNewTree(Path local, String folder, String targetName) throws IOException {
+        uploadTree(local.toAbsolutePath().normalize(), folder, 0, targetName, true);
+    }
+
+    private void uploadTree(Path local, String absoluteRemoteFolder, int depth, String targetName, boolean exclusive) throws IOException {
         if (depth > 128 || local.getFileName() == null) throw new IOException("本地目录层级无效");
         if (Files.isSymbolicLink(local) || (!Files.isRegularFile(local, LinkOption.NOFOLLOW_LINKS)
                 && !Files.isDirectory(local, LinkOption.NOFOLLOW_LINKS))) throw new IOException("本地文件无效");
-        if (Files.isRegularFile(local, LinkOption.NOFOLLOW_LINKS)) { upload(local, absoluteRemoteFolder); return; }
-        String name = local.getFileName().toString();
+        if (Files.isRegularFile(local, LinkOption.NOFOLLOW_LINKS)) { upload(local, absoluteRemoteFolder, targetName); return; }
+        String name = targetName == null ? local.getFileName().toString() : targetName;
         if (name.isEmpty() || name.equals(".") || name.equals("..") || name.contains("/") || name.contains("\\")
                 || name.indexOf('\n') >= 0 || name.indexOf('\r') >= 0) throw new IOException("文件夹名称无效");
         String target = path(absoluteRemoteFolder) + "/" + name;
         String state = info(target);
         if (state.equals("X")) {
             createDirectory(absoluteRemoteFolder, name);
-        } else if (!state.equals("D")) throw new IOException("手机上已有同名文件");
+        } else if (exclusive || !state.equals("D")) throw new TransferConflict("手机上已有同名文件或文件夹");
         try (var stream = Files.newDirectoryStream(local)) {
             for (Path child : stream) {
-                if (!child.getFileName().toString().startsWith(".")) uploadTree(child, target, depth + 1);
+                if (!child.getFileName().toString().startsWith(".")) uploadTree(child, target, depth + 1, null, exclusive);
             }
         }
     }

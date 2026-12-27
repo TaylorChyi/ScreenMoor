@@ -68,7 +68,8 @@ public final class Workspace extends Application {
 
     private void publish() {
         if (!closing) host.send(new DesktopBridge.State(connectionId,phone == null ? "" : phone.model(),
-                phone!=null,autoDevice,multiple,waitingToMirror,mirrorBlock,visibleMirrorState(),syncStatus,syncing,lastCheck,details));
+                phone!=null,autoDevice,multiple,waitingToMirror,mirrorBlock,visibleMirrorState(),syncStatus,syncing,lastCheck,details,
+                autoDevice && phone != null ? DesktopBridge.deviceKey(phone.serial()) : null));
     }
     private void message(String text) { host.send(Map.of("notice",text)); }
     private void command(DesktopBridge.Request q) {
@@ -93,6 +94,9 @@ public final class Workspace extends Application {
         }
         if (q.op().equals("gallery")) awaitingFirstGallery = false;
         switch (q.op()) {
+            case "mirror-feedback" -> {
+                if (window != null && q.destination() != null) window.transferFeedback(q.destination());
+            }
             case "start" -> {
                 if (window!=null) window.requestFocus();
                 else if (!transferring && cleanup.isDone()) {
@@ -269,16 +273,19 @@ public final class Workspace extends Application {
     }
 
     private String visibleMirrorState() {
+        if (window != null && mirrorBlock == AutoConnect.Focus.LOCKED) return "locked";
         return window != null && mirrorBlock == AutoConnect.Focus.PROTECTED ? "protected" : mirrorState;
     }
 
     private void updateProtection(MirrorWindow active, AutoConnect.Focus focus) {
         // A missing response cannot clear a previously confirmed protected screen.
         if (focus == AutoConnect.Focus.UNKNOWN) return;
-        boolean blocked = focus == AutoConnect.Focus.PROTECTED;
-        if (blocked == (mirrorBlock == AutoConnect.Focus.PROTECTED)) return;
-        mirrorBlock = blocked ? focus : null;
-        active.setContentProtected(blocked);
+        var block = focus == AutoConnect.Focus.READY ? null : focus;
+        if (block == mirrorBlock) return;
+        mirrorBlock = block;
+        if (block == AutoConnect.Focus.LOCKED) active.setScreenLocked(true);
+        active.setContentProtected(block == AutoConnect.Focus.PROTECTED);
+        if (block != AutoConnect.Focus.LOCKED) active.setScreenLocked(false);
         publish();
     }
 
@@ -296,6 +303,12 @@ public final class Workspace extends Application {
         waitingToMirror = false;
         mirrorBlock = null;
         var started = window = new MirrorWindow();
+        long session = connectionId;
+        started.setFileDropHandler((files, gallery) -> {
+            if (!closing && window == started && session == connectionId && phone != null)
+                host.send(Map.of("droppedPaths", files.stream().map(java.nio.file.Path::toString).toList(),
+                        "galleryDrop", gallery, "dropSession", session));
+        });
         started.setDark(dark);
         report.mirror(automatic);
         setCastState("connecting");

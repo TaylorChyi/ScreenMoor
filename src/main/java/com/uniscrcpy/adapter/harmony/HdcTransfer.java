@@ -46,6 +46,7 @@ final class HdcTransfer {
     static String run(HdcClient hdc, String serial, int seconds, String... args) throws IOException {
         Process process = start(hdc, serial, args);
         var input = process.getInputStream();
+        Thread observer = TransferMeter.observe(hdc, serial, args);
         try {
             // Drain while the process runs, including long directory listings and progress output.
             var read = new FutureTask<>(() -> new String(input.readAllBytes(), StandardCharsets.UTF_8));
@@ -61,6 +62,7 @@ final class HdcTransfer {
         } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException e) {
             throw new IOException("未收到设备响应", e);
         } finally {
+            if (observer != null) observer.interrupt();
             if (process.isAlive()) process.destroyForcibly();
             input.close();
         }

@@ -56,6 +56,29 @@ public final class MirrorWindow {
     private java.util.function.Consumer<I18n.Lang> langListener;
     private volatile MirrorSession session;
     private InputForwarder forwarder;
+    private volatile java.util.function.BiConsumer<java.util.List<java.nio.file.Path>, Boolean> fileDropHandler;
+    private MirrorFileDrop fileDrop;
+    private MirrorWindowPlacement placement;
+    private boolean miniMode;
+    private boolean pinnedBeforeMini;
+    private MirrorShotPreview shotPreview;
+
+    public void setFileDropHandler(
+            java.util.function.BiConsumer<java.util.List<java.nio.file.Path>, Boolean> handler) {
+        fileDropHandler = handler;
+    }
+
+    public void transferFeedback(String text) {
+        Runnable update = () -> {
+            if (windowClosed || text == null || text.isBlank()) return;
+            if (mirror != null) mirror.feedback("mw.transfer", text);
+            else statusBar.setText(text);
+        };
+        if (javafx.application.Platform.isFxApplicationThread()) update.run();
+        else javafx.application.Platform.runLater(update);
+    }
+    private boolean unlockPending;
+    private long unlockAfterFrame;
     private com.uniscrcpy.core.control.LocalZoom localZoom;
     // ScreenMoor waits for actual stream shutdown before allowing reconnect or application exit.
     private final java.util.concurrent.CompletableFuture<Void> stopped = new java.util.concurrent.CompletableFuture<>();
@@ -114,6 +137,7 @@ public final class MirrorWindow {
             var actions = buildActions();
             var entries = SideToolbar.menuEntries(actions, capsFor(device));
             mirror = new ScreenMoorMirror(view, actions, entries, dark);
+            mirror.setMiniAction(this::toggleMini);
             content = mirror.display;
             scene = mirror.floatingScene(stage, 412, 710);
             registerAccelerators(scene, entries);
@@ -128,6 +152,21 @@ public final class MirrorWindow {
             stage.setMinHeight(560);
         }
         stage.setScene(scene);
+        scene.getAccelerators().put(new javafx.scene.input.KeyCodeCombination(
+                javafx.scene.input.KeyCode.M, javafx.scene.input.KeyCombination.SHORTCUT_DOWN,
+                javafx.scene.input.KeyCombination.SHIFT_DOWN), this::toggleMini);
+        scene.addEventFilter(javafx.scene.input.MouseEvent.MOUSE_CLICKED, e -> {
+            if (miniMode && !MirrorShotPreview.contains(e.getTarget())) {
+                if (e.getClickCount() >= 2) leaveMini();
+                if (e.getTarget() == view) e.consume();
+            }
+        });
+        scene.addEventFilter(javafx.scene.input.MouseEvent.ANY, e -> {
+            if (miniMode && e.getTarget() == view &&
+                    e.getEventType() != javafx.scene.input.MouseEvent.MOUSE_CLICKED) e.consume();
+        });
+        fileDrop = new MirrorFileDrop(stage, scene, mirror == null ? null : mirror.display,
+                () -> fileDropHandler, this::transferFeedback);
         // onCloseRequest 仅拦截标题栏 ✕；工具条关闭走 stage.close() 不触发它。
         // 清理统一挂 setOnHidden（所有关闭路径必经），否则留下僵尸会话无限重连，
         // 与活跃会话互踢设备侧 scrcpy 单例（2026-09-27 卡顿风暴根因）
@@ -146,6 +185,7 @@ public final class MirrorWindow {
         I18n.addListener(langListener);
         status("mw.init");
         stage.show();
+        if (mirror != null) placement = new MirrorWindowPlacement(stage, mirror);
         if (mirror != null && System.getProperty("jpackage.app-path") != null) {
             var library = java.nio.file.Path.of(System.getProperty("jpackage.app-path"))
                     .resolveSibling("../Frameworks/libMirrorDock.dylib").normalize();
@@ -285,6 +325,11 @@ public final class MirrorWindow {
                     msg -> javafx.application.Platform.runLater(() -> {
                         lastStatusKey = null; // 会话原始消息（core 层）无键可重译
                         if (windowClosed) return;
+                        if (unlockPending && session != null
+                                && session.decodedCount() > unlockAfterFrame) {
+                            unlockPending = false;
+                            if (mirror != null) mirror.setScreenLocked(false);
+                        }
                         if (mirror != null) mirror.sessionMessage(msg);
                         else statusBar.setText(msg);
                     }),
@@ -368,8 +413,13 @@ public final class MirrorWindow {
                 windowFitApplied = true;
                 lastFitRatio = videoRatio;
                 javafx.application.Platform.runLater(() -> {
+                    boolean wasMini = miniMode;
+                    if (wasMini) leaveMini();
+                    if (geometryChanged && placement != null) placement.save();
                     if (geometryChanged && localZoom != null) localZoom.reset();
                     fitWindowToRatio();
+                    if (placement != null) placement.orientation(frameLandscape);
+                    if (wasMini) enterMini();
                 });
             }
         });
@@ -1004,6 +1054,7 @@ public final class MirrorWindow {
     }
 
     private void onToggleTop() {
+        if (miniMode) return;
         alwaysOnTop = !alwaysOnTop;
         stage.setAlwaysOnTop(alwaysOnTop);
         if (mirror != null) mirror.refreshPin();
@@ -1011,16 +1062,61 @@ public final class MirrorWindow {
         status(alwaysOnTop ? "mw.pinned" : "mw.unpinned");
     }
 
+    private void toggleMini() {
+        if (mirror == null || windowClosed) return;
+        if (miniMode) leaveMini();
+        else enterMini();
+    }
+
+    private void enterMini() {
+        if (miniMode || mirror == null || !windowFitApplied) return;
+        if (placement != null) placement.suspend(true);
+        pinnedBeforeMini = alwaysOnTop;
+        miniMode = true;
+        mirror.setMiniMode(true);
+        stage.setAlwaysOnTop(true);
+        stage.setMinWidth(180);
+        stage.setMinHeight(160);
+        var screens = javafx.stage.Screen.getScreensForRectangle(stage.getX(), stage.getY(),
+                stage.getWidth(), stage.getHeight());
+        var bounds = (screens.isEmpty() ? javafx.stage.Screen.getPrimary() : screens.getFirst()).getVisualBounds();
+        double width = Math.min(bounds.getWidth() * 0.42, videoRatio > 1 ? 340 : 220);
+        double height = Math.min(bounds.getHeight() * 0.42, videoRatio > 1 ? 220 : 370);
+        double centerX = stage.getX() + stage.getWidth() / 2;
+        double centerY = stage.getY() + stage.getHeight() / 2;
+        stage.setWidth(Math.max(180, width));
+        stage.setHeight(Math.max(160, height));
+        stage.setX(centerX < bounds.getMinX() + bounds.getWidth() / 2
+                ? bounds.getMinX() + 12 : bounds.getMaxX() - stage.getWidth() - 12);
+        stage.setY(centerY < bounds.getMinY() + bounds.getHeight() / 2
+                ? bounds.getMinY() + 12 : bounds.getMaxY() - stage.getHeight() - 12);
+        clampIntoVisualBounds(stage);
+    }
+
+    private void leaveMini() {
+        if (!miniMode) return;
+        miniMode = false;
+        mirror.setMiniMode(false);
+        stage.setAlwaysOnTop(pinnedBeforeMini);
+        stage.setMinWidth(278);
+        stage.setMinHeight(250);
+        if (placement != null) {
+            placement.suspend(false);
+            placement.restore();
+        }
+    }
+
     private void onScreenshot() {
-        if (session == null) {
+        MirrorSession current = session;
+        if (current == null) {
             return;
         }
         if (mirror != null) status("mw.shotSaving");
-        session.controlExecutor().execute(() -> {
+        current.controlExecutor().execute(() -> {
             boolean ok;
             String detail;
             try {
-                detail = String.valueOf(session.saveScreenshot());
+                detail = String.valueOf(current.saveScreenshot());
                 ok = true;
             } catch (Exception ex) {
                 detail = ex.getMessage();
@@ -1029,7 +1125,14 @@ public final class MirrorWindow {
             boolean finalOk = ok;
             String finalDetail = detail;
             javafx.application.Platform.runLater(() -> {
-                if (!windowClosed) status(finalOk ? "mw.shotSaved" : "mw.shotFail", finalDetail);
+                if (!windowClosed && session == current) {
+                    status(finalOk ? "mw.shotSaved" : "mw.shotFail", finalDetail);
+                    if (finalOk && mirror != null && !mirror.isContentCovered()) {
+                        if (shotPreview != null) shotPreview.dispose();
+                        shotPreview = new MirrorShotPreview(mirror.display, stage,
+                                java.nio.file.Path.of(finalDetail), this::transferFeedback);
+                    }
+                }
             });
         });
     }
@@ -1128,6 +1231,9 @@ public final class MirrorWindow {
         windowClosed = true;
         var release = forwarder == null ? null : forwarder.cancelScroll();
         if (localZoom != null) localZoom.reset();
+        if (fileDrop != null) fileDrop.dispose();
+        if (shotPreview != null) shotPreview.dispose();
+        if (placement != null) placement.dispose();
         rotationTimeout.stop();
         if (langListener != null) {
             I18n.removeListener(langListener); // 语言监听随窗口销毁，防跨窗口泄漏
@@ -1180,7 +1286,26 @@ public final class MirrorWindow {
     /** 注册零画面实测回调（App → 控制中心卡片；FX 线程回调）。 */
     public void setContentProtected(boolean blocked) {
         if (blocked && forwarder != null) forwarder.cancelScroll();
+        if (blocked && shotPreview != null) { shotPreview.dispose(); shotPreview = null; }
         if (!windowClosed && mirror != null) mirror.setContentProtected(blocked);
+    }
+
+    public void setScreenLocked(boolean locked) {
+        if (!javafx.application.Platform.isFxApplicationThread()) {
+            javafx.application.Platform.runLater(() -> setScreenLocked(locked));
+            return;
+        }
+        if (windowClosed || mirror == null) return;
+        if (locked) {
+            if (shotPreview != null) { shotPreview.dispose(); shotPreview = null; }
+            unlockPending = false;
+            if (forwarder != null) forwarder.cancelScroll();
+            mirror.setScreenLocked(true);
+            return;
+        }
+        // Keep the opaque lock cover until a frame decoded after this unlock request arrives.
+        unlockAfterFrame = session == null ? 0 : session.decodedCount();
+        unlockPending = true;
     }
 
     public void setOnNoVideoOutput(Runnable sink) {

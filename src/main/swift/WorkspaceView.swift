@@ -591,6 +591,7 @@ struct WorkspaceBrand: View {
 }
 
 struct PhotoSyncRow: View {
+    @State private var setup = false
     @ObservedObject var model: DesktopModel
     let ink: Ink
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -633,6 +634,11 @@ struct PhotoSyncRow: View {
                     .help(phone.galleryImportHint)
             }
             Spacer(minLength: 0)
+            Button { setup = true } label: {
+                Label(ui("Apple 照片设置", "Apple Photos Settings"), systemImage: "gearshape")
+                    .labelStyle(.iconOnly).frame(width: 28, height: 28)
+            }.buttonStyle(HoverRow()).help(ui("设置系统照片图库路径和权限", "Set library path and Photos access"))
+                .sheet(isPresented: $setup) { PhotoSetup(model: model) }
             Button(phone.syncTitle, action: model.syncPhotos)
                 .buttonStyle(WorkspaceAction()).fixedSize()
                 .help(ui("同步所有相册中的新增原件，与所选项目无关  ⇧⌘R",
@@ -642,6 +648,7 @@ struct PhotoSyncRow: View {
 }
 
 struct WorkspaceView: View {
+    @State private var pinTarget = false
     @Namespace private var selection
     private var refreshID: UUID { model.refreshID }
     @State private var loadingBrowser: Page?
@@ -692,6 +699,9 @@ struct WorkspaceView: View {
                 .environment(\.collapsedSidebar, model.sidebar ? nil : $model.sidebar)
                 .environment(\.toolbarLoading, !model.showingHelp && (loadingBrowser != nil || (model.page == .overview && model.updatingOverview)))
                 .onPreferenceChange(LoadingBrowser.self) { loadingBrowser = $0 }
+                if let plan = model.resumable, !model.hasActiveWork {
+                    ResumeShelf(model: model, plan: plan, ink: ink)
+                }
                 if let batch = model.batch {
                     TransferShelf(model: model, batch: batch, ink: ink).id(ObjectIdentifier(batch))
                 }
@@ -752,6 +762,32 @@ struct WorkspaceView: View {
                     model.refresh(item)
                 }
             }
+            if phone.online && (model.page == .files || !model.favorites.isEmpty || pinTarget) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(ui("常用文件夹", "Favorites")).font(.caption.weight(.medium)).foregroundStyle(ink.muted)
+                    if model.favorites.isEmpty {
+                        Text(ui("拖入手机文件夹收藏", "Drag a phone folder here")).font(.caption).foregroundStyle(ink.muted)
+                    } else {
+                        ScrollView {
+                            VStack(spacing: 1) {
+                                ForEach(model.favorites, id: \.self) { folder in
+                                    HStack(spacing: 4) {
+                                        Button { model.openFavorite(folder) } label: {
+                                            Label((folder as NSString).lastPathComponent, systemImage: "folder")
+                                                .lineLimit(1).truncationMode(.middle).frame(maxWidth: .infinity, alignment: .leading)
+                                                .frame(height: 26).contentShape(Rectangle())
+                                        }.help(folder)
+                                        Button { model.unpin(folder) } label: {
+                                            Label(ui("移出侧栏", "Remove from Sidebar"), systemImage: "xmark")
+                                                .labelStyle(.iconOnly).font(.caption).frame(width: 20, height: 22)
+                                        }.help(ui("移出侧栏", "Remove from Sidebar"))
+                                    }.buttonStyle(HoverRow())
+                                }
+                            }
+                        }.frame(height: CGFloat(min(3, model.favorites.count)) * 27)
+                    }
+                }.padding(.horizontal, 10).padding(.vertical, 9)
+            }
             Spacer(minLength: 8)
                 .frame(maxWidth: .infinity)
                 .overlay(alignment: .bottom) {
@@ -759,6 +795,15 @@ struct WorkspaceView: View {
                 }
             SidebarPreferences(model: model, namespace: selection).padding(.bottom, 14)
         }.padding(.horizontal, 11)
+        .background(pinTarget ? ink.blue.opacity(0.12) : .clear)
+        .onDrop(of: [FolderPromiseProvider.pin.rawValue], isTargeted: $pinTarget) { _ in
+            guard let drag = BrowserTable.activeDrag, drag.session == model.cacheID, phone.online,
+                  drag.files.allSatisfy(\.directory) else { return false }
+            for file in drag.files.reversed() {
+                model.pin(drag.folder.isEmpty ? file.name : drag.folder + "/" + file.name, session: drag.session)
+            }
+            return true
+        }
         .animation(motionActive && !reduceMotion ? .smooth(duration: 0.22) : nil,
                    value: model.showingHelp ? nil : model.page)
     }
@@ -1051,6 +1096,7 @@ struct WorkspaceView: View {
         case "streaming": ui("在投屏窗口中，用 Mac 的键盘和鼠标操作手机。", "Use your Mac keyboard and mouse to control your phone in the mirror window.")
         case "connecting": ui("正在等待手机传回第一帧画面。", "Waiting for the first frame from your phone.")
         case "stopping": ui("断开后可以重新开始投屏。", "You can start again once mirroring stops.")
+        case "locked": ui("解锁手机后，将在原窗口恢复投屏。", "Unlock your phone to resume in this window.")
         case "protected": ui("请在手机上切换到其他页面，投屏会自动恢复。", "Switch screens on your phone to resume mirroring.")
         case "failed", "no_video": ui("请回到手机桌面并检查 USB 连接，然后重新投屏。", "Go to your phone’s home screen, check the USB cable and try again.")
         default:

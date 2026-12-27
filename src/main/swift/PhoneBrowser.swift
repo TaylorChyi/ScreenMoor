@@ -287,12 +287,38 @@ final class GalleryPosition {
     var ratios: [Int: CGFloat] = [:]
 }
 
+struct GalleryMonth: Identifiable {
+    let year, month, index: Int
+    var id: Int { year * 100 + month }
+    var label: String { ui("\(year) 年 \(month) 月", "\(year) / \(month)") }
+
+    static func index(_ assets: [MediaAsset], calendar: Calendar = .current) -> [Self] {
+        // Newest first. Reuse the month boundary for the entire run.
+        var first = Date.distantFuture
+        var result: [Self] = []
+        for (i, item) in assets.enumerated() where item.date < first {
+            let date = item.date
+            guard let range = calendar.dateInterval(of: .month, for: date) else { continue }
+            first = range.start
+            result.append(Self(year: calendar.component(.year, from: date),
+                               month: calendar.component(.month, from: date), index: i))
+        }
+        return result
+    }
+}
+
+struct GalleryJump: Equatable {
+    let index: Int
+    let id = UUID()
+}
+
 private struct GalleryWaterfall: View {
     let model: DesktopModel
     let assets: [MediaAsset]
     let zoom: Int
     let selection: GallerySelection
     let reveal: Int?
+    let jump: GalleryJump?
     let click: (Int, NSEvent.ModifierFlags, Int) -> Void
     let deselect: () -> Void
     let position: GalleryPosition
@@ -308,7 +334,7 @@ private struct GalleryWaterfall: View {
     var body: some View {
         GeometryReader { bounds in
             let layout = GalleryLayout(width: bounds.size.width, count: assets.count, ratios: ratios.isEmpty ? position.ratios : ratios, zoom: zoom)
-            GalleryViewport(layout: layout, height: bounds.size.height, cursor: reveal, position: position, deselect: deselect) { index in
+            GalleryViewport(layout: layout, height: bounds.size.height, cursor: reveal, jump: jump, assets: assets, position: position, deselect: deselect) { index in
                 GalleryTile(model: model, asset: assets[index], animate: motionActive && preview == nil,
                             selected: selection.indices.contains(index),
                             click: { click(index, $0, $1) }, measured: { size in
@@ -369,6 +395,9 @@ private struct GalleryViewport<Tile: View>: View {
     let layout: GalleryLayout
     let height: CGFloat
     let cursor: Int?
+    let jump: GalleryJump?
+    let assets: [MediaAsset]
+    @State private var scrolling = false
     let position: GalleryPosition
     let deselect: () -> Void
     let tile: (Int) -> Tile
@@ -392,6 +421,20 @@ private struct GalleryViewport<Tile: View>: View {
             .padding(.bottom, 24)
         }
         .scrollPosition($scrollPosition)
+        .onScrollPhaseChange { _, phase in scrolling = phase != .idle }
+        .overlay(alignment: .topTrailing) {
+            if scrolling && assets.indices.contains(firstVisible) {
+                Text(assets[firstVisible].date, format: .dateTime.year().month().day())
+                    .font(.callout.weight(.medium)).monospacedDigit()
+                    .padding(.horizontal, 12).padding(.vertical, 7)
+                    .background(.regularMaterial, in: Capsule()).padding(12)
+                    .allowsHitTesting(false)
+            }
+        }
+        .onChange(of: jump) { _, requested in
+            guard let index = requested?.index, layout.frames.indices.contains(index) else { return }
+            scrollPosition.scrollTo(y: max(0, layout.frames[index].minY - 8))
+        }
         .onAppear {
             if position.offset > 0 { scrollPosition.scrollTo(y: position.offset) }
         }
@@ -724,6 +767,10 @@ struct GalleryPage: View {
         nonmutating set { previewIndex = newValue ? selection.current : nil }
     }
     @State private var reveal: Int?
+    @State private var jump: GalleryJump?
+    @State private var months: [GalleryMonth] = []
+    @State private var heldSince: ContinuousClock.Instant?
+    @State private var picking = false
     @State private var zoom = 0
     @State private var compact = false
     @State private var showingPhotos = false
@@ -761,7 +808,7 @@ struct GalleryPage: View {
     private var albumMenu: some View {
         Button(action: showAlbums) {
             HStack(spacing: 7) {
-                Text(albumTitle(album)).font(.system(size: 22, weight: .semibold))
+                Text(albumTitle(album)).font(.system(size: compact ? 17 : 22, weight: .semibold))
                     .lineLimit(1).truncationMode(.middle).minimumScaleFactor(0.8)
                 Image(systemName: "chevron.down").font(.system(size: 11, weight: .semibold)).foregroundStyle(ink.muted)
                     .rotationEffect(.degrees(openAlbums == nil ? 0 : 180))
@@ -858,7 +905,11 @@ struct GalleryPage: View {
             ]
         } label: {
             HStack(spacing: 7) {
-                Label(ui("发到手机", compact ? "Send" : "Send to Phone"), systemImage: "square.and.arrow.up")
+                if compact {
+                    Label(ui("发到手机", "Send to Phone"), systemImage: "square.and.arrow.up").labelStyle(.iconOnly)
+                } else {
+                    Label(ui("发到手机", "Send to Phone"), systemImage: "square.and.arrow.up")
+                }
                 Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold)).foregroundStyle(ink.muted)
             }
         }
@@ -882,6 +933,16 @@ struct GalleryPage: View {
                 }
             }
             Spacer(minLength: 0)
+            MenuTrigger(title: ui("按月份跳转", "Jump to month"), width: 176) {
+                months.map { month in
+                    MenuChoice(title: month.label, icon: "calendar") {
+                        jump = GalleryJump(index: month.index)
+                        focused = true
+                    }
+                }
+            } label: {
+                Image(systemName: "calendar").frame(width: 26, height: 30)
+            }.buttonStyle(HoverRow()).help(ui("按月份跳转", "Jump to month")).disabled(months.isEmpty)
             zoomControls
             kindPicker.fixedSize()
             importMenu
@@ -889,8 +950,12 @@ struct GalleryPage: View {
         }
     }
 
-    private func previewToolbar(_ asset: MediaAsset, index: Int, count: Int) -> some View {
-        WorkspaceToolbar {
+    private func previewToolbar(_ asset: MediaAsset, index: Int, items: [MediaAsset]) -> some View {
+        let count = items.count
+        let marked = selection.indices.contains(index)
+        let n = selection.indices.count
+        let saveSelection = n > 1 || (picking && n > 0)
+        return WorkspaceToolbar {
             Button { setPreview(nil) } label: {
                 Label(ui("返回图库", "Back to gallery"), systemImage: "chevron.left").labelStyle(.iconOnly).frame(width: 30, height: 30)
             }.buttonStyle(HoverRow()).help(ui("返回图库", "Back to gallery"))
@@ -909,8 +974,15 @@ struct GalleryPage: View {
                     Label(ui("下一项", "Next"), systemImage: "chevron.right").frame(width: 28, height: 30)
                 }.disabled(index + 1 == count)
             }.labelStyle(.iconOnly).buttonStyle(HoverRow())
-            importMenu
-            saveOriginals([asset])
+            Button { togglePick(index) } label: {
+                Label("\(n)", systemImage: marked ? "checkmark.circle.fill" : "circle")
+                    .monospacedDigit().padding(.horizontal, 6).frame(height: 30)
+            }.buttonStyle(HoverRow())
+                .help(marked ? ui("取消选中  S", "Deselect  S") : ui("选中  S", "Select  S"))
+                .accessibilityLabel(ui("已选 \(n) 项，按 S 切换当前项", "\(n) selected. S toggles this item."))
+            if !compact { importMenu }
+            saveOriginals(saveSelection ? selection.originals(in: items, previewing: false) : [asset],
+                          batchLabel: saveSelection ? ui("存 \(n) 项", "Save \(n)") : nil)
         }
     }
 
@@ -919,7 +991,7 @@ struct GalleryPage: View {
         let preview = previewIndex.flatMap { items.indices.contains($0) ? $0 : nil }
         VStack(spacing: 0) {
             if let preview {
-                previewToolbar(items[preview], index: preview, count: items.count)
+                previewToolbar(items[preview], index: preview, items: items)
             } else {
                 toolbar(items)
             }
@@ -933,7 +1005,7 @@ struct GalleryPage: View {
                 } else {
                     GalleryWaterfall(model: model,
                                      assets: items, zoom: zoom, selection: selection,
-                                     reveal: reveal, click: click, deselect: { selection = GallerySelection() },
+                                     reveal: reveal, jump: jump, click: click, deselect: { selection = GallerySelection() },
                                      position: visit.position, drag: { index in
                                          guard !model.transferring else { return [] }
                                          return model.dragOriginals(selection.dragIndices(from: index), in: items)
@@ -971,7 +1043,7 @@ struct GalleryPage: View {
             }
         }
         .onGeometryChange(for: Bool.self) { [sidebar = model.sidebar] in
-            let breakpoint: CGFloat = InterfaceSettings.shared.effectiveLanguage == .en ? 880 : 780
+            let breakpoint: CGFloat = InterfaceSettings.shared.effectiveLanguage == .en ? 934 : 828
             return $0.size.width < breakpoint + (sidebar ? 0 : SidebarToggle.extraInset)
         } action: { compact = $0 }
         .focusable().focusEffectDisabled().focused($focused)
@@ -983,8 +1055,27 @@ struct GalleryPage: View {
             visit.zoom = zoom
         }
         .onReceive(model.galleryCopy) { copyOriginals(items) }
-        .onKeyPress { event in
-            handle(event.key, modifiers: event.modifiers, count: items.count)
+        .onKeyPress(phases: [.down, .repeat, .up]) { event in
+            if event.key == .space {
+                guard !loading, error == nil, !items.isEmpty else { return .ignored }
+                if event.phase == .up { releaseSpace() }
+                else if event.phase == .down {
+                    if previewing { setPreview(nil) }
+                    else if let index = selection.current {
+                        heldSince = .now
+                        setPreview(index)
+                    } else { return .ignored }
+                }
+                return .handled
+            }
+            guard event.phase != .up, event.phase != .repeat || event.key == .leftArrow || event.key == .rightArrow else { return .ignored }
+            return handle(event.key, modifiers: event.modifiers, count: items.count)
+        }
+        .onChange(of: focused) { _, active in if !active { releaseSpace(force: true) } }
+        .onChange(of: motionActive) { _, active in if !active { releaseSpace(force: true) } }
+        .task(id: galleryID) {
+            let result = await Task.detached(priority: .utility) { GalleryMonth.index(items) }.value
+            if !Task.isCancelled { months = result }
         }
         .onChange(of: model.sidebar) { _, _ in openAlbums = nil }
         .onChange(of: album) { _, _ in resetGallery() }
@@ -993,7 +1084,20 @@ struct GalleryPage: View {
         .task(id: refreshID) { await refresh() }
     }
 
+    private func releaseSpace(force: Bool = false) {
+        guard let start = heldSince else { return }
+        heldSince = nil
+        if force || start.duration(to: .now) >= .milliseconds(260) { setPreview(nil) }
+    }
+
+    private func togglePick(_ index: Int) {
+        selection.select(index, modifiers: .command)
+        picking = true
+        focused = true
+    }
+
     private func setPreview(_ index: Int?, direction: Int = 0) {
+        if index == nil { heldSince = nil; picking = false }
         guard previewIndex != index else { return }
         previewDirection = direction
         previewIndex = index
@@ -1035,8 +1139,11 @@ struct GalleryPage: View {
     private func handle(_ key: KeyEquivalent, modifiers: EventModifiers, count: Int) -> KeyPress.Result {
         guard !loading, error == nil, count > 0 else { return .ignored }
         switch key {
-        case .space, .return:
-            guard selection.current != nil else { return .ignored }
+        case "s" where modifiers.isEmpty:
+            guard let previewIndex else { return .ignored }
+            togglePick(previewIndex)
+        case .return:
+            guard previewing || selection.current != nil else { return .ignored }
             setPreview(previewing ? nil : selection.current)
         case .escape:
             if previewing { setPreview(nil) } else { selection = GallerySelection() }
@@ -1053,6 +1160,9 @@ struct GalleryPage: View {
 
     private func resetGallery() {
         selection = GallerySelection()
+        heldSince = nil
+        picking = false
+        jump = nil
         previewDirection = 0
         openAlbums = nil
         previewing = false
@@ -1112,7 +1222,7 @@ struct GalleryPage: View {
         }
     }
 
-    private func saveOriginals(_ items: [MediaAsset]) -> some View {
+    private func saveOriginals(_ items: [MediaAsset], batchLabel: String? = nil) -> some View {
         let ready = !items.isEmpty && !loading && error == nil && !model.transferring && !preparing
         let destination = ui("保存到「下载/ScreenMoor」", "Save to Downloads/ScreenMoor")
         let other = ui("选择其他文件夹…", "Choose another folder…")
@@ -1129,7 +1239,7 @@ struct GalleryPage: View {
         }
         return HStack(spacing: 0) {
             Button(action: saveDefault) {
-                Label(ui("存到 Mac", compact ? "Save" : "Save to Mac"), systemImage: "square.and.arrow.down")
+                Label(batchLabel ?? ui("存到 Mac", compact ? "Save" : "Save to Mac"), systemImage: "square.and.arrow.down")
                     .padding(.horizontal, 12).frame(height: 34).contentShape(Rectangle())
             }
             .help(destination).accessibilityLabel(destination)
@@ -1502,7 +1612,9 @@ struct FilesPage: View {
                           } else { apply(edit) }
                       }, newFolder: newFolder, quickLook: quickLook, showMenu: { fileMenu = $0 },
                       copyNotice: { if session == model.cacheID { model.notice = $0 } },
-                      busy: model.transferring, visit: visit)
+                      busy: model.transferring, visit: visit, pin: { file in
+                          model.pin(history.current.child(file.name), session: session)
+                      })
                 .workspaceMenu(fileMenu) { fileMenu = nil }
                 .onChange(of: loading) { fileMenu = nil }
                 .onChange(of: model.transferring) { fileMenu = nil }
@@ -1540,6 +1652,11 @@ struct FilesPage: View {
         }
         .preference(key: LoadingBrowser.self, value: refreshing ? .files : nil)
         .task(id: FileRequest(folder: folder, refreshID: refreshID)) { await refresh() }
+        .onChange(of: model.fileDestination) { _, folder in
+            guard let folder else { return }
+            model.clearDestination()
+            go(to: folder)
+        }
         .task(id: previewItem) {
             guard let file = previewItem else { return }
             do {

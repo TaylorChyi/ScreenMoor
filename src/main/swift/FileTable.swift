@@ -64,6 +64,18 @@ enum FileColumn: String, CaseIterable {
     }
 }
 
+// Advertise a local destination without putting the phone path on the drag pasteboard.
+final class FolderPromiseProvider: NSFilePromiseProvider {
+    static let pin = NSPasteboard.PasteboardType("com.taylorchyi.screenmoor.folder")
+    override func writableTypes(for pasteboard: NSPasteboard) -> [NSPasteboard.PasteboardType] {
+        super.writableTypes(for: pasteboard) + [Self.pin]
+    }
+    override func pasteboardPropertyList(forType type: NSPasteboard.PasteboardType) -> Any? {
+        if type == Self.pin { return Data([1]) }
+        return super.pasteboardPropertyList(forType: type)
+    }
+}
+
 // AppKit holds its delegate weakly. Keep the request alive on the promise itself,
 // including when Finder requests the bytes after the user has changed folders.
 final class PhoneFilePromise: NSObject, NSFilePromiseProviderDelegate {
@@ -77,8 +89,8 @@ final class PhoneFilePromise: NSObject, NSFilePromiseProviderDelegate {
 
     func provider() -> NSFilePromiseProvider {
         let type = file.contentType
-        let provider = NSFilePromiseProvider(fileType: file.directory || type.conforms(to: .data) ? type.identifier : UTType.data.identifier,
-                                             delegate: self)
+        let provider = file.directory ? FolderPromiseProvider(fileType: type.identifier, delegate: self)
+            : NSFilePromiseProvider(fileType: type.conforms(to: .data) ? type.identifier : UTType.data.identifier, delegate: self)
         provider.userInfo = self
         return provider
     }
@@ -144,6 +156,7 @@ struct FileTable: NSViewRepresentable {
     var copyNotice: (String) -> Void = { _ in }
     var busy = false
     var visit: FileVisit? = nil
+    var pin: ((PhoneFile) -> Void)?
     @Environment(\.isEnabled) private var enabled
 
     func makeNSView(context: Context) -> NSScrollView {
@@ -175,7 +188,7 @@ struct FileTable: NSViewRepresentable {
         table.dataSource = table
         table.registerForDraggedTypes([.fileURL] + NSFilePromiseReceiver.readableDraggedTypes.map { .init($0) })
         table.setDraggingSourceOperationMask(.copy, forLocal: false)
-        table.setDraggingSourceOperationMask(.move, forLocal: true)
+        table.setDraggingSourceOperationMask([.copy, .move], forLocal: true)
         scroll.documentView = table
         return scroll
     }
@@ -263,6 +276,41 @@ final class BrowserTable: NSTableView, NSTableViewDataSource, NSTableViewDelegat
     private var rows: [PhoneFile] = []
     private var restoring = false
     private var draggingFiles: FileMove?
+    private static weak var dragSource: BrowserTable?
+    static var activeDrag: FileMove? { dragSource?.draggingFiles }
+    private var spring: Task<Void, Never>?
+    private var hovered: String?
+
+    private func springLoad(_ target: PhoneFile?) {
+        guard let page, canChange, let target else {
+            spring?.cancel()
+            spring = nil
+            hovered = nil
+            return
+        }
+        guard hovered != target.name else { return }
+        spring?.cancel()
+        hovered = target.name
+        let session = page.session, location = page.location
+        spring = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(750))
+            guard !Task.isCancelled, let self, self.canChange, let current = self.page,
+                  current.session == session, current.location == location, self.hovered == target.name,
+                  self.rows.contains(target), self.window != nil else { return }
+            self.springLoad(nil)
+            current.activate(target)
+        }
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        springLoad(nil)
+        super.draggingExited(sender)
+    }
+
+    override func draggingEnded(_ sender: NSDraggingInfo) {
+        springLoad(nil)
+        super.draggingEnded(sender)
+    }
     private var renameField: NSTextField?
     private var renaming: PhoneFile?
     var fileBoard: NSPasteboard = .general
@@ -380,7 +428,8 @@ final class BrowserTable: NSTableView, NSTableViewDataSource, NSTableViewDelegat
         let navigated = page?.location != next.location
         if navigated && page != nil { next.visit?.location = "" }
         let reload = resort || navigated || page?.files != next.files
-        if reload || !isEnabled || page?.session != next.session { endRename(commit: false) }
+        if reload || !isEnabled || page?.session != next.session { endRename(commit: false); springLoad(nil) }
+        if next.busy { springLoad(nil) }
         page = next
         restoring = true
         defer { restoring = false }
@@ -494,6 +543,9 @@ final class BrowserTable: NSTableView, NSTableViewDataSource, NSTableViewDelegat
                     [weak self] in self?.page?.activate(file)
                 })
             }
+            if file.directory, let pin = page.pin {
+                items.append(MenuChoice(title: ui("添加到侧栏", "Add to Sidebar"), icon: "star") { pin(file) })
+            }
             if !file.directory {
                 items.append(MenuChoice(title: ui("快速查看", "Quick Look"), icon: "eye") {
                     [weak self] in self?.page?.quickLook(file)
@@ -564,18 +616,23 @@ final class BrowserTable: NSTableView, NSTableViewDataSource, NSTableViewDelegat
     func tableView(_ tableView: NSTableView, draggingSession session: NSDraggingSession,
                    willBeginAt screenPoint: NSPoint, forRowIndexes indexes: IndexSet) {
         guard let page else { return }
+        Self.dragSource = self
         draggingFiles = FileMove(session: page.session, folder: page.folder, files: indexes.map { rows[$0] })
     }
 
     func tableView(_ tableView: NSTableView, draggingSession session: NSDraggingSession,
                    endedAt screenPoint: NSPoint, operation: NSDragOperation) {
+        springLoad(nil)
+        if Self.dragSource === self { Self.dragSource = nil }
         draggingFiles = nil
     }
 
-    private func localMove(_ row: Int) -> FileEdit? {
-        guard canChange, let page, let source = draggingFiles, source.folder == page.folder,
-              let target = destination(row) else { return nil }
-        let path = page.folder.isEmpty ? target.name : page.folder + "/" + target.name
+    private func localMove(_ row: Int?) -> FileEdit? {
+        guard canChange, let page, let source = draggingFiles else { return nil }
+        var path = page.folder
+        if let row, let target = destination(row) {
+            path = path.isEmpty ? target.name : path + "/" + target.name
+        }
         guard source.allows(path, session: page.session) else { return nil }
         return .move(source.files, from: source.folder, to: path)
     }
@@ -587,22 +644,27 @@ final class BrowserTable: NSTableView, NSTableViewDataSource, NSTableViewDelegat
     func tableView(_ tableView: NSTableView, validateDrop info: NSDraggingInfo,
                    proposedRow row: Int, proposedDropOperation operation: NSTableView.DropOperation) -> NSDragOperation {
         if info.draggingSource as? NSTableView === self {
-            guard operation == .on, localMove(row) != nil else { return [] }
-            setDropRow(row, dropOperation: .on)
+            let target = operation == .on ? destination(row) : nil
+            guard localMove(target == nil ? nil : row) != nil else { springLoad(nil); return [] }
+            springLoad(target)
+            setDropRow(target == nil ? -1 : row, dropOperation: .on)
             return .move
         }
         guard canChange,
               info.draggingSourceOperationMask.contains(.copy),
               info.draggingPasteboard.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
-        else { return [] }
-        setDropRow(operation == .on && destination(row) != nil ? row : -1, dropOperation: .on)
+        else { springLoad(nil); return [] }
+        let target = operation == .on ? destination(row) : nil
+        springLoad(target)
+        setDropRow(target == nil ? -1 : row, dropOperation: .on)
         return .copy
     }
 
     func tableView(_ tableView: NSTableView, acceptDrop info: NSDraggingInfo,
                    row: Int, dropOperation: NSTableView.DropOperation) -> Bool {
+        springLoad(nil)
         if info.draggingSource as? NSTableView === self {
-            guard dropOperation == .on, let edit = localMove(row), let page else { return false }
+            guard let edit = localMove(dropOperation == .on ? row : nil), let page else { return false }
             page.edit(edit)
             return true
         }

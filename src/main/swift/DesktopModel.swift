@@ -204,6 +204,7 @@ struct PhoneStatus: Codable, Equatable {
     }
 
     var session = 0
+    var deviceKey: String?
     var model = ""
     var online = false
     var supported = false
@@ -265,6 +266,7 @@ struct PhoneStatus: Codable, Equatable {
     var projection: String {
         switch mirror {
         case "streaming": ui("投屏中", "Mirroring")
+        case "locked": ui("手机已锁定", "Phone locked")
         case "failed": ui("连接失败", "Connection failed")
         case "protected": ui("当前页面受保护", "Protected screen")
         case "no_video": ui("暂未收到画面", "No video yet")
@@ -329,12 +331,19 @@ struct Request: Encodable {
     var id: Int = 0
     var session: Int = 0
 
+    var targetName: String?
+    var sizes: [Int64]?
+    var fromMirror = false
+    private enum CodingKeys: String, CodingKey {
+        case op, folder, paths, items, destination, range, id, session, targetName
+    }
     var count: Int { items?.count ?? paths?.count ?? 0 }
 
     func subset(_ indices: [Int]) -> Request {
         var copy = self
         if let items { copy.items = indices.map { items[$0] } }
         if let paths { copy.paths = indices.map { paths[$0] } }
+        if let sizes { copy.sizes = indices.map { sizes[$0] } }
         return copy
     }
 
@@ -348,6 +357,10 @@ private struct Event: Decodable {
     var id: Int?
     var error: String?
     var show: Bool?
+    var progressID, dropSession: Int?
+    var byteCount: Int64?
+    var droppedPaths: [String]?
+    var galleryDrop: Bool?
     var notice: String?
 }
 private struct Reply<T: Decodable>: Decodable { let value: T }
@@ -359,6 +372,7 @@ struct TransferReceipt: Decodable {
     let total: Int
     let lastError: String
     let cancelled: Bool
+    var conflict: Bool?
 
     func outcome(expected: Int) -> TransferOutcome {
         guard expected > 0, total == expected, succeeded >= 0, succeeded <= total else { return .failed }
@@ -562,7 +576,8 @@ final class DesktopModel: ObservableObject {
     static let tapsRequired = 7
     static let tapTimeout: TimeInterval = 3
 
-    init(preferences: UserDefaults = .standard) {
+    init(preferences: UserDefaults = .standard, input: FileHandle? = nil) {
+        self.input = input
         self.preferences = preferences
         developerMode = preferences.bool(forKey: "developerMode")
     }
@@ -597,8 +612,84 @@ final class DesktopModel: ObservableObject {
     @Published private(set) var batch: TransferBatch?
     private var retryRequest: Request?
     private var retryPhotos: StagedPhotos?
+    private var activePlan: (request: Request, photos: StagedPhotos?)?
+    @Published private var interrupted: [String: PendingTransfer] = [:]
+    private var expiry: [String: Task<Void, Never>] = [:]
+
+    private func forgetTransfer(_ key: String) {
+        expiry.removeValue(forKey: key)?.cancel()
+        interrupted[key] = nil
+    }
+
+    var resumable: PendingTransfer? {
+        guard status.online, let key = status.deviceKey else { return nil }
+        return interrupted[key]
+    }
+
+    func discard(_ plan: PendingTransfer) {
+        guard let key = status.deviceKey, interrupted[key]?.id == plan.id else { return }
+        forgetTransfer(key)
+    }
+
+    func resume(_ plan: PendingTransfer) async {
+        guard resumable?.id == plan.id, !hasActiveWork else { return }
+        discard(plan)
+        await transfer(plan.request, staged: plan.photos)
+    }
+
+    private func rememberInterrupted() {
+        guard !closing, let key = status.deviceKey, !key.isEmpty, let batch else { return }
+        let plan: PendingTransfer
+        if let activePlan, !batch.stopping, !batch.unfinished.isEmpty {
+            plan = PendingTransfer(request: activePlan.request.subset(batch.unfinished), photos: activePlan.photos)
+        } else if let retryRequest {
+            plan = PendingTransfer(request: retryRequest, photos: retryPhotos)
+        } else { return }
+        if interrupted.count >= 4, interrupted[key] == nil,
+           let oldest = interrupted.min(by: { $0.value.created < $1.value.created })?.key {
+            forgetTransfer(oldest)
+        }
+        expiry[key]?.cancel()
+        interrupted[key] = plan
+        let id = plan.id
+        expiry[key] = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(3600))
+            if !Task.isCancelled, self?.interrupted[key]?.id == id { self?.forgetTransfer(key) }
+        }
+    }
     private(set) var galleryVisit = GalleryVisit()
     private(set) var fileVisit = FileVisit()
+    @Published private(set) var favorites: [String] = []
+    @Published private(set) var fileDestination: String?
+
+    private var favoriteKey: String? {
+        status.deviceKey.map { "favoriteFolders." + $0 }
+    }
+
+    func pin(_ folder: String, session: UUID) {
+        guard session == cacheID, status.online, !folder.isEmpty,
+              folder.split(separator: "/", omittingEmptySubsequences: false)
+                .allSatisfy({ Self.validFileComponent(String($0)) }) else { return }
+        guard favorites.count < 20 || favorites.contains(folder) else {
+            notice = ui("侧栏已收藏 20 个文件夹，请先移出不常用的项目", "The sidebar has 20 folders. Remove one to add another.")
+            return
+        }
+        favorites = [folder] + favorites.filter { $0 != folder }
+        if let favoriteKey { preferences.set(favorites, forKey: favoriteKey) }
+    }
+
+    func unpin(_ folder: String) {
+        favorites.removeAll { $0 == folder }
+        if let favoriteKey { preferences.set(favorites, forKey: favoriteKey) }
+    }
+
+    func openFavorite(_ folder: String) {
+        guard status.online, favorites.contains(folder) else { return }
+        if page == .files && !showingHelp { fileDestination = folder }
+        else { fileVisit.history.open(folder); selectPage(.files) }
+    }
+
+    func clearDestination() { fileDestination = nil }
 
     func refresh(_ item: Page) {
         guard status.online else { retry(); return }
@@ -714,12 +805,15 @@ final class DesktopModel: ObservableObject {
     }
 
     private func reset() {
+        rememberInterrupted()
         let old = requests
         requests.removeAll()
         for call in old.values { call.resume(throwing: DesktopError(ui("手机连接已改变", "Phone connection changed"))) }
         cacheID = UUID()
         galleryVisit = GalleryVisit()
         fileVisit = FileVisit()
+        fileDestination = nil
+        favorites = []
         dismissBatch()
         clearFiles()
         galleryIndex.clear()
@@ -818,7 +912,22 @@ final class DesktopModel: ObservableObject {
     func receive(_ data: Data) {
         let decoder = JSONDecoder()
         guard let event = try? decoder.decode(Event.self, from: data) else { return }
-        if let id = event.id {
+        if let wire = event.progressID, let bytes = event.byteCount {
+            if batch?.wireID == wire { batch?.sample(bytes) }
+        } else if let paths = event.droppedPaths, event.dropSession == status.session, status.online, !paths.isEmpty {
+            let session = cacheID
+            let gallery = event.galleryDrop == true
+            Task {
+                guard session == cacheID else { return }
+                guard !hasActiveWork else {
+                    mirrorFeedback(ui("请等待当前任务完成", "Wait for the current transfer"))
+                    return
+                }
+                await transfer(Request(op: gallery ? "upload-gallery" : "upload",
+                                       folder: gallery ? "ScreenMoor" : "Download",
+                                       paths: paths, fromMirror: true))
+            }
+        } else if let id = event.id {
             let continuation = requests.removeValue(forKey: id)
             if let error = event.error {
                 if let continuation { continuation.resume(throwing: DesktopError(error)) }
@@ -828,7 +937,9 @@ final class DesktopModel: ObservableObject {
         else if let note = event.notice { notice = note }
         else if let state = try? decoder.decode(PhoneStatus.self, from: data) {
             if status.session != state.session { reset() }
+            let switched = status.deviceKey != state.deviceKey
             status = state
+            if switched { favorites = favoriteKey.flatMap { preferences.stringArray(forKey: $0) } ?? [] }
             detecting = requested && !state.online && !state.multiple && nativeUSB
         }
     }
@@ -889,6 +1000,7 @@ final class DesktopModel: ObservableObject {
         lastID += 1
         var req = command
         req.id = lastID
+        if ["upload", "upload-gallery", "export", "download"].contains(req.op) { batch?.wireID = lastID }
         let bytes = try await withCheckedThrowingContinuation { (reply: CheckedContinuation<Data, Error>) in
             do {
                 try send(req)
@@ -1076,6 +1188,8 @@ final class DesktopModel: ObservableObject {
     }
 
     func dismissBatch() {
+        batch?.abandon()
+        activePlan = nil
         batch = nil
         retryRequest = nil
         retryPhotos = nil
@@ -1086,7 +1200,12 @@ final class DesktopModel: ObservableObject {
         await transfer(retryRequest, staged: retryPhotos)
     }
 
-    private func transfer(_ req: Request, staged: StagedPhotos? = nil) async {
+    private func mirrorFeedback(_ message: String) {
+        try? send(Request(op: "mirror-feedback", destination: message))
+    }
+
+    private func transfer(_ original: Request, staged: StagedPhotos? = nil) async {
+        var req = original
         guard status.online, req.count > 0, !transferring, exportingOriginals == 0 else { return }
         let session = cacheID
         let result = TransferBatch(total: req.count, destination: req.destination.map {
@@ -1094,6 +1213,7 @@ final class DesktopModel: ObservableObject {
         })
         dismissBatch()
         batch = result
+        activePlan = (req, staged)
         notice = ""
         batchTransferActive = true
         transferring = true
@@ -1101,10 +1221,38 @@ final class DesktopModel: ObservableObject {
             batchTransferActive = false
             transferring = activeFileCopies > 0
         }
+        if req.fromMirror { mirrorFeedback(ui("正在传输 \(req.count) 项", "Transferring \(req.count) items")) }
+        req.sizes = await original.transferSizes()
+        guard session == cacheID else { return }
+        result.prepare(req.sizes)
         await result.perform(isCurrent: { session == self.cacheID }, name: req.label) { index in
-            try await self.query(req.subset([index]))
+            var item = req.subset([index])
+            let file = item.items?.first?.name ?? req.label(index)
+            return try await result.resolve(file, onConflict: {
+                if req.fromMirror {
+                    self.mirrorFeedback(ui("有同名项目，请在工作台选择处理方式", "Name conflict. Choose an action in the workspace."))
+                }
+            }) { target in
+                guard session == self.cacheID else { throw CancellationError() }
+                item.targetName = target
+                let receipt: TransferReceipt = try await self.query(item)
+                guard session == self.cacheID else { throw CancellationError() }
+                return receipt
+            }
         }
         guard session == cacheID else { return }
+        activePlan = nil
+        if req.fromMirror {
+            mirrorFeedback(result.complete ? ui("已传输 \(result.succeeded) 项", "Transferred \(result.succeeded) items")
+                           : ui("已传输 \(result.succeeded)/\(result.total) 项，详情见工作台",
+                                "Transferred \(result.succeeded)/\(result.total). See workspace."))
+        }
+        if result.complete {
+            Task { [weak self, weak result] in
+                try? await Task.sleep(for: .seconds(5))
+                if let result, self?.batch === result { self?.dismissBatch() }
+            }
+        }
         if !result.failures.isEmpty {
             let retry = req.subset(result.failures.map(\.id))
             retryRequest = retry
@@ -1300,7 +1448,8 @@ final class DesktopModel: ObservableObject {
         await transfer(Request(op: "upload-gallery", folder: album, paths: urls.map(\.path)), staged: staged)
     }
     func download(_ selection: [PhoneFile], from folder: String, to destination: URL) async {
-        await transfer(Request(op: "download", folder: folder, paths: selection.map(\.name), destination: destination.path))
+        await transfer(Request(op: "download", folder: folder, paths: selection.map(\.name), destination: destination.path,
+                               sizes: selection.map { $0.directory ? -1 : $0.size }))
     }
 }
 

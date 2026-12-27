@@ -34,7 +34,11 @@ Drag the empty part of the title bar or hold ⌥ and drag the picture to move th
 
 Swipe horizontally with two fingers to turn pages or vertically to scroll. Each gesture follows its dominant direction. A ring marks a long press. Pinch to zoom the Mac view, Shift-drag to pan and press ⌘0 to reset. Zoom in the phone app stays unchanged.
 
+Portrait and landscape remember their own window position, size and toolbar edge. Choose mini mode in More to keep a small window on top. Double-click to restore it. Unlock the phone to resume in the same window. Copy, save or drag a screenshot from the corner thumbnail.
+
 Closing the workspace leaves mirroring and transfers running. Press ⌘Q to quit. While mirroring, choose the dark **ScreenMoor Mirror** icon in the Dock or with ⌘Tab to bring the mirror forward, even when minimised. Choose the light **ScreenMoor** icon to return to the workspace.
+
+Drag files or folders from Finder onto the mirror and check the destination before releasing. The default is Download on the phone. For images you can also choose the ScreenMoor album.
 
 <kbd>⌘ 4</kbd> Screen mirror　 <kbd>⌘ P</kbd> Open mirror　 <kbd>⌘ .</kbd> Stop mirroring
 
@@ -46,6 +50,8 @@ Closing the workspace leaves mirroring and transfers running. Press ⌘Q to quit
 
 [Set up automatic imports](AGENTS.md#photos) once. Each time you connect, new photos and videos go into the **“华为手机” (Huawei phone) album** in Apple Photos. ScreenMoor compares file contents to avoid duplicates. Deleting a photo on one device leaves the other copy intact.
 
+Click the gear beside Apple Photos in Overview or Phone gallery. Choose the System Photo Library and grant full access. Confirm its location in Photos settings. The path checks drive availability only. PhotoKit always writes to the System Photo Library.
+
 **Only need a few?** Select them in Phone gallery and click Save to Mac to put them in Downloads/ScreenMoor. Click the adjacent arrow to choose another folder. Both options work without Apple Photos access.
 
 ![Save one original from the phone gallery or find newly imported photos and videos in Apple Photos.](docs/media/demo-photos-en.gif)
@@ -54,6 +60,8 @@ Closing the workspace leaves mirroring and transfers running. Press ⌘Q to quit
 <summary>Preview photos, select several and check progress</summary>
 
 ⌘-click to select individual items or ⇧-click for a range. Drag any selected item to Finder to copy the whole selection. Double-click or press Space to preview, browse with the arrow keys and press Esc to return with your selection intact.
+
+Click the calendar to jump to a month. The date appears as you scroll. Hold Space for a quick look and release to return. In preview, press S to select or deselect each item as you browse, then save the selection together.
 
 Use Send to Phone to add images from your Mac to a phone album. Sync to Photos checks every phone album for new originals regardless of your selection. View the result, pause or resume in Overview or Phone gallery. Automatic imports require full Photos access. ScreenMoor checks about every five minutes while connected.
 
@@ -67,9 +75,15 @@ Use Send to Phone to add images from your Mac to a phone album. Sync to Photos c
 
 Use Send to Phone to choose files on your Mac, or select items in Phone files and click Save to Mac. Browse, search and preview during a batch transfer. Cancel remaining lets the current item finish. When the batch ends, review errors, retry just the failed items or click the folder icon to show saved files in Finder.
 
+Workspace transfers show size, speed and estimated time remaining when available. For name conflicts, choose Skip, Keep Both or Save As. The first two choices can apply to all remaining conflicts. Successful batches disappear after a few seconds. Failures stay available for retry.
+
 During the same connection, ScreenMoor remembers your album, filters, selection, folder, search and scroll position when you switch pages.
 
+After a disconnect, keep ScreenMoor running and reconnect the same phone within one hour. Click Resume to skip completed items and restart unfinished ones. For a partially copied folder, check the existing contents before choosing how to handle the conflict.
+
 Drag a file or folder from Finder into Phone files. Drop it on a folder or in the empty space. Folder copies skip entries whose names start with a dot. To copy items back, select a file or folder and drag it to Finder. Both sides keep the originals and existing files stay intact. Drag images into Phone gallery to add them to the selected album. If you select All albums, they go into the ScreenMoor album.
+
+Hover over a folder during a drag to open it. Drag a phone folder to the sidebar or right-click and choose Add to Sidebar. Removing a favorite leaves the folder on your phone.
 
 ![Send Trip.pdf to the phone, select it in Phone files and save a copy on your Mac.](docs/media/demo-files-en.gif)
 

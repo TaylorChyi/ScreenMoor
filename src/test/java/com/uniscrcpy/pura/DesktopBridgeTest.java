@@ -69,6 +69,73 @@ class DesktopBridgeTest {
         assertEquals("demo", Files.readString(target));
     }
 
+    @Test void desktopConflictsKeepOriginalAndValidateRename(@TempDir Path directory) throws IOException {
+        assertNull(DesktopBridge.deviceKey(""));
+        assertNotEquals(DesktopBridge.deviceKey("one"), DesktopBridge.deviceKey("two"));
+        assertEquals(DesktopBridge.deviceKey("one"), DesktopBridge.deviceKey("one"));
+        var file = Files.writeString(directory.resolve("demo.jpg"), "original");
+        var hdc = Files.writeString(directory.resolve("hdc"), """
+                #!/bin/sh
+                test "$3 $4" = "file recv" || exit 1
+                printf test > "$6"
+                """);
+        assertTrue(hdc.toFile().setExecutable(true, true));
+        var gallery = new PhoneGallery(new HdcClient(hdc), "demo");
+        var original = List.of(new Asset("Camera", "demo.jpg", 4, 1));
+        for (String invalid : List.of("../out.jpg", "", "/tmp/out", "bad\\file", "a:b", ".hidden")) {
+            var request = new DesktopBridge.Request(1,"export",1,null,null,original,directory.toString(),null,invalid);
+            assertThrows(IOException.class, () -> DesktopBridge.perform(request,gallery,null));
+        }
+        var duplicate = new DesktopBridge.Request(1,"export",1,null,null,original,directory.toString());
+        assertTrue(((DesktopBridge.TransferReceipt) DesktopBridge.perform(duplicate,gallery,null)).conflict());
+        var rename = new DesktopBridge.Request(2,"export",1,null,null,original,directory.toString(),null,"demo 2.jpg");
+        var done = (DesktopBridge.TransferReceipt) DesktopBridge.perform(rename,gallery,null);
+        assertFalse(done.conflict());
+        assertEquals(1,done.succeeded());
+        assertEquals("original",Files.readString(file));
+        assertEquals("test",Files.readString(directory.resolve("demo 2.jpg")));
+        var download = new DesktopBridge.Request(1,"download",1,"Download",List.of("demo.jpg"),null,directory.toString());
+        assertTrue(((DesktopBridge.TransferReceipt) DesktopBridge.perform(download,null,null)).conflict());
+    }
+
+    @Test void desktopUploadProtectsFilesAndFolders(@TempDir Path dir) throws IOException {
+        var root = Files.createDirectories(dir.resolve("Docs/Download"));
+        var existing = Files.writeString(root.resolve("photo.jpg"), "original");
+        var upload = Files.writeString(dir.resolve("photo.jpg"), "incoming");
+        var folder = Files.createDirectory(dir.resolve("Trip"));
+        Files.createDirectory(root.resolve("Trip"));
+        Files.writeString(folder.resolve("notes.txt"), "notes");
+        var hdc = Files.writeString(dir.resolve("test-hdc"), """
+                #!/bin/sh
+                cd "$(dirname "$0")" || exit 2
+                case "$3" in
+                    shell) printf '%s' "$4" | sed 's|/storage/media/100/local/files/Docs|./Docs|g;s|^stat -c %s |wc -c < |' | /bin/sh ;;
+                    file) test "$4" = send || exit 2
+                          dest=$(printf '%s' "$6" | sed 's|/storage/media/100/local/files/Docs|./Docs|g')
+                          test ! -e "$dest" && cp "$5" "$dest" ;;
+                    *) exit 1 ;;
+                esac
+                """);
+        assertTrue(hdc.toFile().setExecutable(true,true));
+        var files = new PhoneFiles(new HdcClient(hdc),"demo");
+        class Upload {
+            DesktopBridge.TransferReceipt send(Path source, String name) throws IOException {
+                var req = new DesktopBridge.Request(1,"upload",1,"Download",
+                        List.of(source.toString()),null,null,null,name);
+                return (DesktopBridge.TransferReceipt) DesktopBridge.perform(req,null,files);
+            }
+        }
+        var task = new Upload();
+        assertTrue(task.send(upload,null).conflict());
+        assertTrue(task.send(folder,null).conflict());
+        assertEquals(1,task.send(upload,"photo 2.jpg").succeeded());
+        assertEquals(1,task.send(folder,"Trip 2").succeeded());
+        assertEquals("original",Files.readString(existing));
+        assertEquals("incoming",Files.readString(root.resolve("photo 2.jpg")));
+        assertFalse(Files.exists(root.resolve("Trip/notes.txt")));
+        assertEquals("notes",Files.readString(root.resolve("Trip 2/notes.txt")));
+    }
+
     @Test void batchReportsIncompleteTransfers() {
         assertEquals(new DesktopBridge.TransferReceipt(2,3,"已存在",false), DesktopBridge.each(List.of(1,2,3), item -> {
             if (item==2) throw new IOException("已存在");
@@ -76,7 +143,7 @@ class DesktopBridgeTest {
         var complete = DesktopBridge.each(List.of(1,2,3), item -> {});
         assertEquals(new DesktopBridge.TransferReceipt(3,3,"",false), complete);
         assertEquals(DesktopBridge.JSON.readTree("""
-                {"succeeded":3,"total":3,"lastError":"","cancelled":false}
+                {"succeeded":3,"total":3,"lastError":"","cancelled":false,"conflict":false}
                 """), DesktopBridge.JSON.valueToTree(complete));
         assertEquals(new DesktopBridge.TransferReceipt(0,0,"",false),
                 DesktopBridge.each(List.<Integer>of(), item -> {}));

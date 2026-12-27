@@ -427,6 +427,123 @@ enum DesktopTest {
         precondition(!model.needsFileTransferGuide)
     }
 
+    @MainActor private static func checkBatchChoices(in directory: URL) async throws {
+        let duplicate = TransferReceipt(succeeded: 0, total: 1, lastError: "exists", cancelled: false, conflict: true)
+        let ok = TransferReceipt(succeeded: 1, total: 1, lastError: "", cancelled: false)
+        let batch = TransferBatch(total: 3)
+        var attempts = [String]()
+        let operation = Task {
+            await batch.perform(isCurrent: { true }, name: String.init) { index in
+                try await batch.resolve("image.jpg") { target in
+                    attempts.append(target ?? "image.jpg")
+                    return target == "image 3.jpg" ? ok : duplicate
+                }
+            }
+        }
+        while batch.conflict == nil { await Task.yield() }
+        batch.choose(.keepBoth, applyAll: true)
+        await operation.value
+        precondition(batch.complete && attempts.count == 9 && batch.unfinished.isEmpty)
+        let skip = TransferBatch(total: 2)
+        let skipping = Task {
+            await skip.perform(isCurrent: { true }, name: String.init) { _ in
+                try await skip.resolve("file") { _ in duplicate }
+            }
+        }
+        while skip.conflict == nil { await Task.yield() }
+        skip.choose(.skip, applyAll: true)
+        await skipping.value
+        precondition(skip.skipped == 2 && skip.succeeded == 0 && skip.failures.isEmpty && skip.unfinished.isEmpty)
+        let rename = TransferBatch(total: 1)
+        let renaming = Task {
+            try await rename.resolve("demo.jpg") { $0 == "chosen.jpg" ? ok : duplicate }
+        }
+        while rename.conflict == nil { await Task.yield() }
+        rename.choose(.named("chosen.jpg"))
+        let result = try await renaming.value
+        precondition(result.succeeded == 1 && !TransferBatch.validName("../escape") && !TransferBatch.validName("a:b"))
+        let meter = TransferBatch(total: 2)
+        meter.prepare([100_000, 300_000])
+        meter.sample(90_000, now: .now + .seconds(1))
+        precondition(meter.fraction == 0.225 && meter.metrics.contains("/s") && meter.metrics.contains("剩余"))
+        meter.sample(200_000)
+        precondition(meter.currentBytes == 90_000)
+        let unknown = TransferBatch(total: 2)
+        unknown.prepare([-1, 100_000])
+        precondition(unknown.totalBytes == nil)
+        let tree = directory.appendingPathComponent("Transfer")
+        try FileManager.default.createDirectory(at: tree, withIntermediateDirectories: false)
+        try Data("keep".utf8).write(to: tree.appendingPathComponent("file.txt"))
+        try Data("ignore".utf8).write(to: tree.appendingPathComponent(".hidden"))
+        let total = await Request(op: "upload", paths: [tree.path]).transferSizes()
+        precondition(total == [4])
+        let library = directory.appendingPathComponent("Example.photoslibrary")
+        let config = LibraryLocation(config: directory.appendingPathComponent("test/settings"))
+        try FileManager.default.createDirectory(at: library, withIntermediateDirectories: false)
+        try config.save(library.path)
+        precondition(config.read() == library.path)
+        let link = directory.appendingPathComponent("link.photoslibrary")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: library)
+        precondition(!LibraryLocation.available(link.path) && !LibraryLocation.available(directory.path))
+        precondition((try? config.save(link.path)) == nil && config.read() == library.path)
+        let months = GalleryMonth.index([1_766_500_000,1_766_400_000,1_760_000_000,1_720_000_000].map {
+            MediaAsset(album: "test", name: "image", video: false, size: 4, modified: $0)
+        })
+        precondition(months.map(\.index) == [0,2,3])
+        print("Name conflicts, byte progress, library validation and gallery months PASS")
+    }
+
+    @MainActor private static func checkReconnect(in directory: URL) async throws {
+        let suite = UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let pipe = Pipe()
+        let model = DesktopModel(preferences: defaults, input: pipe.fileHandleForWriting)
+        func connect(_ id: Int, _ key: String?) throws {
+            var state = PhoneStatus()
+            state.online = key != nil
+            state.session = id
+            state.deviceKey = key
+            model.receive(try JSONEncoder().encode(state))
+        }
+        try connect(1, "test-a")
+        let session = model.cacheID
+        model.pin("Download/Books", session: session)
+        model.pin("Download/Books", session: session)
+        model.pin("../unsafe", session: session)
+        precondition(model.favorites == ["Download/Books"])
+        let files = ["a", "b", "c"].map { PhoneFile(name: $0, directory: false, size: 10) }
+        let job = Task { await model.download(files, from: "Download", to: directory) }
+        while model.batch?.wireID != 1 { await Task.yield() }
+        model.receive(Data(#"{"id":1,"value":{"succeeded":1,"total":1,"lastError":"","cancelled":false}}"#.utf8))
+        while model.batch?.wireID != 2 { await Task.yield() }
+        model.receive(Data(#"{"progressID":1,"byteCount":8}"#.utf8))
+        precondition(model.batch?.currentBytes == 0)
+        model.receive(Data(#"{"progressID":2,"byteCount":5}"#.utf8))
+        precondition(model.batch?.currentBytes == 5)
+        try connect(2, nil)
+        await job.value
+        try connect(3, "test-b")
+        precondition(model.resumable == nil && model.favorites.isEmpty && !model.transferring)
+        model.pin("Stale", session: session)
+        precondition(model.favorites.isEmpty)
+        try connect(4, "test-a")
+        precondition(model.favorites == ["Download/Books"])
+        guard let plan = model.resumable else { preconditionFailure() }
+        precondition(plan.request.paths == ["b", "c"] && plan.request.sizes == [10,10])
+        let resume = Task { await model.resume(plan) }
+        while model.batch?.wireID != 3 { await Task.yield() }
+        model.receive(Data(#"{"id":3,"value":{"succeeded":0,"total":1,"lastError":"exists","cancelled":false,"conflict":true}}"#.utf8))
+        while model.batch?.conflict == nil { await Task.yield() }
+        try connect(5, nil)
+        await resume.value
+        try connect(6, "test-a")
+        precondition(model.resumable?.request.paths == ["b", "c"])
+        model.discard(model.resumable!)
+        precondition(model.resumable == nil && !model.transferring)
+        print("Interrupted transfer, device isolation, stale events and conflict dismissal PASS")
+    }
+
     @MainActor static func main() async throws {
         NSApplication.shared.setActivationPolicy(.prohibited)
         InterfaceSettings.shared.refreshLanguage(["zh-Hans"])
@@ -442,6 +559,8 @@ enum DesktopTest {
         let bytes = try Data(contentsOf: firstImage)
         precondition(firstImage != secondImage && firstImage.pathExtension == "png" && bytes == png)
         precondition((try? GalleryImport.stage(Data("invalid".utf8), in: directory)) == nil)
+        try await checkBatchChoices(in: directory)
+        try await checkReconnect(in: directory)
         try checkDeviceMetrics()
         try checkUSBFileGuide()
         checkHelp()

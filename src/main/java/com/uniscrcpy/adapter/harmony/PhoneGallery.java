@@ -120,7 +120,7 @@ public final class PhoneGallery {
 
     public void download(Asset item, Path destination) throws IOException {
         var local = destination.toAbsolutePath().normalize();
-        if (Files.exists(local, LinkOption.NOFOLLOW_LINKS)) throw new IOException("目标文件已存在，请另选名称");
+        if (Files.exists(local, LinkOption.NOFOLLOW_LINKS)) throw new TransferConflict("目标文件已存在，请另选名称");
         Path staging = Files.createTempFile(local.getParent(), ".puralink-", ".part");
         try {
             receive(item, staging);
@@ -131,13 +131,18 @@ public final class PhoneGallery {
     }
 
     public void upload(Path localFile, String album) throws IOException {
+        upload(localFile, album, null);
+    }
+
+    public void upload(Path localFile, String album, String targetName) throws IOException {
         if (album == null || !valid(album)) throw new IOException("相册名称无效");
         Path local = localFile.toAbsolutePath().normalize();
         if (!Files.isRegularFile(local, LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(local))
             throw new IOException("图片文件无效");
-        String name = local.getFileName().toString();
+        String source = local.getFileName().toString();
+        String name = targetName == null ? source : targetName;
         String extension = name.substring(name.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT);
-        if (!valid(name) || !PICTURES.contains(extension)) throw new IOException("只支持图片文件");
+        if (!valid(name) || !PICTURES.contains(extension) || !source.toLowerCase(Locale.ROOT).endsWith("." + extension)) throw new IOException("只支持图片文件");
         String directory = ROOT + "/" + album;
         String remote = directory + "/" + name;
         String state = HdcTransfer.run(hdc, serial, 60, "shell", "if [ -d " + quote(directory)
@@ -145,7 +150,7 @@ public final class PhoneGallery {
         if (!state.equals("D")) throw new IOException("无法创建手机相册");
         String existing = HdcTransfer.run(hdc, serial, 60, "shell", "if [ -e " + quote(remote)
                 + " ]; then printf E; else printf X; fi").strip();
-        if (!existing.equals("X")) throw new IOException("手机上已有同名图片");
+        if (!existing.equals("X")) throw new TransferConflict("手机上已有同名图片");
         HdcTransfer.run(hdc, serial, 600, "file", "send", local.toString(), remote);
         String size = HdcTransfer.run(hdc, serial, 60, "shell", "stat -c %s " + quote(remote)).strip();
         if (!size.equals(Long.toString(Files.size(local)))) throw new IOException("上传图片大小校验失败");

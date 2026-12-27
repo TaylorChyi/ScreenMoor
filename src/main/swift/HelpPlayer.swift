@@ -195,11 +195,11 @@ private struct HelpScene: View {
         case .offline: ui("只接一台手机。解锁后允许 USB 调试。", "Connect one phone, unlock it and allow USB debugging.")
         case .latest: ui("刷新不会导入照片。仅存云端或隐藏的项目可能不显示。", "Refreshing does not import photos. Hidden or cloud-only items may be missing.")
         case .sync: ui("点「同步到照片」，全部相册的新增原件存入「华为手机」。", "Click Sync to Photos for all albums. New originals go to the Huawei Phone album.")
-        case .library: ui("接入系统图库所在的硬盘，允许完整访问「照片」。将图库完整路径写入", "Connect the drive and allow full Photos access. Save the library path in")
+        case .library: ui("点齿轮设置系统图库路径，允许完整访问「照片」。", "Use the gear to set the library path and grant full Photos access.")
         case .copies: ui("已导入的原件会跳过。删除只影响当前设备。", "Previously imported originals are skipped. Deletions stay on one device.")
         case .stream: ui("支持的视频可直接播放。其他需完整下载的文件超过 64 MB 时，先存到 Mac。", "Supported videos stream directly. Save other files over 64 MB to your Mac if a full copy is needed.")
         case .search: ui("仅显示公共文件。⌘F 只搜索当前文件夹。", "Only public files appear. ⌘F searches the current folder.")
-        case .organise: ui("遇到重名会停止传输。按 Return 改名后重试。", "A name conflict stops the transfer. Press Return to rename and try again.")
+        case .organise: ui("传输重名时可跳过、保留两者或另存为。", "On a transfer conflict, choose Skip, Keep Both or Save As.")
         case .delete: ui("不能撤销。文件会永久删除，请先保存副本。这里不能删除文件夹。", "Deletion is permanent. Save a copy first. Folders cannot be deleted here.")
         case .waiting: ui("解锁手机并回到桌面。仍无画面时，在工作台重启投屏。", "Unlock your phone and return home. Restart mirroring if the screen stays blank.")
         case .privacy: ui("在手机上离开受保护页面，投屏会自动恢复。", "Leave the protected screen on your phone. Mirroring resumes automatically.")
@@ -214,10 +214,6 @@ private struct HelpScene: View {
             if let note {
                 VStack(spacing: 3) {
                     Text(note).fixedSize(horizontal: false, vertical: true)
-                    if demo == .library {
-                        Text("~/.puralink/photos-library.path").font(.system(size: 12, design: .monospaced))
-                            .textSelection(.enabled)
-                    }
                 }
                 .font(.system(size: 13)).lineSpacing(2).multilineTextAlignment(.center)
                 .padding(.horizontal, 14).padding(.top, 6)

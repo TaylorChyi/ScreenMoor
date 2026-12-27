@@ -15,7 +15,11 @@ import java.util.function.Consumer;
 final class DesktopBridge {
     record Range(String version, long offset, int count) {}
     record Request(long id, String op, long session, String folder, List<String> paths,
-                   List<Asset> items, String destination, Range range) {
+                   List<Asset> items, String destination, Range range, String targetName) {
+        Request(long id, String op, long session, String folder, List<String> paths,
+                List<Asset> items, String destination, Range range) {
+            this(id, op, session, folder, paths, items, destination, range, null);
+        }
         Request(long id, String op, long session, String folder, List<String> paths,
                 List<Asset> items, String destination) {
             this(id, op, session, folder, paths, items, destination, null);
@@ -29,7 +33,15 @@ final class DesktopBridge {
         }
     }
     record State(long session, String model, boolean online, boolean supported, boolean multiple,
-                 boolean waiting, AutoConnect.Focus mirrorBlock, String mirror, String photos, boolean syncing, String checked, Details details) {}
+                 boolean waiting, AutoConnect.Focus mirrorBlock, String mirror, String photos, boolean syncing, String checked, Details details, String deviceKey) {}
+
+    static String deviceKey(String serial) {
+        if (serial == null || serial.isBlank()) return null;
+        try {
+            var digest = java.security.MessageDigest.getInstance("SHA-256");
+            return HexFormat.of().formatHex(digest.digest(("ScreenMoor/" + serial).getBytes(StandardCharsets.UTF_8)));
+        } catch (java.security.NoSuchAlgorithmException e) { throw new AssertionError(e); }
+    }
     record Reply(long id, Object value, String error) {}
     record Media(String album, String name, long size, long modified, boolean video, String receipt) {
         Media(Asset a, String receipt) { this(a.album(),a.name(),a.size(),a.modified(),a.video(),receipt); }
@@ -129,7 +141,10 @@ final class DesktopBridge {
                 } else if (DeviceMetrics.isQuery(q.op())) {
                     result = metrics(q, hdc, serial);
                 } else {
-                    result = perform(q,new PhoneGallery(hdc,serial),new PhoneFiles(hdc,serial));
+                    try (var meter = TransferMeter.track(q.op(), bytes ->
+                            send(Map.of("progressID", q.id(), "byteCount", bytes)))) {
+                        result = perform(q,new PhoneGallery(hdc,serial),new PhoneFiles(hdc,serial));
+                    }
                 }
                 reply = new Reply(q.id(), result, null);
             } catch (Exception e) {
@@ -148,6 +163,7 @@ final class DesktopBridge {
     }
     static Object perform(Request q, PhoneGallery gallery, PhoneFiles files) throws IOException {
         String dir = PhoneMcp.folder(q.folder()==null ? "" : q.folder());
+        String nameOverride = q.targetName() == null ? null : PhoneMcp.component(q.targetName());
         return switch (q.op()) {
             case "file-create", "file-rename", "file-copy", "file-move", "file-delete" -> editFiles(q, files, dir);
             case "files" -> files.list(dir).stream().sorted(Comparator.comparing(PhoneFiles.Entry::directory)
@@ -159,7 +175,7 @@ final class DesktopBridge {
                 yield true;
             }
             case "export" -> each(q.items(),item ->
-                    gallery.download(item,Path.of(q.destination()).resolve(item.name())));
+                    gallery.download(item,Path.of(q.destination()).resolve(nameOverride == null ? PhoneMcp.component(item.name()) : nameOverride)));
             case "export-one" -> {
                 if (q.items()==null || q.items().size()!=1 || q.destination()==null)
                     throw new IOException("导出参数无效");
@@ -168,7 +184,9 @@ final class DesktopBridge {
             }
             case "download" -> each(q.paths(),name -> {
                 var component = PhoneMcp.component(name);
-                files.downloadTree(dir+"/"+component,Path.of(q.destination()).resolve(component));
+                Path target = Path.of(q.destination()).resolve(nameOverride == null ? component : nameOverride);
+                if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) throw new TransferConflict("本地已有同名文件或文件夹");
+                files.downloadTree(dir+"/"+component,target);
             });
             case "file-version", "file-preview", "file-open", "file-range" -> {
                 if (q.paths() == null || q.paths().size() != 1) throw new IOException("文件参数无效");
@@ -193,8 +211,8 @@ final class DesktopBridge {
                 files.downloadTree(dir+"/"+component,Path.of(q.destination()));
                 yield true;
             }
-            case "upload" -> each(q.paths(),file -> files.uploadTree(Path.of(file),dir));
-            case "upload-gallery" -> each(q.paths(),file -> gallery.upload(Path.of(file),q.folder()));
+            case "upload" -> each(q.paths(),file -> files.uploadNewTree(Path.of(file),dir,nameOverride));
+            case "upload-gallery" -> each(q.paths(),file -> gallery.upload(Path.of(file),q.folder(),nameOverride));
             default -> throw new IOException("未知操作");
         };
     }
@@ -239,16 +257,21 @@ final class DesktopBridge {
     }
 
     interface Copy<T> { void accept(T item) throws IOException; }
-    record TransferReceipt(int succeeded, int total, String lastError, boolean cancelled) {}
+    record TransferReceipt(int succeeded, int total, String lastError, boolean cancelled, boolean conflict) {
+        TransferReceipt(int succeeded, int total, String lastError, boolean cancelled) {
+            this(succeeded,total,lastError,cancelled,false);
+        }
+    }
     static <T> TransferReceipt each(List<T> list, Copy<T> copy) {
         int count=0;
         String last="";
+        boolean conflict=false;
         for (var entry:list) {
             if (Thread.currentThread().isInterrupted()) break;
             try { copy.accept(entry); count++; }
-            catch (IOException ex) { last=reason(ex); }
+            catch (IOException ex) { last=reason(ex); conflict = ex instanceof TransferConflict; }
         }
-        return new TransferReceipt(count,list.size(),last,Thread.currentThread().isInterrupted());
+        return new TransferReceipt(count,list.size(),last,Thread.currentThread().isInterrupted(),conflict);
     }
     void close() { documents.shutdownNow(); listings.shutdownNow(); images.shutdownNow(); tasks.shutdownNow(); output.shutdownNow(); }
     void await() throws InterruptedException {
