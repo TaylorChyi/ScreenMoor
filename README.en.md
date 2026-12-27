@@ -34,11 +34,11 @@ Drag the empty part of the title bar or hold ⌥ and drag the picture to move th
 
 Swipe horizontally with two fingers to turn pages or vertically to scroll. Each gesture follows its dominant direction. A ring marks a long press. Pinch to zoom the Mac view, Shift-drag to pan and press ⌘0 to reset. Zoom in the phone app stays unchanged.
 
-Portrait and landscape remember their own window position, size and toolbar edge. Choose mini mode in More to keep a small window on top. Double-click to restore it. Unlock the phone to resume in the same window. Copy, save or drag a screenshot from the corner thumbnail.
+Portrait and landscape remember their own window position, size and toolbar edge. Choose mini mode in More and drag it near a screen edge to snap it into place. Hover and click Restore or double-click the mini window. Unlock the phone to resume in the same window. Copy, save or drag a screenshot from the corner thumbnail. Wait for the copy confirmation before pasting.
 
 Closing the workspace leaves mirroring and transfers running. Press ⌘Q to quit. While mirroring, choose the dark **ScreenMoor Mirror** icon in the Dock or with ⌘Tab to bring the mirror forward, even when minimised. Choose the light **ScreenMoor** icon to return to the workspace.
 
-Drag files or folders from Finder onto the mirror and check the destination before releasing. The default is Download on the phone. For images you can also choose the ScreenMoor album.
+Drag files or folders onto the mirror to send them to Download. For an image-only selection, release over the downloads area or the ScreenMoor album. Resolve a name conflict once in either the mirror or the workspace.
 
 <kbd>⌘ 4</kbd> Screen mirror　 <kbd>⌘ P</kbd> Open mirror　 <kbd>⌘ .</kbd> Stop mirroring
 
@@ -59,7 +59,7 @@ Click the gear beside Apple Photos in Overview or Phone gallery. Choose the Syst
 <details>
 <summary>Preview photos, select several and check progress</summary>
 
-⌘-click to select individual items or ⇧-click for a range. Drag any selected item to Finder to copy the whole selection. Double-click or press Space to preview, browse with the arrow keys and press Esc to return with your selection intact.
+Drag from empty space to draw a selection, ⌘-click individual items or ⇧-click a range. Selections survive album and filter changes so you can export them together. Double-click or press Space to preview. Browse with the arrow keys, double-click or pinch to zoom, and drag to pan. Esc returns to the last image you viewed with your selection intact.
 
 Click the calendar to jump to a month. The date appears as you scroll. Hold Space for a quick look and release to return. In preview, press S to select or deselect each item as you browse, then save the selection together.
 
@@ -73,30 +73,30 @@ Use Send to Phone to add images from your Mac to a phone album. Sync to Photos c
 
 ## Transfer files
 
-Use Send to Phone to choose files on your Mac, or select items in Phone files and click Save to Mac. Browse, search and preview during a batch transfer. Cancel remaining lets the current item finish. When the batch ends, review errors, retry just the failed items or click the folder icon to show saved files in Finder.
+Use Send to Phone or Save to Mac. Keep browsing and add more uploads, downloads or gallery exports while a batch runs. Open the queue above the sidebar to reorder or remove waiting batches and retry failed items from recent transfers. Click a completed filename to reveal it in Finder or open the destination folder or album on your phone.
 
-Workspace transfers show size, speed and estimated time remaining when available. For name conflicts, choose Skip, Keep Both or Save As. The first two choices can apply to all remaining conflicts. Successful batches disappear after a few seconds. Failures stay available for retry.
+Stop current interrupts one item and continues with the next. Cancel remaining lets the current item finish and skips the rest of that batch. Check the phone for partial files before retrying. On a name conflict, choose Skip, Keep Both or Save As. The first two choices can apply to the remaining conflicts in the batch.
 
-During the same connection, ScreenMoor remembers your album, filters, selection, folder, search and scroll position when you switch pages.
+With the app still running, reconnect the same phone within an hour to restore your place and selections that still exist. The queue waits for you to click Resume.
 
-After a disconnect, keep ScreenMoor running and reconnect the same phone within one hour. Click Resume to skip completed items and restart unfinished ones. For a partially copied folder, check the existing contents before choosing how to handle the conflict.
+Resuming skips completed items and restarts unfinished ones. Check the contents of any partially copied folder before resolving a name conflict.
 
 Drag a file or folder from Finder into Phone files. Drop it on a folder or in the empty space. Folder copies skip entries whose names start with a dot. To copy items back, select a file or folder and drag it to Finder. Both sides keep the originals and existing files stay intact. Drag images into Phone gallery to add them to the selected album. If you select All albums, they go into the ScreenMoor album.
 
-Hover over a folder during a drag to open it. Drag a phone folder to the sidebar or right-click and choose Add to Sidebar. Removing a favorite leaves the folder on your phone.
+Hover over a folder during a drag to open it. Cancel the drag to return to your starting point. Drag phone folders to the sidebar to pin them, drag favorites to reorder them, or right-click to change their display names. Removing or renaming a favorite leaves the phone folder unchanged.
 
 ![Send Trip.pdf to the phone, select it in Phone files and save a copy on your Mac.](docs/media/demo-files-en.gif)
 
 <details>
 <summary>Find files, preview them and browse folders</summary>
 
-Right-click a file or folder for available actions. Double-click a folder to enter it or click the path at the bottom to go back up. Double-click a file for Quick Look without saving it to Downloads. To edit a PDF or other common document, right-click and choose Save to Downloads and Open. The copy stays in Downloads/ScreenMoor. Hover over Phone files in the sidebar and click Refresh to reload the current folder. You can also press Space to preview the selected file.
+Right-click a file or folder for available actions. Double-click a folder to enter it or click the path at the bottom to go back up. Double-click a file for Quick Look without saving it to Downloads. To edit a PDF or other common document, right-click and choose Save to Downloads and Open. The copy stays in Downloads/ScreenMoor. Hover over Phone files in the sidebar and click Refresh to reload the current folder. You can also press Space to preview the selected file. Swipe horizontally with two fingers to go back or forward. In Quick Look use ↑ and ↓ to browse supported files.
 
 In Phone files, stream compatible MP4, MOV and M4V videos over USB. Drag the playhead to jump ahead without downloading the entire video. Keep the phone connected during playback. For formats that require a complete local copy, save files over 64 MB to your Mac first.
 
 To copy to your Mac, press ⌘C and wait for the confirmation at the bottom of the window. Open the destination folder in Finder and press ⌘V.
 
-In Phone files, press Return to rename an item or ⇧⌘N to create a folder. Drag one or more items onto a folder to move them. Press ⌘C, open another folder on the phone, then press ⌘V to copy or ⌥⌘V to move. You can also move items with ⌘X and ⌘V. A name conflict stops the operation.
+In Phone files, press Return to rename an item or ⇧⌘N to create a folder. Drag one or more items onto a folder to move them. Press ⌘C, open another folder on the phone, then press ⌘V to copy or ⌥⌘V to move. You can also move items with ⌘X and ⌘V. A name conflict stops the operation. Correct a rename error in place. If Undo appears after a move or rename, click it or press ⌘Z within 20 seconds. This works for verifiable files and empty folders. Undo stops if the item changes or its original path is occupied.
 
 Press ⌘⌫ to delete selected files. **Confirming deletes them permanently from the phone and bypasses the Bin.** Folders cannot be deleted.
 
@@ -108,6 +108,8 @@ Press ⌘⌫ to delete selected files. **Confirming deletes them permanently fro
 <a name="start"></a>
 
 ## Build from source
+
+[Contributing and offline checks](CONTRIBUTING.md)
 
 We developed and tested ScreenMoor on a Huawei Pura X. Other models still need testing. Use a USB cable that supports data transfer.
 

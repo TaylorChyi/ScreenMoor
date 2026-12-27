@@ -734,7 +734,7 @@ struct WorkspaceView: View {
                 if let batch = model.batch {
                     TransferShelf(model: model, batch: batch, ink: ink).id(ObjectIdentifier(batch))
                 }
-                if !model.notice.isEmpty || (model.transferring && model.batch == nil) {
+                if !model.notice.isEmpty || model.undoCount > 0 || (model.transferring && model.batch == nil) {
                     HStack {
                         if model.transferring { ActivityDots() }
                         else if let outcome = model.transferOutcome, !model.notice.isEmpty {
@@ -744,10 +744,19 @@ struct WorkspaceView: View {
                                 .transition(.scale(scale: 0.65).combined(with: .opacity))
                                 .accessibilityHidden(true)
                         }
-                        Text(model.notice.isEmpty ? ui("正在传输", "Transferring") : model.notice).font(.callout).foregroundStyle(ink.muted)
+                        Text(!model.notice.isEmpty ? model.notice : (model.undoCount > 0
+                             ? ui("已更新手机文件", "Phone files updated") : ui("正在传输", "Transferring")))
+                            .font(.callout).foregroundStyle(ink.muted).lineLimit(2)
                         Spacer()
                         if !model.transferring {
-                            Button { model.notice = "" } label: { Image(systemName: "xmark") }.buttonStyle(.plain)
+                            if model.undoCount > 0 {
+                                Button(ui("撤销", "Undo")) { Task { await model.undoLastFileEdit() } }
+                                    .help(ui("撤销上次移动或重命名（⌘Z）", "Undo last move or rename (⌘Z)"))
+                                    .disabled(model.hasActiveWork)
+                            }
+                            Button { model.notice = ""; model.clearUndo() } label: {
+                                Label(ui("关闭", "Dismiss"), systemImage: "xmark").labelStyle(.iconOnly)
+                            }.buttonStyle(.plain)
                         }
                     }.padding(.horizontal, 26).padding(.vertical, 11).background(ink.side)
                         .animation(reduceMotion || !motionActive
@@ -792,22 +801,7 @@ struct WorkspaceView: View {
             } else if !model.favorites.isEmpty {
                 ScrollViewReader { reader in
                     ScrollView {
-                        VStack(spacing: 1) {
-                            ForEach(model.favorites, id: \.self) { folder in
-                                HStack(spacing: 4) {
-                                    Button { model.openFavorite(folder) } label: {
-                                        Label((folder as NSString).lastPathComponent, systemImage: "folder")
-                                            .lineLimit(1).truncationMode(.middle).frame(maxWidth: .infinity, alignment: .leading)
-                                            .frame(height: 26).contentShape(Rectangle())
-                                    }.help(folder)
-                                    Button { model.unpin(folder) } label: {
-                                        Label(ui("移出侧栏", "Remove from Sidebar"), systemImage: "xmark")
-                                            .labelStyle(.iconOnly).font(.caption).frame(width: 20, height: 22)
-                                    }.help(ui("移出侧栏", "Remove from Sidebar"))
-                                }.buttonStyle(HoverRow())
-                                .transition(.scale(scale: 0.88, anchor: .leading).combined(with: .opacity))
-                            }
-                        }
+                        FavoriteFolders(model: model, ink: ink).id(model.cacheID)
                     }.frame(height: CGFloat(min(pinTarget ? 2 : 3, model.favorites.count)) * 27)
                     .onChange(of: model.favorites.first) { _, folder in
                         if let folder { reader.scrollTo(folder, anchor: .top) }
@@ -819,7 +813,13 @@ struct WorkspaceView: View {
 
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 2) {
-            HStack { Spacer(); SidebarToggle(visible: $model.sidebar) }.frame(height: 46).padding(.trailing, 6)
+            HStack {
+                Spacer()
+                if phone.online && (model.batch != nil || !model.transfers.history.isEmpty || !model.transfers.waiting.isEmpty) {
+                    TransferListButton(model: model, ink: ink)
+                }
+                SidebarToggle(visible: $model.sidebar)
+            }.frame(height: 46).padding(.trailing, 6)
             WorkspaceBrand().padding(.leading, 6).padding(.top, 12).padding(.bottom, 23)
             Text(ui("工作区", "Workspace")).font(.system(size: 12, weight: .medium)).foregroundStyle(ink.muted)
                 .padding(.leading, 12).padding(.bottom, 6)

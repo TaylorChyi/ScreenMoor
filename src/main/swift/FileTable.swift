@@ -153,8 +153,14 @@ struct FileTable: NSViewRepresentable {
     let newFolder: () -> Void
     let quickLook: (PhoneFile) -> Void
     let showMenu: (WorkspaceMenu) -> Void
+    var navigateHistory: (Int) -> Void = { _ in }
+    var springNavigate: (PhoneFile, CGFloat) -> Void = { _, _ in }
+    var springRestore: () -> Void = {}
+    var springCommit: () -> Void = {}
+    var nameError: (PhoneFile, String) -> String? = { _, _ in nil }
     var copyNotice: (String) -> Void = { _ in }
     var busy = false
+    var queueReady: Bool
     var visit: FileVisit? = nil
     var pin: ((PhoneFile) -> Void)?
     var motionActive = true
@@ -163,7 +169,7 @@ struct FileTable: NSViewRepresentable {
     @Environment(\.isEnabled) private var enabled
 
     func makeNSView(context: Context) -> NSScrollView {
-        let scroll = NSScrollView()
+        let scroll = BrowserScrollView()
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
         scroll.automaticallyAdjustsContentInsets = false
@@ -210,6 +216,33 @@ struct FileTable: NSViewRepresentable {
             table.reloadData()
         }
         table.update(self)
+        (scroll as? BrowserScrollView)?.onNavigate = self.navigateHistory
+    }
+}
+
+// Navigation is handled by the document's scroll view, so vertical scrolling
+// keeps the same responder and keyboard selection.
+private final class BrowserScrollView: NSScrollView {
+    var onNavigate: (Int) -> Void = { _ in }
+    private var horizontalTravel: CGFloat = 0
+    private var swipeTriggered = false
+
+    override func scrollWheel(with event: NSEvent) {
+        super.scrollWheel(with: event)
+        guard event.hasPreciseScrollingDeltas,
+              event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+              event.momentumPhase.isEmpty else { return }
+        if event.phase == .began { horizontalTravel = 0; swipeTriggered = false }
+        if event.phase == .changed || event.phase == .began {
+            let dx = event.scrollingDeltaX, dy = event.scrollingDeltaY
+            guard abs(dx) > abs(dy) * 1.35 else { return }
+            horizontalTravel += dx
+            if !swipeTriggered && abs(horizontalTravel) >= 95 {
+                swipeTriggered = true
+                onNavigate(horizontalTravel > 0 ? -1 : 1)
+            }
+        }
+        if event.phase == .ended || event.phase == .cancelled { horizontalTravel = 0 }
     }
 }
 
@@ -338,6 +371,7 @@ final class BrowserTable: NSTableView, NSTableViewDataSource, NSTableViewDelegat
     static var activeDrag: FileMove? { dragSource?.draggingFiles }
     private var spring: Task<Void, Never>?
     private var hovered: String?
+    private var springExit: Task<Void, Never>?
     private var springIndicator: SpringRing?
     private var lastMoveFeedback: UUID?
 
@@ -349,7 +383,7 @@ final class BrowserTable: NSTableView, NSTableViewDataSource, NSTableViewDelegat
     }
 
     private func springLoad(_ target: PhoneFile?) {
-        guard let page, canChange, let target else {
+        guard let page, (canChange || (canQueue && draggingFiles == nil)), let target else {
             spring?.cancel()
             spring = nil
             hovered = nil
@@ -372,35 +406,57 @@ final class BrowserTable: NSTableView, NSTableViewDataSource, NSTableViewDelegat
         let session = page.session, location = page.location
         spring = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(750))
-            guard !Task.isCancelled, let self, self.canChange, let current = self.page,
+            guard !Task.isCancelled, let self,
+                  self.canChange || (self.canQueue && self.draggingFiles == nil),
+                  let current = self.page,
                   current.session == session, current.location == location, self.hovered == target.name,
                   self.rows.contains(target), self.window != nil else { return }
             self.springLoad(nil)
-            current.activate(target)
+            self.rememberPosition()
+            current.springNavigate(target, self.enclosingScrollView?.contentView.bounds.minY ?? 0)
         }
     }
 
     override func draggingExited(_ sender: NSDraggingInfo?) {
         springLoad(nil)
+        scheduleSpringRestore()
         super.draggingExited(sender)
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        springExit?.cancel()
+        springExit = nil
+        return super.draggingEntered(sender)
     }
 
     override func draggingEnded(_ sender: NSDraggingInfo) {
         springLoad(nil)
+        springExit?.cancel()
+        springExit = nil
+        page?.springRestore()
         super.draggingEnded(sender)
     }
-    private var renameField: NSTextField?
-    private var renaming: PhoneFile?
-    var fileBoard: NSPasteboard = .general
-    private(set) var finderCopy: Task<Void, Never>?
-    private static var clipboard: (board: NSPasteboard.Name, move: FileMove, cut: Bool, change: Int)?
-
-    private var canChange: Bool { isEnabled && page?.busy != true }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window == nil { springLoad(nil) }
     }
+    private func scheduleSpringRestore() {
+        springExit?.cancel()
+        springExit = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(220))
+            if !Task.isCancelled { self?.page?.springRestore() }
+        }
+    }
+    private var renameField: NSTextField?
+    private var renaming: PhoneFile?
+    private var renameError: NSTextField?
+    var fileBoard: NSPasteboard = .general
+    private(set) var finderCopy: Task<Void, Never>?
+    private static var clipboard: (board: NSPasteboard.Name, move: FileMove, cut: Bool, change: Int)?
+
+    private var canChange: Bool { isEnabled && page?.busy != true }
+    private var canQueue: Bool { isEnabled && page?.queueReady == true }
 
     func rememberPosition() {
         guard let page, let visit = page.visit, let scroll = enclosingScrollView, !rows.isEmpty else { return }
@@ -465,8 +521,10 @@ final class BrowserTable: NSTableView, NSTableViewDataSource, NSTableViewDelegat
         guard let cell = view(atColumn: 0, row: selectedRow, makeIfNecessary: true) as? FileCell else { return }
         cell.layoutSubtreeIfNeeded()
         let field = NSTextField(string: file.name)
-        field.frame = cell.label.frame.insetBy(dx: -3, dy: -2)
+        field.frame = NSRect(x: cell.label.frame.minX - 3, y: 11,
+                             width: cell.label.frame.width + 6, height: 18)
         field.font = cell.label.font
+        field.wantsLayer = true
         field.usesSingleLineMode = true
         field.autoresizingMask = [.width]
         field.delegate = self
@@ -480,6 +538,12 @@ final class BrowserTable: NSTableView, NSTableViewDataSource, NSTableViewDelegat
                 field.animator().alphaValue = 1
             }
         }
+        let explanation = NSTextField(labelWithString: "")
+        explanation.font = .systemFont(ofSize: 10)
+        explanation.textColor = .systemRed
+        explanation.frame = NSRect(x: field.frame.minX + 2, y: 0, width: field.frame.width - 2, height: 12)
+        cell.addSubview(explanation)
+        renameError = explanation
         window.makeFirstResponder(field)
         let stem = file.directory ? file.name : (file.name as NSString).deletingPathExtension
         field.currentEditor()?.selectedRange = NSRange(location: 0, length: stem.utf16.count)
@@ -487,8 +551,14 @@ final class BrowserTable: NSTableView, NSTableViewDataSource, NSTableViewDelegat
 
     private func endRename(commit: Bool) {
         guard let field = renameField, let file = renaming else { return }
+        if commit, let issue = page?.nameError(file, field.stringValue) {
+            showRenameError(issue)
+            return
+        }
         renameField = nil
         renaming = nil
+        renameError?.removeFromSuperview()
+        renameError = nil
         field.delegate = nil
         let name = field.stringValue
         if animates {
@@ -502,11 +572,32 @@ final class BrowserTable: NSTableView, NSTableViewDataSource, NSTableViewDelegat
         if commit, canChange, name != file.name { page?.edit(.rename(file, name)) }
     }
 
+    private func showRenameError(_ issue: String?) {
+        renameError?.stringValue = issue ?? ""
+        renameField?.toolTip = issue
+        renameField?.layer?.borderWidth = issue == nil ? 0 : 1
+        renameField?.layer?.borderColor = issue == nil ? nil : NSColor.systemRed.cgColor
+    }
+
+    func controlTextDidChange(_ notification: Notification) {
+        guard let field = renameField, notification.object as? NSTextField === field,
+              let file = renaming else { return }
+        showRenameError(page?.nameError(file, field.stringValue))
+    }
+
     func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
-        guard control === renameField, commandSelector == #selector(NSResponder.cancelOperation(_:)) else { return false }
-        endRename(commit: false)
-        window?.makeFirstResponder(self)
-        return true
+        guard control === renameField else { return false }
+        if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+            endRename(commit: false)
+            window?.makeFirstResponder(self)
+            return true
+        }
+        if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+            endRename(commit: true)
+            if renameField == nil { window?.makeFirstResponder(self) }
+            return true
+        }
+        return false
     }
 
     func controlTextDidEndEditing(_ notification: Notification) {
@@ -515,20 +606,26 @@ final class BrowserTable: NSTableView, NSTableViewDataSource, NSTableViewDelegat
         }
         let movement = notification.userInfo?["NSTextMovement"] as? Int
         endRename(commit: movement != NSTextMovement.cancel.rawValue)
-        if movement == NSTextMovement.return.rawValue || movement == NSTextMovement.cancel.rawValue {
+        if renameField != nil, let field = renameField {
+            DispatchQueue.main.async { [weak self, weak field] in
+                guard let self, let field, self.renameField === field else { return }
+                self.window?.makeFirstResponder(field)
+            }
+        } else if movement == NSTextMovement.return.rawValue || movement == NSTextMovement.cancel.rawValue {
             window?.makeFirstResponder(self)
         }
     }
 
     func update(_ next: FileTable, resort: Bool = false) {
         let previous = page
-        let restoringVisit = (page == nil || rows.isEmpty) && next.visit?.location == next.location
+        let restoringVisit = (page == nil || rows.isEmpty || next.visit?.restorePending == true)
+            && next.visit?.location == next.location
         let navigated = page?.location != next.location
         let folderNavigated = previous?.folder != next.folder
-        if folderNavigated && page != nil { next.visit?.location = "" }
+        if folderNavigated && page != nil && !restoringVisit { next.visit?.location = "" }
         let reload = resort || navigated || page?.files != next.files
         if reload || !isEnabled || page?.session != next.session { endRename(commit: false); springLoad(nil) }
-        if next.busy { springLoad(nil) }
+        if next.busy && (!next.queueReady || draggingFiles != nil) { springLoad(nil) }
         if !next.motionActive || next.reduceMotion { clearSpringIndicator() }
         page = next
         restoring = true
@@ -564,6 +661,7 @@ final class BrowserTable: NSTableView, NSTableViewDataSource, NSTableViewDelegat
         if selectedRowIndexes != wanted { selectRowIndexes(wanted, byExtendingSelection: false) }
         if restoringVisit, let visit = next.visit, !rows.isEmpty, let scroll = enclosingScrollView {
             let y = visit.scrollY
+            visit.restorePending = false
             DispatchQueue.main.async { [weak self, weak scroll] in
                 guard let self, let scroll, page?.location == visit.location,
                       page?.visit === visit else { return }
@@ -606,7 +704,10 @@ final class BrowserTable: NSTableView, NSTableViewDataSource, NSTableViewDelegat
     }
 
     func tableView(_ tableView: NSTableView, sortDescriptorsDidChange old: [NSSortDescriptor]) {
-        if let page { update(page, resort: true) }
+        if let page {
+            page.visit?.sort = sortDescriptors.first
+            update(page, resort: true)
+        }
     }
 
     private var chosen: [PhoneFile] { selectedRowIndexes.compactMap { rows.indices.contains($0) ? rows[$0] : nil } }
@@ -666,7 +767,7 @@ final class BrowserTable: NSTableView, NSTableViewDataSource, NSTableViewDelegat
     }
 
     @objc private func saveSelected() {
-        if canChange { page?.save(chosen) }
+        if canQueue { page?.save(chosen) }
     }
 
     private func fileChoices(_ page: FileTable) -> [MenuChoice] {
@@ -687,12 +788,12 @@ final class BrowserTable: NSTableView, NSTableViewDataSource, NSTableViewDelegat
                 })
             }
         }
-        if page.busy { return items }
-        if !chosen.isEmpty && !chosen.contains(where: \.directory) {
+        if !chosen.isEmpty && !chosen.contains(where: \.directory) && canQueue {
             items.append(MenuChoice(title: ui("存到 Mac…", "Save to Mac…"), icon: "square.and.arrow.down") {
                 [weak self] in self?.saveSelected()
             })
         }
+        if page.busy { return items }
         if chosen.count == 1 {
             items.append(MenuChoice(title: ui("重命名", "Rename"), icon: "pencil") { [weak self] in self?.beginRename() })
         }
@@ -785,7 +886,7 @@ final class BrowserTable: NSTableView, NSTableViewDataSource, NSTableViewDelegat
             setDropRow(target == nil ? -1 : row, dropOperation: .on)
             return .move
         }
-        guard canChange,
+        guard canQueue,
               info.draggingSourceOperationMask.contains(.copy),
               info.draggingPasteboard.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
         else { springLoad(nil); return [] }
@@ -800,11 +901,13 @@ final class BrowserTable: NSTableView, NSTableViewDataSource, NSTableViewDelegat
         springLoad(nil)
         if info.draggingSource as? NSTableView === self {
             guard let edit = localMove(dropOperation == .on ? row : nil), let page else { return false }
+            page.springCommit()
             page.edit(edit)
             return true
         }
-        guard canChange, let page,
+        guard canQueue, let page,
               let urls = Self.fileURLs(info.draggingPasteboard) else { return false }
+        page.springCommit()
         page.receive(urls, dropOperation == .on ? destination(row) : nil)
         return true
     }
@@ -830,11 +933,12 @@ final class BrowserTable: NSTableView, NSTableViewDataSource, NSTableViewDelegat
     }
 
     @objc func paste(_ sender: Any?) {
-        guard canChange, let page else { return }
+        guard let page else { return }
         if let source = pendingMove {
+            guard canChange else { return }
             if Self.clipboard?.cut == true { moveHere() }
             else { page.edit(.copy(source.files, from: source.folder, to: page.folder)) }
-        } else if !ownsClipboard, let urls = Self.fileURLs(fileBoard) {
+        } else if canQueue, !ownsClipboard, let urls = Self.fileURLs(fileBoard) {
             page.receive(urls, nil)
         }
     }

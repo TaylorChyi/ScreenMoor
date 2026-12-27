@@ -63,6 +63,12 @@ public final class MirrorWindow {
     private boolean miniMode;
     private boolean pinnedBeforeMini;
     private MirrorShotPreview shotPreview;
+    private MirrorTransferConflict transferConflict;
+    private MirrorMiniOverlay miniOverlay;
+    private double miniDragX;
+    private double miniDragY;
+    private boolean miniDragging;
+    private boolean miniMoved;
 
     public void setFileDropHandler(
             java.util.function.BiConsumer<java.util.List<java.nio.file.Path>, Boolean> handler) {
@@ -74,6 +80,25 @@ public final class MirrorWindow {
             if (windowClosed || text == null || text.isBlank()) return;
             if (mirror != null) mirror.feedback("mw.transfer", text);
             else statusBar.setText(text);
+        };
+        if (javafx.application.Platform.isFxApplicationThread()) update.run();
+        else javafx.application.Platform.runLater(update);
+    }
+
+    public void showTransferConflict(long token, String name, boolean multiple,
+                                     java.util.function.BiConsumer<String, Boolean> reply) {
+        Runnable update = () -> {
+            if (windowClosed || mirror == null || reply == null) return;
+            if (transferConflict == null) transferConflict = new MirrorTransferConflict(mirror.display, this::transferFeedback);
+            transferConflict.show(token, name, multiple, reply);
+        };
+        if (javafx.application.Platform.isFxApplicationThread()) update.run();
+        else javafx.application.Platform.runLater(update);
+    }
+
+    public void clearTransferConflict(long token) {
+        Runnable update = () -> {
+            if (transferConflict != null) transferConflict.clear(token);
         };
         if (javafx.application.Platform.isFxApplicationThread()) update.run();
         else javafx.application.Platform.runLater(update);
@@ -140,6 +165,7 @@ public final class MirrorWindow {
             mirror = new ScreenMoorMirror(view, actions, entries, dark);
             renderer.onFramePresented(mirror::framePresented);
             mirror.setMiniAction(this::toggleMini);
+            miniOverlay = new MirrorMiniOverlay(mirror.display, this::leaveMini);
             content = mirror.display;
             scene = mirror.floatingScene(stage, 412, 710);
             registerAccelerators(scene, entries);
@@ -164,8 +190,29 @@ public final class MirrorWindow {
             }
         });
         scene.addEventFilter(javafx.scene.input.MouseEvent.ANY, e -> {
-            if (miniMode && e.getTarget() == view &&
-                    e.getEventType() != javafx.scene.input.MouseEvent.MOUSE_CLICKED) e.consume();
+            if (!miniMode || e.getTarget() != view ||
+                    e.getEventType() == javafx.scene.input.MouseEvent.MOUSE_CLICKED) return;
+            if (e.getEventType() == javafx.scene.input.MouseEvent.MOUSE_PRESSED &&
+                    e.getButton() == javafx.scene.input.MouseButton.PRIMARY) {
+                miniDragX = e.getScreenX() - stage.getX();
+                miniDragY = e.getScreenY() - stage.getY();
+                miniDragging = true;
+                miniMoved = false;
+            } else if (e.getEventType() == javafx.scene.input.MouseEvent.MOUSE_DRAGGED && miniDragging) {
+                double x = e.getScreenX() - miniDragX;
+                double y = e.getScreenY() - miniDragY;
+                // Keep the window under the pointer between the two clicks used to restore it.
+                if (miniMoved || Math.hypot(x - stage.getX(), y - stage.getY()) >= 4) {
+                    miniMoved = true;
+                    stage.setX(x);
+                    stage.setY(y);
+                    clampIntoVisualBounds(stage);
+                }
+            } else if (e.getEventType() == javafx.scene.input.MouseEvent.MOUSE_RELEASED && miniDragging) {
+                miniDragging = false;
+                if (miniMoved) MirrorMiniOverlay.snapToEdge(stage);
+            }
+            e.consume();
         });
         fileDrop = new MirrorFileDrop(stage, scene, mirror == null ? null : mirror.display,
                 () -> fileDropHandler, this::transferFeedback);
@@ -1096,6 +1143,7 @@ public final class MirrorWindow {
         pinnedBeforeMini = alwaysOnTop;
         miniMode = true;
         mirror.setMiniMode(true);
+        if (miniOverlay != null) miniOverlay.setMini(true);
         stage.setAlwaysOnTop(true);
         stage.setMinWidth(180);
         stage.setMinHeight(160);
@@ -1133,7 +1181,9 @@ public final class MirrorWindow {
     private void leaveMiniImmediately() {
         if (!miniMode) return;
         miniMode = false;
+        miniDragging = false;
         mirror.setMiniMode(false);
+        if (miniOverlay != null) miniOverlay.setMini(false);
         stage.setAlwaysOnTop(pinnedBeforeMini);
         stage.setMinWidth(278);
         stage.setMinHeight(250);
@@ -1270,6 +1320,8 @@ public final class MirrorWindow {
         var release = forwarder == null ? null : forwarder.cancelScroll();
         if (localZoom != null) localZoom.reset();
         if (fileDrop != null) fileDrop.dispose();
+        if (miniOverlay != null) miniOverlay.dispose();
+        if (transferConflict != null) transferConflict.dispose();
         if (shotPreview != null) shotPreview.dispose();
         if (placement != null) placement.dispose();
         rotationTimeout.stop();

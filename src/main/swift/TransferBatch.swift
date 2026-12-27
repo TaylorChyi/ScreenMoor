@@ -26,7 +26,6 @@ struct TransferCheckpoint: Equatable {
 
 struct PendingTransfer: Identifiable {
     let id = UUID()
-    let created = ContinuousClock.now
     let request: Request
     let photos: StagedPhotos?
     var checkpoint: TransferCheckpoint = .zero
@@ -78,6 +77,11 @@ final class TransferBatch {
         let id = UUID()
         let name: String
     }
+    let id = UUID()
+    private(set) var currentName = ""
+    var lastSaved: TransferLocation?
+    var lastName = ""
+    private(set) var interrupting = false
     private(set) var conflict: Conflict?
     private(set) var skipped = 0
     private var rule: Decision?
@@ -105,19 +109,19 @@ final class TransferBatch {
         && name.utf8.count <= 255 && name.rangeOfCharacter(from: .controlCharacters.union(CharacterSet(charactersIn: "/\\:"))) == nil
     }
 
-    func resolve(_ original: String, onConflict: () -> Void = {},
+    func resolve(_ original: String, onConflict: (String) -> Void = { _ in },
                  send: (String?) async throws -> TransferReceipt) async throws -> TransferReceipt {
         var target: String?
         var suffix = 2
         var automatic = false
         while true {
             let receipt = try await send(target)
-            guard receipt.conflict == true, !receipt.cancelled, !stopping else { return receipt }
+            guard receipt.conflict == true, !receipt.cancelled, !stopping, !interrupting else { return receipt }
             let decision: Decision
             if automatic || rule == .keepBoth { decision = .keepBoth }
             else if let rule { decision = rule }
             else {
-                onConflict()
+                onConflict(target ?? original)
                 decision = await withCheckedContinuation {
                     answer = $0
                     conflict = Conflict(name: target ?? original)
@@ -140,7 +144,12 @@ final class TransferBatch {
         }
     }
 
-    @ObservationIgnored var wireID: Int?
+    var wireID: Int?
+    func interrupt() -> Int? {
+        guard !finished, !interrupting, conflict == nil, let wireID else { return nil }
+        interrupting = true
+        return wireID
+    }
     @ObservationIgnored private var sizes: [Int64] = []
     @ObservationIgnored private var lastTime = ContinuousClock.now
     @ObservationIgnored private var lastBytes: Int64 = 0
@@ -220,6 +229,8 @@ final class TransferBatch {
     private(set) var stopping = false
     private(set) var finished = false
     var remaining: Int { total - processed }
+    var originalCount: Int { checkpoint.resolved + total }
+    var completedCount: Int { checkpoint.resolved - checkpoint.skipped + succeeded }
     var succeeded: Int { processed - failures.count - skipped }
     var complete: Bool { finished && total > 0 && succeeded == total }
     var canCancel: Bool { !finished && !stopping && remaining > 1 }
@@ -234,14 +245,15 @@ final class TransferBatch {
         if canCancel { stopping = true }
     }
 
-    // Keep the current item atomic. Never interrupt a phone write or remove an
-    // already committed original. A session change invalidates the entire plan.
+    // Cancel remaining waits for the active item. Stopping a single item instead
+    // waits for the bridge's receipt before starting the next one.
     func perform(isCurrent: () -> Bool, name: (Int) -> String,
                  send: (Int) async throws -> TransferReceipt) async {
         guard !finished, processed == 0 else { return }
         defer { finished = true }
         for index in 0..<total {
             guard !stopping, isCurrent(), !Task.isCancelled else { break }
+            currentName = name(index)
             let before = skipped
             do {
                 let receipt = try await send(index)
@@ -250,12 +262,13 @@ final class TransferBatch {
                     let reason = receipt.lastError.isEmpty ? ui("传输未完成", "Transfer incomplete") : receipt.lastError
                     failures.append(Failure(id: index, name: name(index), reason: reason))
                 }
-                if receipt.cancelled { stopping = true }
+                if receipt.cancelled && !interrupting { stopping = true }
             } catch {
                 guard isCurrent() else { return }
                 failures.append(Failure(id: index, name: name(index), reason: error.localizedDescription))
             }
             wireID = nil
+            interrupting = false
             currentBytes = 0
             if totalBytes != nil {
                 if skipped == before, failures.last?.id != index {
@@ -280,16 +293,19 @@ struct TransferShelf: View {
 
     var body: some View {
         HStack(spacing: 12) {
+            if !model.sidebar && (!model.transfers.waiting.isEmpty || model.transfers.failureCount > 0) {
+                TransferListButton(model: model, ink: ink)
+            }
             if let conflict = batch.conflict {
                 ConflictChoice(batch: batch, conflict: conflict).id(conflict.id)
                     .transition(.offset(y: 9).combined(with: .scale(scale: 0.96, anchor: .bottom)).combined(with: .opacity))
             } else if batch.finished {
                 let failed = batch.failures.count
-                let total = batch.checkpoint.resolved + batch.total
-                let succeeded = batch.checkpoint.resolved - batch.checkpoint.skipped + batch.succeeded
+                let total = batch.originalCount
+                let succeeded = batch.completedCount
                 let skipped = batch.checkpoint.skipped + batch.skipped
                 let ok = batch.complete
-                Image(systemName: ok ? "checkmark.circle.fill" : batch.succeeded > 0 ? "exclamationmark.circle.fill" : "xmark.circle.fill")
+                Image(systemName: ok ? "checkmark.circle.fill" : succeeded > 0 ? "exclamationmark.circle.fill" : "xmark.circle.fill")
                     .foregroundStyle(ok ? ink.green : .orange)
                     .transition(.scale(scale: 0.65).combined(with: .opacity))
                 Text(ui("已传输 \(succeeded)/\(total) 项", "Transferred \(succeeded) of \(total)"))
@@ -319,7 +335,12 @@ struct TransferShelf: View {
                         Task { await model.retryFailures(batch) }
                     }.disabled(model.transferring)
                 }
-                if let destination = batch.destination, batch.succeeded > 0 {
+                if let location = batch.lastSaved {
+                    Button { model.reveal(location) } label: {
+                        Label(batch.lastName, systemImage: "arrow.up.forward.square")
+                            .lineLimit(1).truncationMode(.middle)
+                    }.buttonStyle(.plain).foregroundStyle(ink.blue).help(location.help)
+                } else if let destination = batch.destination, batch.succeeded > 0 {
                     Button {
                         NSWorkspace.shared.open(destination)
                     } label: {
@@ -331,7 +352,7 @@ struct TransferShelf: View {
                 }.buttonStyle(.plain)
             } else {
                 let current = batch.checkpoint.resolved + min(batch.processed + 1, batch.total)
-                let total = batch.checkpoint.resolved + batch.total
+                let total = batch.originalCount
                 ResourceGaugeFill(fraction: batch.fraction,
                                   tint: ink.blue, track: ink.line)
                     .frame(minWidth: 56, maxWidth: 155).frame(height: 5)
@@ -345,6 +366,12 @@ struct TransferShelf: View {
                     if !batch.metrics.isEmpty { Text(batch.metrics).font(.caption).foregroundStyle(ink.muted) }
                 }
                 Spacer(minLength: 0)
+                if batch.interrupting {
+                    Text(ui("正在停止…", "Stopping…"))
+                } else if batch.wireID != nil && !batch.stopping {
+                    Button(ui("停止当前项", "Stop current")) { model.stopCurrent(batch) }
+                        .help(batch.currentName)
+                }
                 if batch.stopping {
                     Text(ui("当前项完成后停止", "Stopping after this item"))
                 } else if batch.canCancel {
@@ -413,7 +440,7 @@ struct ResumeShelf: View {
     let ink: Ink
     var body: some View {
         HStack(spacing: 12) {
-            let n = plan.request.count
+            let n = model.resumeCount
             ResourceGaugeFill(fraction: plan.checkpoint.fraction, tint: ink.muted, track: ink.line)
                 .frame(minWidth: 56, maxWidth: 155).frame(height: 5)
                 .accessibilityHidden(true)

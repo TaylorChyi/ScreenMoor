@@ -609,6 +609,9 @@ enum DesktopTest {
         checkCatMotion()
         try await checkBatchChoices(in: directory)
         try await checkReconnect(in: directory)
+        try await checkTransferQueue(in: directory)
+        try await checkGalleryInteractions()
+        try await checkFileInteractions()
         try checkDeviceMetrics()
         try checkUSBFileGuide()
         checkHelp()
@@ -1044,7 +1047,7 @@ enum DesktopTest {
                                  } else { try Data([1]).write(to: url) }
                              }, cancel: {}, up: {}, session: UUID(), folder: "",
                              edit: { _ in }, newFolder: {}, quickLook: { previews.append($0) },
-                             showMenu: { presented = $0 })
+                             showMenu: { presented = $0 }, queueReady: true)
         let table = BrowserTable(frame: NSRect(x: 0, y: 0, width: 450, height: 240))
         table.addTableColumn(NSTableColumn(identifier: .init(FileColumn.name.rawValue)))
         table.allowsMultipleSelection = true
@@ -1059,6 +1062,7 @@ enum DesktopTest {
         }
         var busy = page
         busy.busy = true
+        busy.queueReady = false
         table.update(busy)
         table.rightMouseDown(with: event(1))
         precondition(presented?.items.map(\.title) == ["快速查看"])
@@ -1106,7 +1110,7 @@ enum DesktopTest {
         table.update(FileTable(files: [], selection: .constant([]), location: "Archive",
             activate: { _ in }, save: { _ in }, receive: { urls, _ in received = urls },
             send: { _, _ in }, cancel: {}, up: {}, session: page.session, folder: "Archive",
-            edit: { edits.append($0) }, newFolder: {}, quickLook: { _ in }, showMenu: { _ in }))
+            edit: { edits.append($0) }, newFolder: {}, quickLook: { _ in }, showMenu: { _ in }, queueReady: true))
         precondition(shortcut("v") && shortcut("v", [.command, .option]) && shortcut("v"))
         precondition(edits.count == 2)
         guard case .copy(let copies, "", "Archive") = edits[0],

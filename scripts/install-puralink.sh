@@ -2,6 +2,7 @@
 # Local ScreenMoor build and verified install. Leave other apps and active windows alone.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+source scripts/workspace-sources.sh
 local_jdk="$PWD/toolchain/jdk-26.0.2.1+1/Contents/Home"
 if [[ ! -x "$local_jdk/bin/javac" ]]; then local_jdk="${JAVA_HOME:-}"; fi
 export JAVA_HOME="${PURALINK_JAVA_HOME:-$local_jdk}"
@@ -25,7 +26,7 @@ case "${1:-install}" in
     target/check-mirror-dock
     /usr/bin/xcrun swiftc src/main/swift/SizeIndex.swift src/test/swift/SizeIndexTest.swift -o target/check-size-index
     target/check-size-index
-    /usr/bin/xcrun swiftc -D DESKTOP -Xlinker -needed_framework -Xlinker AVKit -D DESKTOP_TEST scripts/USBCat.swift src/main/swift/{USBWatch,SizeIndex,ImportedPreviews,PhoneStream,TransferBatch,PhotoSetup,SidebarCat,AppHelp,HelpPlayer,DesktopModel,PhoneBrowser,FileTable,ScreenMoorMark,WorkspaceView,ScreenMoor}.swift src/test/swift/{PhoneStreamTest,DesktopTest}.swift -o target/check-desktop
+    /usr/bin/xcrun swiftc -D DESKTOP -Xlinker -needed_framework -Xlinker AVKit -D DESKTOP_TEST "${workspace_sources[@]}" "${workspace_tests[@]}" -o target/check-desktop
     target/check-desktop
     mvn -B -ntp -Pscreenmoor-headless test
     exit 0 ;;

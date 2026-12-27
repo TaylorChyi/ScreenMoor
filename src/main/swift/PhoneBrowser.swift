@@ -4,6 +4,7 @@ import PhotosUI
 import ImageIO
 import SwiftUI
 import QuickLook
+import Quartz
 import UniformTypeIdentifiers
 
 struct MediaAsset: Codable, Hashable, Identifiable {
@@ -209,10 +210,16 @@ struct GalleryLayout {
         return frames.indices.dropFirst(low).prefix { frames[$0].minY <= range.upperBound }
             .filter { frames[$0].maxY >= range.lowerBound }
     }
+
+    func indices(in rectangle: CGRect) -> IndexSet {
+        guard rectangle.height > 0, rectangle.width > 0 else { return [] }
+        return IndexSet(visibleIndices(in: rectangle.minY...rectangle.maxY)
+            .filter { frames[$0].intersects(rectangle) })
+    }
 }
 
-// The indices belong to the currently filtered, date-ordered list. Changing
-// the album, filter or device always creates a new selection.
+// Indices belong to the visible list. GalleryPage keeps the complete selection
+// by stable asset IDs so filtering and changing albums never discards hidden picks.
 struct GallerySelection {
     private(set) var indices = IndexSet()
     private(set) var current: Int?
@@ -241,6 +248,16 @@ struct GallerySelection {
         anchor = indices.first { new[$0].id == start } ?? current
     }
 
+    // Only update the visible delta. IDs selected in hidden albums are left intact.
+    func updatePicks(_ picks: inout Set<String>, replacing previous: GallerySelection, in visible: [MediaAsset]) {
+        for i in previous.indices.subtracting(indices) where visible.indices.contains(i) {
+            picks.remove(visible[i].id)
+        }
+        for i in indices.subtracting(previous.indices) where visible.indices.contains(i) {
+            picks.insert(visible[i].id)
+        }
+    }
+
     mutating func select(_ index: Int, modifiers: NSEvent.ModifierFlags = []) {
         if modifiers.contains(.shift), let anchor {
             if !modifiers.contains(.command) { indices.removeAll() }
@@ -264,6 +281,20 @@ struct GallerySelection {
         anchor = current
     }
 
+    mutating func restore(ids: Set<String>, in items: [MediaAsset]) {
+        let focus = current.flatMap { items.indices.contains($0) ? items[$0].id : nil }
+        indices = IndexSet(items.indices.filter { ids.contains(items[$0].id) })
+        current = indices.first { items[$0].id == focus } ?? indices.first
+        anchor = current
+    }
+
+    mutating func selectRange(_ range: IndexSet, add: Bool) {
+        if !add { indices = range }
+        else { indices.formUnion(range) }
+        current = range.last ?? current
+        anchor = current
+    }
+
     mutating func move(_ direction: Int, count: Int, extend: Bool = false) {
         let next = current.map { $0 + direction } ?? 0
         guard (0..<count).contains(next) else { return }
@@ -271,13 +302,16 @@ struct GallerySelection {
     }
 }
 
-// Retained only for this USB session. Do not keep an invisible gallery view playing or
-// loading thumbnails, and never restore a selection against another phone's indices.
+// Retain browsing state without keeping the view alive. On reconnect, validate
+// the stored IDs against the same phone’s fresh listing before allowing export.
 final class GalleryVisit {
     var album = "全部相册"
     var kind = "全部类型"
     var zoom = 0
     var selection = GallerySelection()
+    var selectedIDs: Set<String> = []
+    var lastPreviewID: String?
+    var needsValidation = false
     var assets: [MediaAsset] = []
     var position = GalleryPosition()
 }
@@ -321,11 +355,11 @@ private struct GalleryWaterfall: View {
     let jump: GalleryJump?
     let click: (Int, NSEvent.ModifierFlags, Int) -> Void
     let deselect: () -> Void
+    let selectRectangle: (IndexSet, Bool) -> Void
     let position: GalleryPosition
     let drag: (Int) -> [NSFilePromiseProvider]
     let preview: Int?
     let direction: Int
-    let closePreview: () -> Void
     @Environment(\.workspaceMotionActive) private var motionActive
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var animate: Bool { motionActive && !reduceMotion }
@@ -334,8 +368,9 @@ private struct GalleryWaterfall: View {
     var body: some View {
         GeometryReader { bounds in
             let layout = GalleryLayout(width: bounds.size.width, count: assets.count, ratios: ratios.isEmpty ? position.ratios : ratios, zoom: zoom)
-            GalleryViewport(layout: layout, height: bounds.size.height, cursor: reveal, jump: jump, assets: assets, position: position,
-                            deselect: deselect, zoom: zoom, animateZoom: animate) { index in
+            GalleryViewport(layout: layout, height: bounds.size.height, cursor: reveal, jump: jump, assets: assets,
+                            position: position, deselect: deselect, selectRectangle: selectRectangle,
+                            zoom: zoom, animateZoom: animate) { index in
                 GalleryTile(model: model, asset: assets[index], animate: motionActive && preview == nil,
                             selected: selection.indices.contains(index),
                             click: { click(index, $0, $1) }, measured: { size in
@@ -356,7 +391,6 @@ private struct GalleryWaterfall: View {
                             .transition(pageTransition)
                     }
                     .animation(animate ? .easeOut(duration: 0.18) : nil, value: preview)
-                    .onTapGesture(count: 2, perform: closePreview)
                     .transition(zoomTransition(preview, layout: layout, size: bounds.size))
                     .padding(.bottom, 24)
                 }
@@ -401,12 +435,21 @@ private struct GalleryViewport<Tile: View>: View {
     @State private var scrolling = false
     let position: GalleryPosition
     let deselect: () -> Void
+    let selectRectangle: (IndexSet, Bool) -> Void
     let zoom: Int
     let animateZoom: Bool
     let tile: (Int) -> Tile
     @State private var firstVisible = 0
     @State private var offset: CGFloat = 0
     @State private var scrollPosition = ScrollPosition()
+    @State private var marquee: CGRect?
+    @State private var marqueeOrigin: CGPoint?
+    @State private var marqueeAdds = false
+
+    private static func rectangle(_ start: CGPoint, _ end: CGPoint) -> CGRect {
+        CGRect(x: min(start.x, end.x), y: min(start.y, end.y),
+               width: abs(start.x - end.x), height: abs(start.y - end.y))
+    }
 
     var body: some View {
         let nearby = (offset - 120)...(offset + height + 180)
@@ -414,12 +457,33 @@ private struct GalleryViewport<Tile: View>: View {
             ZStack(alignment: .topLeading) {
                 Color.clear.frame(height: max(layout.height, height - 24))
                     .contentShape(Rectangle()).onTapGesture(perform: deselect)
+                    .gesture(DragGesture(minimumDistance: 4)
+                        .onChanged { drag in
+                            if marqueeOrigin == nil {
+                                marqueeOrigin = drag.startLocation
+                                marqueeAdds = NSApp.currentEvent?.modifierFlags.contains(.command) == true
+                            }
+                            marquee = Self.rectangle(drag.startLocation, drag.location)
+                        }
+                        .onEnded { drag in
+                            selectRectangle(layout.indices(in: Self.rectangle(drag.startLocation, drag.location)), marqueeAdds)
+                            marquee = nil
+                            marqueeOrigin = nil
+                        })
                 ForEach(layout.visibleIndices(in: nearby), id: \.self) { index in
                     let frame = layout.frames[index]
                     tile(index)
                         .frame(width: frame.width, height: frame.height)
                         .offset(x: frame.minX, y: frame.minY)
                         .animation(animateZoom ? .easeInOut(duration: 0.24) : nil, value: zoom)
+                }
+                if let marquee {
+                    Rectangle().fill(Color.accentColor.opacity(0.12))
+                        .overlay(Rectangle().strokeBorder(Color.accentColor, lineWidth: 1))
+                        .frame(width: marquee.width, height: marquee.height)
+                        .offset(x: marquee.minX, y: marquee.minY)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
                 }
             }
             .padding(.bottom, 24)
@@ -756,6 +820,7 @@ struct GalleryPage: View {
     @FocusState private var focused: Bool
     @State private var assets: [MediaAsset] = []
     @State private var selection = GallerySelection()
+    @State private var selectedIDs: Set<String> = []
     @State private var beforeClick = GallerySelection()
     @State private var album = "全部相册"
     @State private var openAlbums: AlbumMenuSelection?
@@ -789,19 +854,48 @@ struct GalleryPage: View {
         self.model = model
         self.refreshID = refreshID
         visit = model.galleryVisit
-        _assets = State(initialValue: visit.assets)
+        _assets = State(initialValue: visit.needsValidation ? [] : visit.assets)
         _album = State(initialValue: visit.album)
         _kind = State(initialValue: visit.kind)
         _zoom = State(initialValue: visit.zoom)
         _selection = State(initialValue: visit.selection)
+        _selectedIDs = State(initialValue: visit.selectedIDs)
+        _reveal = State(initialValue: visit.lastPreviewID.flatMap { id in
+            visit.assets.filter { (visit.album == "全部相册" || $0.album == visit.album) &&
+                (visit.kind == "全部类型" || ($0.video ? "视频" : "照片") == visit.kind) }
+                .firstIndex { $0.id == id }
+        })
     }
 
     private var canImport: Bool {
-        model.status.online && !loading && error == nil && !model.transferring && !preparing
+        model.status.online && !loading && error == nil && model.canEnqueueTransfer && !preparing
+    }
+
+    private var pickedAssets: [MediaAsset] {
+        selectedIDs.isEmpty ? [] : assets.filter { selectedIDs.contains($0.id) }
+    }
+
+    private func changedSelection(_ old: GallerySelection, in visible: [MediaAsset]) {
+        selection.updatePicks(&selectedIDs, replacing: old, in: visible)
+    }
+
+    private func changeFilter() {
+        selection.restore(ids: selectedIDs, in: filtered)
+        heldSince = nil
+        picking = false
+        jump = nil
+        previewDirection = 0
+        openAlbums = nil
+        previewIndex = nil
+        beforeClick = GallerySelection()
+        reveal = nil
+        visit.position = GalleryPosition()
+        galleryID = UUID()
     }
 
     private var ink: Ink { Ink(dark: scheme == .dark) }
-    private var filtered: [MediaAsset] {
+    private var filtered: [MediaAsset] { filter(album: album, kind: kind) }
+    private func filter(album: String, kind: String) -> [MediaAsset] {
         if album == "全部相册" && kind == "全部类型" { return assets }
         return assets.filter { (album == "全部相册" || $0.album == album) &&
             (kind == "全部类型" || ($0.video ? "视频" : "照片") == kind) }
@@ -923,14 +1017,14 @@ struct GalleryPage: View {
     }
 
     private func toolbar(_ items: [MediaAsset]) -> some View {
-        let selected = selection.indices
+        let selectedCount = selectedIDs.count
         let albumLayout = compact ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
                                   : AnyLayout(HStackLayout(spacing: 10))
         return WorkspaceToolbar {
             albumLayout {
                 albumMenu
                 if error == nil && (!loading || !assets.isEmpty) {
-                    Text(selected.isEmpty ? ui("\(items.count) 项", "\(items.count) items") : ui("已选 \(selected.count) 项", "\(selected.count) selected"))
+                    Text(selectedCount == 0 ? ui("\(items.count) 项", "\(items.count) items") : ui("已选 \(selectedCount) 项", "\(selectedCount) selected"))
                         .monospacedDigit().foregroundStyle(ink.muted).fixedSize()
                         .font(compact ? .caption : .body)
                         .padding(.leading, compact ? 10 : 0)
@@ -950,14 +1044,14 @@ struct GalleryPage: View {
             zoomControls
             kindPicker.fixedSize()
             importMenu
-            saveOriginals(selected.compactMap { items.indices.contains($0) ? items[$0] : nil })
+            saveOriginals(pickedAssets, batchLabel: selectedCount > 0 ? ui("存 \(selectedCount) 项", "Save \(selectedCount)") : nil)
         }
     }
 
     private func previewToolbar(_ asset: MediaAsset, index: Int, items: [MediaAsset]) -> some View {
         let count = items.count
-        let marked = selection.indices.contains(index)
-        let n = selection.indices.count
+        let marked = selectedIDs.contains(asset.id)
+        let n = selectedIDs.count
         let saveSelection = n > 1 || (picking && n > 0)
         return WorkspaceToolbar {
             Button { setPreview(nil) } label: {
@@ -985,7 +1079,7 @@ struct GalleryPage: View {
                 .help(marked ? ui("取消选中  S", "Deselect  S") : ui("选中  S", "Select  S"))
                 .accessibilityLabel(ui("已选 \(n) 项，按 S 切换当前项", "\(n) selected. S toggles this item."))
             if !compact { importMenu }
-            saveOriginals(saveSelection ? selection.originals(in: items, previewing: false) : [asset],
+            saveOriginals(saveSelection ? pickedAssets : [asset],
                           batchLabel: saveSelection ? ui("存 \(n) 项", "Save \(n)") : nil)
         }
     }
@@ -1009,11 +1103,17 @@ struct GalleryPage: View {
                 } else {
                     GalleryWaterfall(model: model,
                                      assets: items, zoom: zoom, selection: selection,
-                                     reveal: reveal, jump: jump, click: click, deselect: { selection = GallerySelection() },
+                                     reveal: reveal, jump: jump, click: click, deselect: {
+                                         selection = GallerySelection()
+                                         selectedIDs.removeAll()
+                                     }, selectRectangle: selectRectangle,
                                      position: visit.position, drag: { index in
                                          guard !model.transferring else { return [] }
+                                         if items.indices.contains(index), selectedIDs.contains(items[index].id) {
+                                             return model.dragOriginals(IndexSet(assets.indices.filter { selectedIDs.contains(assets[$0].id) }), in: assets)
+                                         }
                                          return model.dragOriginals(selection.dragIndices(from: index), in: items)
-                                     }, preview: preview, direction: previewDirection, closePreview: { setPreview(nil) })
+                                     }, preview: preview, direction: previewDirection)
                         .id(galleryID)
                         .padding(.horizontal, 24).padding(.top, 6)
                 }
@@ -1055,6 +1155,10 @@ struct GalleryPage: View {
             visit.album = album
             visit.kind = kind
             visit.selection = selection
+            visit.selectedIDs = selectedIDs
+            if let previewIndex, filtered.indices.contains(previewIndex) {
+                visit.lastPreviewID = filtered[previewIndex].id
+            }
             visit.assets = assets
             visit.zoom = zoom
         }
@@ -1082,8 +1186,8 @@ struct GalleryPage: View {
             if !Task.isCancelled { months = result }
         }
         .onChange(of: model.sidebar) { _, _ in openAlbums = nil }
-        .onChange(of: album) { _, _ in resetGallery() }
-        .onChange(of: kind) { _, _ in resetGallery() }
+        .onChange(of: [album, kind]) { changeFilter() }
+        .task(id: model.galleryDestination) { applyDestinationIfPresent() }
         .preference(key: LoadingBrowser.self, value: refreshing ? .gallery : nil)
         .task(id: refreshID) { await refresh() }
     }
@@ -1094,14 +1198,39 @@ struct GalleryPage: View {
         if force || start.duration(to: .now) >= .milliseconds(260) { setPreview(nil) }
     }
 
+    private func applyDestinationIfPresent(afterRefresh: Bool = false) {
+        guard let destination = model.galleryDestination, afterRefresh || albums.contains(destination) else { return }
+        setPreview(nil)
+        kind = "全部类型"
+        album = albums.contains(destination) ? destination : "全部相册"
+        model.clearGalleryDestination()
+    }
+
     private func togglePick(_ index: Int) {
+        let old = selection
         selection.select(index, modifiers: .command)
+        changedSelection(old, in: filtered)
         picking = true
         focused = true
     }
 
+    private func selectRectangle(_ indices: IndexSet, adding: Bool) {
+        let old = selection
+        if !adding { selectedIDs.removeAll() }
+        selection.selectRange(indices, add: adding)
+        changedSelection(adding ? old : GallerySelection(), in: filtered)
+        focused = true
+    }
+
     private func setPreview(_ index: Int?, direction: Int = 0) {
-        if index == nil { heldSince = nil; picking = false }
+        if index == nil {
+            heldSince = nil
+            picking = false
+            if let previous = previewIndex, filtered.indices.contains(previous) {
+                reveal = previous
+                visit.lastPreviewID = filtered[previous].id
+            }
+        }
         guard previewIndex != index else { return }
         previewDirection = direction
         previewIndex = index
@@ -1111,11 +1240,17 @@ struct GalleryPage: View {
         focused = true
         reveal = nil
         if count == 2 {
-            if beforeClick.indices.count > 1 { selection = beforeClick }
+            if beforeClick.indices.count > 1 {
+                let single = selection
+                selection = beforeClick
+                changedSelection(single, in: filtered)
+            }
             setPreview(index)
         } else {
             beforeClick = selection
+            let old = selection
             selection.select(index, modifiers: modifiers)
+            changedSelection(old, in: filtered)
         }
     }
 
@@ -1126,14 +1261,16 @@ struct GalleryPage: View {
             if (0..<count).contains(next) { setPreview(next, direction: direction) }
             return
         }
+        let old = selection
         selection.move(direction, count: count, extend: extend)
+        changedSelection(old, in: filtered)
         reveal = selection.current
     }
 
     private func copyOriginals(_ items: [MediaAsset]) {
         guard !loading, error == nil, !model.transferring else { return }
         let originals = previewIndex.flatMap { items.indices.contains($0) ? [items[$0]] : nil }
-            ?? selection.originals(in: items, previewing: false)
+            ?? pickedAssets
         guard !originals.isEmpty else { return }
         let session = model.cacheID
         let change = NSPasteboard.general.changeCount
@@ -1150,36 +1287,25 @@ struct GalleryPage: View {
             guard previewing || selection.current != nil else { return .ignored }
             setPreview(previewing ? nil : selection.current)
         case .escape:
-            if previewing { setPreview(nil) } else { selection = GallerySelection() }
+            if previewing { setPreview(nil) }
+            else { selection = GallerySelection(); selectedIDs.removeAll() }
         case .leftArrow, .rightArrow:
             move(key == .leftArrow ? -1 : 1, count: count, extend: !previewing && modifiers.contains(.shift))
         case "c" where modifiers == .command:
             copyOriginals(filtered)
         case "a" where modifiers.contains(.command) && !previewing:
+            let old = selection
             selection.selectAll(count: count)
+            changedSelection(old, in: filtered)
         default: return .ignored
         }
         return .handled
     }
 
-    private func resetGallery() {
-        selection = GallerySelection()
-        heldSince = nil
-        picking = false
-        jump = nil
-        previewDirection = 0
-        openAlbums = nil
-        previewing = false
-        beforeClick = GallerySelection()
-        reveal = nil
-        visit.position = GalleryPosition()
-        galleryID = UUID()
-    }
-
     private func refresh() async {
         let session = model.cacheID
         let index = model.galleryIndex
-        if let recent = index.cached("") { display(recent) }
+        if !visit.needsValidation, let recent = index.cached("") { display(recent) }
         refreshing = true
         loading = assets.isEmpty
         error = nil
@@ -1192,7 +1318,7 @@ struct GalleryPage: View {
         do {
             let result = try await index.read("") {
                 try await model.gallery { snapshot in
-                    if assets.isEmpty && !snapshot.isEmpty {
+                    if !visit.needsValidation && assets.isEmpty && !snapshot.isEmpty {
                         display(snapshot)
                         loading = false
                     }
@@ -1200,6 +1326,8 @@ struct GalleryPage: View {
             }
             guard !Task.isCancelled, session == model.cacheID else { return }
             display(result)
+            visit.needsValidation = false
+            applyDestinationIfPresent(afterRefresh: true)
         } catch is CancellationError {
         } catch {
             if !Task.isCancelled && session == model.cacheID { self.error = error.localizedDescription }
@@ -1208,16 +1336,19 @@ struct GalleryPage: View {
 
     private func display(_ updated: [MediaAsset]) {
         // The bridge already orders by descending timestamp, then name.
-        guard updated != assets else { return }
+        guard updated != assets || visit.needsValidation else { return }
         let previous = filtered
         let previewID = previewIndex.flatMap { previous.indices.contains($0) ? previous[$0].id : nil }
         assets = updated
+        let currentIDs = Set(updated.map(\.id))
+        selectedIDs.formIntersection(currentIDs)
         if !albums.contains(album) { album = "全部相册" }
         if previous.isEmpty {
-            resetGallery()
+            selection.restore(ids: selectedIDs, in: filtered)
+            galleryID = UUID()
         } else {
             let next = filtered
-            selection.remap(from: previous, to: next)
+            selection.restore(ids: selectedIDs, in: next)
             previewIndex = previewID.flatMap { id in next.firstIndex { $0.id == id } }
             let oldOffset = visit.position.offset
             visit.position = GalleryPosition()
@@ -1227,7 +1358,7 @@ struct GalleryPage: View {
     }
 
     private func saveOriginals(_ items: [MediaAsset], batchLabel: String? = nil) -> some View {
-        let ready = !items.isEmpty && !loading && error == nil && !model.transferring && !preparing
+        let ready = !items.isEmpty && !loading && error == nil && model.canEnqueueTransfer && !preparing
         let destination = ui("保存到「下载/ScreenMoor」", "Save to Downloads/ScreenMoor")
         let other = ui("选择其他文件夹…", "Choose another folder…")
         let session = model.cacheID
@@ -1296,8 +1427,8 @@ struct GalleryPage: View {
             model.notice = ui("手机连接已改变", "Phone connection changed")
             return
         }
-        guard !model.transferring else {
-            model.notice = ui("请等待当前传输完成后再导入", "Wait for the current transfer before importing")
+        guard model.canEnqueueTransfer else {
+            model.notice = ui("传输队列已满，请稍后重试", "The transfer queue is full. Try again shortly.")
             return
         }
         await model.uploadGallery(urls, to: target, staged: staged)
@@ -1333,6 +1464,52 @@ private struct GalleryPreview: View {
     @State private var unavailable = false
     @State private var readingDetail = false
     @State private var image: NSImage?
+    @State private var scale: CGFloat = 1
+    @State private var gestureScale: CGFloat = 1
+    @State private var displacement: CGSize = .zero
+    @State private var gestureOrigin: CGSize = .zero
+
+    private func bounded(_ value: CGSize, scale: CGFloat, image: NSImage, viewport: CGSize) -> CGSize {
+        let fit = min(viewport.width / max(1, image.size.width), viewport.height / max(1, image.size.height))
+        let width = max(0, image.size.width * fit * scale - viewport.width) / 2
+        let height = max(0, image.size.height * fit * scale - viewport.height) / 2
+        return CGSize(width: min(width, max(-width, value.width)),
+                      height: min(height, max(-height, value.height)))
+    }
+
+    private func picture(_ picture: NSImage) -> some View {
+        GeometryReader { viewport in
+            let size = viewport.size
+            let fit = min(size.width / max(1, picture.size.width), size.height / max(1, picture.size.height))
+            let nativeScale = min(8, max(1, 1 / fit))
+            Image(nsImage: picture).resizable().scaledToFit()
+                .frame(width: size.width, height: size.height)
+                .scaleEffect(scale)
+                .offset(displacement)
+                .contentShape(Rectangle())
+                .onTapGesture(count: 2) {
+                    scale = scale > 1 ? 1 : nativeScale
+                    displacement = bounded(displacement, scale: scale, image: picture, viewport: size)
+                    gestureScale = scale
+                    gestureOrigin = displacement
+                }
+                .simultaneousGesture(MagnifyGesture()
+                    .onChanged { value in
+                        scale = min(8, max(1, gestureScale * value.magnification))
+                        displacement = bounded(displacement, scale: scale, image: picture, viewport: size)
+                    }
+                    .onEnded { _ in gestureScale = scale; gestureOrigin = displacement })
+                .simultaneousGesture(DragGesture(minimumDistance: 2)
+                    .onChanged { value in
+                        guard scale > 1 else { return }
+                        displacement = bounded(CGSize(width: gestureOrigin.width + value.translation.width,
+                                                      height: gestureOrigin.height + value.translation.height),
+                                               scale: scale, image: picture, viewport: size)
+                    }
+                    .onEnded { _ in gestureOrigin = displacement })
+                .accessibilityLabel(ui("图片预览，双击以预览分辨率查看，捏合缩放", "Image preview. Double-click for preview resolution or pinch to zoom."))
+        }.clipped().clipShape(galleryMediaShape)
+    }
     var body: some View {
         ZStack {
             if let playback {
@@ -1342,8 +1519,7 @@ private struct GalleryPreview: View {
                     .onDisappear { playback.player.pause() }
             } else if !unavailable, let image = image ?? model.previews.tile(for: asset) {
                 // The first transition frame precedes the async detail task.
-                Image(nsImage: image).resizable().scaledToFit()
-                    .clipShape(galleryMediaShape)
+                picture(image)
                     .overlay(alignment: .bottomTrailing) {
                         if readingDetail {
                             ActivityDots().foregroundStyle(.white).padding(8)
@@ -1359,6 +1535,11 @@ private struct GalleryPreview: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(Rectangle())
         .task(id: asset.id) {
+            scale = 1
+            gestureScale = 1
+            displacement = .zero
+            gestureOrigin = .zero
+            unavailable = false
             guard asset.canPreview else { return }
             if asset.video {
                 let session = model.cacheID
@@ -1417,6 +1598,17 @@ struct FileListing {
         let items = files.filter { ids.contains($0.id) }
         return items.count == ids.count ? items : []
     }
+
+    @MainActor func previewNeighbor(after current: PhoneFile, direction: Int,
+                         sort: NSSortDescriptor?) -> PhoneFile? {
+        guard direction == -1 || direction == 1 else { return nil }
+        let field = FileColumn(rawValue: sort?.key ?? "") ?? .name
+        let ordered = field.sorted(files, ascending: sort?.ascending ?? true)
+            .filter { $0.size >= 0 && $0.size <= FilePreview.limit && !PhoneStream.supports($0.name) }
+        guard let at = ordered.firstIndex(where: { $0.id == current.id }),
+              ordered.indices.contains(at + direction) else { return nil }
+        return ordered[at + direction]
+    }
 }
 
 final class FileVisit {
@@ -1424,6 +1616,7 @@ final class FileVisit {
     var location = ""
     var scrollY: CGFloat = 0
     var sort: NSSortDescriptor?
+    var restorePending = false
 }
 
 struct FileHistory {
@@ -1577,6 +1770,8 @@ struct FilesPage: View {
     @State private var previewItem: PhoneFile?
     @State private var preview: FilePreview?
     @State private var previewURL: URL?
+    @State private var previewKeyMonitor: Any?
+    @State private var springOrigin: (history: FileHistory, scrollY: CGFloat)?
     @State private var moveFeedback: FileMoveFeedback?
     @FocusState private var searching: Bool
     private let visit: FileVisit
@@ -1616,8 +1811,34 @@ struct FilesPage: View {
                               deleting = files
                           } else { apply(edit) }
                       }, newFolder: newFolder, quickLook: quickLook, showMenu: { fileMenu = $0 },
+                      navigateHistory: { direction in
+                          guard springOrigin == nil else { return }
+                          if direction < 0, !history.previous.isEmpty { navigate(back: true) { $0.back() } }
+                          if direction > 0, !history.next.isEmpty { navigate { $0.forward() } }
+                      }, springNavigate: { file, y in
+                          guard session == model.cacheID, file.directory else { return }
+                          if springOrigin == nil { springOrigin = (history, y) }
+                          go(to: history.current.child(file.name))
+                      }, springRestore: {
+                          guard let original = springOrigin else { return }
+                          springOrigin = nil
+                          navigate { $0 = original.history }
+                          visit.location = history.current.folder + "\0" + history.current.query
+                          visit.scrollY = original.scrollY
+                          visit.restorePending = true
+                      }, springCommit: { springOrigin = nil }, nameError: { file, candidate in
+                          guard candidate != file.name else { return nil }
+                          if !DesktopModel.validFileComponent(candidate) {
+                              return ui("名称不能留空或包含特殊字符", "Enter a name without reserved characters")
+                          }
+                          if entries.contains(where: { $0.id != file.id && $0.name == candidate }) {
+                              return ui("已有同名项目", "An item with this name already exists")
+                          }
+                          return nil
+                      },
                       copyNotice: { if session == model.cacheID { model.notice = $0 } },
-                      busy: model.transferring, visit: visit, pin: { file in
+                      busy: model.transferring, queueReady: model.canEnqueueTransfer,
+                      visit: visit, pin: { file in
                           model.pin(history.current.child(file.name), session: session)
                       }, motionActive: motionActive, reduceMotion: reduceMotion, moveFeedback: moveFeedback)
                 .workspaceMenu(fileMenu) { fileMenu = nil }
@@ -1662,6 +1883,9 @@ struct FilesPage: View {
             model.clearDestination()
             go(to: folder)
         }
+        .onChange(of: model.undoGeneration) { _, _ in
+            Task { await refresh() }
+        }
         .task(id: previewItem) {
             guard let file = previewItem else { return }
             do {
@@ -1670,7 +1894,8 @@ struct FilesPage: View {
                 preview = copy
                 previewURL = copy.url
             } catch {
-                guard !Task.isCancelled, session == model.cacheID else { return }
+                guard !Task.isCancelled, previewItem == file,
+                      source == folder, session == model.cacheID else { return }
                 model.notice = error.localizedDescription
                 cancelPreview()
             }
@@ -1681,12 +1906,16 @@ struct FilesPage: View {
             }
         }
         .quickLookPreview($previewURL)
-        .onChange(of: previewURL) { if previewURL == nil, mediaItem == nil { cancelPreview() } }
+        .onChange(of: previewURL) { _, next in
+            if next == nil, mediaItem == nil { cancelPreview(); removePreviewKeyMonitor() }
+            else if next != nil { installPreviewKeyMonitor() }
+        }
         .onChange(of: selected) {
             if let previewItem, selected != [previewItem.id] { cancelPreview() }
         }
         .onDisappear {
             visit.history = history
+            removePreviewKeyMonitor()
             cancelPreview()
         }
     }
@@ -1759,7 +1988,7 @@ struct FilesPage: View {
             ViewThatFits(in: .horizontal) {
                 actions(downloads).fixedSize()
                 actions(downloads).labelStyle(.iconOnly)
-            }.disabled(model.transferring)
+            }
         }
     }
 
@@ -1772,10 +2001,10 @@ struct FilesPage: View {
                 .accessibilityLabel(ui("新建文件夹", "New Folder")).disabled(loading || error != nil)
             Button { save(downloads) } label: {
                 Label(ui("存到 Mac", "Save to Mac"), systemImage: "square.and.arrow.down")
-            }.buttonStyle(WorkspaceAction(primary: !downloads.isEmpty)).disabled(downloads.isEmpty).help(ui("存到 Mac", "Save to Mac"))
+            }.buttonStyle(WorkspaceAction(primary: !downloads.isEmpty)).disabled(downloads.isEmpty || !model.canEnqueueTransfer).help(ui("存到 Mac", "Save to Mac"))
             Button { receive(chosenFiles(), nil) } label: {
                 Label(ui("发到手机", "Send to phone"), systemImage: "square.and.arrow.up")
-            }.buttonStyle(WorkspaceAction(primary: downloads.isEmpty)).disabled(loading || error != nil).help(ui("发到手机", "Send to phone"))
+            }.buttonStyle(WorkspaceAction(primary: downloads.isEmpty)).disabled(loading || error != nil || !model.canEnqueueTransfer).help(ui("发到手机", "Send to phone"))
         }
     }
 
@@ -1878,6 +2107,31 @@ struct FilesPage: View {
         preview = nil
     }
 
+    private func stepPreview(_ direction: Int) {
+        guard let current = previewItem, previewURL != nil,
+              let next = FileListing(entries, matching: query)
+                .previewNeighbor(after: current, direction: direction, sort: visit.sort) else { return }
+        history.current.selection = [next.id]
+        previewItem = next
+    }
+
+    private func installPreviewKeyMonitor() {
+        guard previewKeyMonitor == nil else { return }
+        previewKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            guard previewURL != nil, event.window === NSApp.keyWindow,
+                  NSApp.keyWindow is QLPreviewPanel,
+                  event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+                  event.keyCode == 125 || event.keyCode == 126 else { return event }
+            stepPreview(event.keyCode == 125 ? 1 : -1)
+            return nil
+        }
+    }
+
+    private func removePreviewKeyMonitor() {
+        if let previewKeyMonitor { NSEvent.removeMonitor(previewKeyMonitor) }
+        previewKeyMonitor = nil
+    }
+
     private func activate(_ file: PhoneFile) {
         if file.directory { go(to: history.current.child(file.name)); return }
         guard file.canOpenOnMac else { quickLook(file); return }
@@ -1935,7 +2189,7 @@ struct FilesPage: View {
         if let cached = index.cached(current) {
             entries = cached
             loading = false
-        } else {
+        } else if entries.isEmpty {
             loading = true
         }
         error = nil
@@ -1960,7 +2214,7 @@ struct FilesPage: View {
 
     private func save(_ files: [PhoneFile]) {
         let from = folder, session = model.cacheID
-        guard !model.transferring, !files.isEmpty, !files.contains(where: \.directory), let destination = chosenFolder() else { return }
+        guard model.canEnqueueTransfer, !files.isEmpty, !files.contains(where: \.directory), let destination = chosenFolder() else { return }
         Task {
             guard session == model.cacheID else { return }
             await model.download(files, from: from, to: destination)
@@ -2020,7 +2274,7 @@ struct FilesPage: View {
     }
 
     private func receive(_ urls: [URL], _ target: PhoneFile?) {
-        guard !model.transferring, !urls.isEmpty else { return }
+        guard model.canEnqueueTransfer, !urls.isEmpty else { return }
         let to = target.map { history.current.child($0.name) } ?? folder
         let session = model.cacheID
         Task {

@@ -94,6 +94,19 @@ public final class Workspace extends Application {
         }
         if (q.op().equals("gallery")) awaitingFirstGallery = false;
         switch (q.op()) {
+            case "cancel-transfer" -> host.cancelTransfer(q.id());
+            case "resolve-conflict" -> {
+                var active = window;
+                if (active != null && q.targetName() != null) {
+                    active.showTransferConflict(q.id(), q.targetName(), "multiple".equals(q.destination()), (choice, all) -> {
+                        if (!closing && window == active && connectionId == q.session())
+                            host.send(Map.of("conflictToken", q.id(), "choice", choice, "applyAll", all));
+                    });
+                }
+            }
+            case "clear-conflict" -> {
+                if (window != null) window.clearTransferConflict(q.id());
+            }
             case "mirror-feedback" -> {
                 if (window != null && q.destination() != null) window.transferFeedback(q.destination());
             }

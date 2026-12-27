@@ -34,6 +34,18 @@ scripts/install-puralink.sh check
 
 The checks cover the USB watcher, Swift models and Java tests. JavaFX runs headlessly via Monocle. Checks can run before the Huawei components are present. They do not install the app or verify a physical connection.
 
+### 源码自检 / Source checks
+
+新增文件请维护 [Swift 编译清单](scripts/workspace-sources.sh)和[源码导出规则](scripts/export-screenmoor-source.py)。在仓库运行以下命令，审计当前提交或在 `target/` 生成仅含已审核路径的本地源码包。未提交的改动不会进入包。没有外部上传。媒体需另行目检。详见[参与开发](CONTRIBUTING.md)。
+
+Keep the [Swift inputs](scripts/workspace-sources.sh) and [source export rules](scripts/export-screenmoor-source.py) in sync. Run these commands in the repository to audit HEAD or write a new local archive under `target/`. They exclude uncommitted edits and perform no upload. Review media separately. See [Contributing](CONTRIBUTING.md).
+
+```sh
+python3 scripts/test-source-export.py
+python3 scripts/export-screenmoor-source.py --check
+python3 scripts/export-screenmoor-source.py
+```
+
 <a name="components"></a>
 
 ## 2　补齐设备依赖 / Device components

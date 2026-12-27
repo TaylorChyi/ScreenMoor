@@ -1,0 +1,36 @@
+name: ScreenMoor checks
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  source:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '26'
+      - name: Audit the source tree and extract a clean copy
+        run: |
+          python3 scripts/test-source-export.py
+          python3 scripts/export-screenmoor-source.py --output target/source.zip
+          unzip -q target/source.zip -d "$RUNNER_TEMP/ScreenMoor"
+      - name: Check only the exported sources without a device
+        run: |
+          cd "$RUNNER_TEMP"/ScreenMoor/ScreenMoor-source-*
+          xcrun --sdk macosx --show-sdk-version
+          mvn -version
+          python3 scripts/workspace-demo.py zh
+          python3 scripts/workspace-demo.py en
+          scripts/install-puralink.sh check

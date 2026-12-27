@@ -24,6 +24,7 @@ import java.nio.file.Path;
 import java.nio.file.FileAlreadyExistsException;
 import java.util.List;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 import static com.uniscrcpy.util.I18n.t;
 
@@ -33,18 +34,33 @@ final class MirrorShotPreview {
     private final Stage owner;
     private final Path screenshot;
     private final Consumer<String> feedback;
+    private final Function<Image, Boolean> clipboardWriter;
     private final VBox card = new VBox(6);
     private final ImageView thumb = new ImageView();
     private Image thumbnail;
+    private Image copyImage;
+    private Button copyButton;
+    private boolean copying;
+    private boolean disposed;
     private final PauseTransition expiry = new PauseTransition(Duration.seconds(12));
     private ScaleTransition scale;
     private FadeTransition fade;
 
     MirrorShotPreview(StackPane display, Stage owner, Path screenshot, Consumer<String> feedback) {
+        this(display, owner, screenshot, feedback, image -> {
+            var content = new ClipboardContent();
+            content.putImage(image);
+            return Clipboard.getSystemClipboard().setContent(content);
+        });
+    }
+
+    MirrorShotPreview(StackPane display, Stage owner, Path screenshot, Consumer<String> feedback,
+                      Function<Image, Boolean> clipboardWriter) {
         this.display = display;
         this.owner = owner;
         this.screenshot = screenshot;
         this.feedback = feedback;
+        this.clipboardWriter = clipboardWriter;
         if (!Files.isRegularFile(screenshot)) return;
         thumbnail = new Image(screenshot.toUri().toString(), 120, 120, true, true, true);
         thumb.setImage(thumbnail);
@@ -58,13 +74,13 @@ final class MirrorShotPreview {
             board.setContent(content);
             e.consume();
         });
-        Button copy = new Button(t("mw.shotCopy"));
-        copy.setOnAction(e -> copy());
+        copyButton = new Button(t("mw.shotCopy"));
+        copyButton.setOnAction(e -> copy());
         Button save = new Button(t("mw.shotSave"));
         save.setOnAction(e -> save());
         Button close = new Button("×");
         close.setOnAction(e -> dispose());
-        HBox actions = new HBox(4, copy, save, close);
+        HBox actions = new HBox(4, copyButton, save, close);
         actions.setAlignment(Pos.CENTER);
         card.getChildren().setAll(thumb, actions);
         card.getProperties().put("screenmoor.shotPreview", Boolean.TRUE);
@@ -101,16 +117,49 @@ final class MirrorShotPreview {
     }
 
     private void copy() {
-        if (!Files.isRegularFile(screenshot)) return;
-        Image image = new Image(screenshot.toUri().toString());
-        if (image.isError()) { feedback.accept(t("mw.shotCopyFail")); return; }
-        var content = new ClipboardContent();
-        content.putImage(image);
-        if (Clipboard.getSystemClipboard().setContent(content)) {
-            feedback.accept(t("mw.shotCopied"));
-            collapse();
+        if (disposed || copying || !Files.isRegularFile(screenshot)) return;
+        copying = true;
+        expiry.stop();
+        copyButton.setDisable(true);
+        copyButton.setText(t("mw.shotCopying"));
+        Image pending = new Image(screenshot.toUri().toString(), true);
+        copyImage = pending;
+        if (pending.isError() || pending.getProgress() >= 1) {
+            finishCopy(pending);
+            return;
         }
-        else feedback.accept(t("mw.shotCopyFail"));
+        pending.progressProperty().addListener((o, old, progress) -> {
+            if (progress.doubleValue() >= 1) finishCopy(pending);
+        });
+        pending.errorProperty().addListener((o, old, error) -> {
+            if (error) finishCopy(pending);
+        });
+    }
+
+    private void finishCopy(Image image) {
+        if (disposed || !copying || image == null || image != copyImage) return;
+        copying = false;
+        copyButton.setDisable(false);
+        copyButton.setText(t("mw.shotCopy"));
+        if (image.isError()) {
+            copyImage = null;
+            feedback.accept(t("mw.shotCopyFail"));
+            expiry.playFromStart();
+            return;
+        }
+        try {
+            boolean copied = clipboardWriter.apply(image);
+            feedback.accept(t(copied ? "mw.shotCopied" : "mw.shotCopyFail"));
+            if (copied) {
+                copyImage = null;
+                collapse();
+                return;
+            }
+        } catch (RuntimeException ex) {
+            feedback.accept(t("mw.shotCopyFail"));
+        }
+        copyImage = null;
+        if (!disposed) expiry.playFromStart();
     }
 
     private boolean motionAllowed() {
@@ -154,13 +203,17 @@ final class MirrorShotPreview {
     }
 
     void dispose() {
+        if (disposed) return;
+        disposed = true;
         expiry.stop();
         if (scale != null) scale.stop();
         if (fade != null) fade.stop();
         display.getChildren().remove(card);
         if (thumbnail != null && thumbnail.isBackgroundLoading()) thumbnail.cancel();
+        if (copyImage != null && copyImage.isBackgroundLoading()) copyImage.cancel();
         thumb.setImage(null);
         thumbnail = null;
+        copyImage = null;
         card.getChildren().clear();
     }
 }

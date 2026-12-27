@@ -234,6 +234,7 @@ public final class PhoneFiles {
     private boolean copyViaMtp(String remote, long size, Path temp) throws IOException {
         try (var out = Files.newOutputStream(temp)) {
             for (long offset = 0; offset < size;) {
+                if (Thread.currentThread().isInterrupted()) throw new IOException("操作已取消");
                 int count = (int)Math.min(MtpDevice.BLOCK, size - offset);
                 byte[] data = partial(remote, size, offset, count, true);
                 if (data == null) return false;
@@ -262,8 +263,15 @@ public final class PhoneFiles {
         // HDC can create the destination directly; verify absence first and validate afterward.
         run(600, "file", "send", local.toString(), dest);
         long bytes = Files.size(local);
-        if (!info(dest).equals("F") || size(dest) != bytes)
-            throw new IOException("上传文件大小校验失败");
+        // A cancel can arrive after the full send exits. Verify that case and
+        // count the committed file before restoring the cancellation flag.
+        boolean interrupted = Thread.interrupted();
+        try {
+            if (!info(dest).equals("F") || size(dest) != bytes)
+                throw new IOException("上传文件大小校验失败");
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt();
+        }
         TransferMeter.uploaded(bytes);
     }
 
@@ -306,6 +314,55 @@ public final class PhoneFiles {
 
     public void move(String source, String destination) throws IOException {
         relocate(source, destination, false);
+    }
+
+    /** A receipt is issued only for a regular file or a currently empty directory. */
+    public String undoVersion(String absolute) {
+        try {
+            String item = path(absolute);
+            String type = info(item);
+            if (!type.equals("F") && !type.equals("D")) return null;
+            if (type.equals("D") && !emptyDirectory(item)) return null;
+            String stamp = shell("stat -c '%s|%i|%y|%z' " + quote(item));
+            return stamp.matches("[0-9]+[|][0-9]+[|][^|]+[|][^|]+") ? type + "|" + stamp : null;
+        } catch (IOException unavailable) {
+            // A completed move remains successful even if its undo proof is unavailable.
+            return null;
+        }
+    }
+
+    private boolean emptyDirectory(String path) throws IOException {
+        // A failed directory listing must not look like proof that the directory is empty.
+        return shell("first=$(find " + quote(path) + " -mindepth 1 -maxdepth 1 -print -quit)"
+                + " && [ -z \"$first\" ] && printf EMPTY").equals("EMPTY");
+    }
+
+    /** Undo the exact moved object only if its identity and original free slot still match. */
+    public void undoMove(String moved, String original, String expectedVersion) throws IOException {
+        String source = path(moved), destination = path(original);
+        if (expectedVersion == null || expectedVersion.length() > 256
+                || !expectedVersion.matches("[FD][|][0-9]+[|][0-9]+[|][^|\\r\\n]+[|][^|\\r\\n]+"))
+            throw new IOException("撤销版本无效");
+        String type = expectedVersion.substring(0,1);
+        if (!type.equals(info(source)) || !info(destination).equals("X"))
+            throw new IOException("文件已改变，无法撤销");
+        if (type.equals("D") && !emptyDirectory(source))
+            throw new IOException("文件夹已有内容，无法撤销");
+        if (!expectedVersion.equals(undoVersion(source)))
+            throw new IOException("文件已改变，无法撤销");
+        String parent = destination.substring(0, destination.lastIndexOf('/'));
+        if (!info(parent).equals("D")) throw new IOException("原文件夹不存在");
+        // Recheck at the point of the move. A different item must never be relocated.
+        String stamp = quote(expectedVersion.substring(2));
+        String shell = "src=" + quote(source) + "; dst=" + quote(destination) + "; "
+                + "[ ! -L \"$src\" ] && [ ! -e \"$dst\" ] && [ ! -L \"$dst\" ] "
+                + "&& [ \"$(stat -c '%s|%i|%y|%z' \"$src\")\" = " + stamp + " ] "
+                + (type.equals("D") ? "&& [ -d \"$src\" ] && first=$(find \"$src\" -mindepth 1 -maxdepth 1 -print -quit) && [ -z \"$first\" ] "
+                    : "&& [ -f \"$src\" ] ")
+                + "&& mv -n \"$src\" \"$dst\" && [ ! -e \"$src\" ] && printf OK";
+        if (!run(60,"shell",shell).strip().equals("OK") || !info(source).equals("X")
+                || !info(destination).equals(type))
+            throw new IOException("文件已改变，无法撤销");
     }
 
     public void copy(String source, String destination) throws IOException {

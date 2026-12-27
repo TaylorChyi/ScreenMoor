@@ -178,7 +178,10 @@ class DesktopBridgeTest {
             void run(String op, String folder, String destination, String... names) throws IOException {
                 var q = new DesktopBridge.Request(1, "file-" + op, 1, folder, List.of(names), null, destination);
                 assertTrue(DesktopBridge.transfer(q));
-                assertEquals(true, DesktopBridge.perform(q, null, files));
+                var result = DesktopBridge.perform(q, null, files);
+                if (op.equals("rename") || op.equals("move")) {
+                    assertTrue(((DesktopBridge.EditReceipt) result).done());
+                } else assertEquals(true, result);
             }
         }
         var editor = new Editor();
@@ -207,6 +210,103 @@ class DesktopBridgeTest {
         editor.run("delete", "Archive", null, "b.pdf", "c.pdf");
         assertFalse(Files.exists(archive.resolve("b.pdf")));
         assertFalse(Files.exists(archive.resolve("c.pdf")));
+    }
+
+    @Test void undoChecksIdentityAndEmptyFoldersAndReportsPartialMoves(@TempDir Path dir) throws IOException {
+        var root = Files.createDirectory(dir.resolve("Docs"));
+        var from = Files.createDirectory(root.resolve("Download"));
+        var to = Files.createDirectory(root.resolve("Archive"));
+        Files.writeString(from.resolve("a.txt"), "first");
+        Files.writeString(from.resolve("b.txt"), "second");
+        Files.writeString(to.resolve("b.txt"), "existing");
+        Files.createDirectory(from.resolve("empty"));
+        var hdc = Files.writeString(dir.resolve("test-hdc"), """
+                #!/bin/sh
+                test "$3" = shell || exit 2
+                cd "$(dirname "$0")" || exit 2
+                printf '%s' "$4" | sed 's|/storage/media/100/local/files/Docs|./Docs|g' | sed "s/stat -c '%s|%i|%y|%z'/stat -f '%z|%i|%m|%c'/g" | /bin/sh
+                """);
+        assertTrue(hdc.toFile().setExecutable(true,true));
+        var files = new PhoneFiles(new HdcClient(hdc),"demo");
+        var partial = (DesktopBridge.EditReceipt) DesktopBridge.perform(
+                new DesktopBridge.Request(1,"file-move",1,"Download",List.of("a.txt","b.txt"),null,"Archive"),
+                null, files);
+        assertFalse(partial.done());
+        assertEquals(1, partial.undo().size(), partial.toString());
+        assertTrue(partial.error().contains("1 / 2"));
+        var first = partial.undo().getFirst();
+        var undo = new DesktopBridge.Request(2,"file-undo",1,first.destinationFolder(),
+                List.of(first.destinationName()),null,first.sourceFolder(),
+                new DesktopBridge.Range(first.version(),0,0),first.sourceName());
+        assertEquals(true, DesktopBridge.perform(undo,null,files));
+        assertEquals("first",Files.readString(from.resolve("a.txt")));
+        assertThrows(IOException.class,() -> DesktopBridge.perform(undo,null,files));
+        var renamed = (DesktopBridge.EditReceipt) DesktopBridge.perform(
+                new DesktopBridge.Request(3,"file-rename",1,"Download",List.of("a.txt"),null,"renamed.txt"),
+                null,files);
+        var proof = renamed.undo().getFirst();
+        Files.writeString(from.resolve("renamed.txt"),"modified");
+        var badUndo = new DesktopBridge.Request(4,"file-undo",1,proof.destinationFolder(),
+                List.of(proof.destinationName()),null,proof.sourceFolder(),
+                new DesktopBridge.Range(proof.version(),0,0),proof.sourceName());
+        assertThrows(IOException.class,() -> DesktopBridge.perform(badUndo,null,files));
+        assertEquals("modified",Files.readString(from.resolve("renamed.txt")));
+        var folderMoved = (DesktopBridge.EditReceipt) DesktopBridge.perform(
+                new DesktopBridge.Request(5,"file-move",1,"Download",List.of("empty"),null,"Archive"),
+                null,files);
+        assertEquals(1,folderMoved.undo().size());
+        var folderProof = folderMoved.undo().getFirst();
+        Files.writeString(to.resolve("empty/new.txt"),"new");
+        var folderUndo = new DesktopBridge.Request(6,"file-undo",1,folderProof.destinationFolder(),
+                List.of(folderProof.destinationName()),null,folderProof.sourceFolder(),
+                new DesktopBridge.Range(folderProof.version(),0,0),folderProof.sourceName());
+        assertThrows(IOException.class,() -> DesktopBridge.perform(folderUndo,null,files));
+        assertTrue(Files.exists(to.resolve("empty/new.txt")));
+    }
+
+    @Test void interruptedBatchReportsPartialFileWarning() throws Exception {
+        var result = new java.util.concurrent.atomic.AtomicReference<DesktopBridge.TransferReceipt>();
+        var started = new java.util.concurrent.CountDownLatch(1);
+        var worker = Thread.startVirtualThread(() -> result.set(DesktopBridge.each(List.of(1,2), item -> {
+            started.countDown();
+            try { Thread.sleep(10_000); }
+            catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new IOException("操作已取消");
+            }
+        })));
+        assertTrue(started.await(2, java.util.concurrent.TimeUnit.SECONDS));
+        worker.interrupt();
+        worker.join(2000);
+        assertFalse(worker.isAlive());
+        assertTrue(result.get().cancelled());
+        assertEquals(0,result.get().succeeded());
+        assertTrue(result.get().lastError().contains("可能留有未完成文件"));
+    }
+
+    @Test void cancelTransferTargetsOnlyRequestedDesktopJob(@TempDir Path dir) throws Exception {
+        try { javafx.application.Platform.startup(() -> {}); }
+        catch (IllegalStateException alreadyRunning) { /* Existing headless toolkit. */ }
+        javafx.application.Platform.setImplicitExit(false);
+        var source = Files.writeString(dir.resolve("draft.txt"),"original");
+        var hdc = Files.writeString(dir.resolve("test-hdc"), """
+                #!/bin/sh
+                sleep 1
+                exit 2
+                """);
+        assertTrue(hdc.toFile().setExecutable(true,true));
+        var bridge = new DesktopBridge();
+        var finished = new java.util.concurrent.CountDownLatch(1);
+        try {
+            var job = new DesktopBridge.Request(42,"upload",1,"Download",
+                    List.of(source.toString()),null,null);
+            bridge.submit(job,new HdcClient(hdc),"demo",finished::countDown);
+            assertFalse(bridge.cancelTransfer(41));
+            assertTrue(bridge.cancelTransfer(42));
+            assertTrue(finished.await(3,java.util.concurrent.TimeUnit.SECONDS));
+            assertFalse(bridge.cancelTransfer(42));
+            assertEquals("original",Files.readString(source));
+        } finally { bridge.close(); }
     }
 
     @Test void promisedFileUsesFindersDestinationWithoutReplacingIt(@TempDir Path dir) throws IOException {

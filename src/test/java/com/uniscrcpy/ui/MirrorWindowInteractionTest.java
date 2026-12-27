@@ -72,8 +72,8 @@ class MirrorWindowInteractionTest {
                     drop.preview(java.util.List.of(image.toFile()));
                     display.applyCss();
                     display.layout();
-                    assertThat(drop.dropHint.isVisible()).isTrue();
-                    assertThat(drop.dropHint.getWidth()).isGreaterThan(0);
+                    assertThat(drop.imageZones.isVisible()).isTrue();
+                    assertThat(drop.imageZones.getWidth()).isGreaterThan(0);
                     String reviewDir = System.getProperty("screenmoor.review.dir");
                     if (reviewDir != null) capture(display, Path.of(reviewDir, "mirror-drop-hint.png"));
                     drop.dispose();

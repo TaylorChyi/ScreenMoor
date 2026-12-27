@@ -124,6 +124,7 @@ public final class PhoneGallery {
         Path staging = Files.createTempFile(local.getParent(), ".puralink-", ".part");
         try {
             receive(item, staging);
+            if (Thread.currentThread().isInterrupted()) throw new IOException("操作已取消");
             Files.move(staging, local);
         } finally {
             Files.deleteIfExists(staging);
@@ -152,7 +153,12 @@ public final class PhoneGallery {
                 + " ]; then printf E; else printf X; fi").strip();
         if (!existing.equals("X")) throw new TransferConflict("手机上已有同名图片");
         HdcTransfer.run(hdc, serial, 600, "file", "send", local.toString(), remote);
-        String size = HdcTransfer.run(hdc, serial, 60, "shell", "stat -c %s " + quote(remote)).strip();
-        if (!size.equals(Long.toString(Files.size(local)))) throw new IOException("上传图片大小校验失败");
+        boolean interrupted = Thread.interrupted();
+        try {
+            String size = HdcTransfer.run(hdc, serial, 60, "shell", "stat -c %s " + quote(remote)).strip();
+            if (!size.equals(Long.toString(Files.size(local)))) throw new IOException("上传图片大小校验失败");
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt();
+        }
     }
 }

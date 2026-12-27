@@ -32,12 +32,14 @@ for name in ('DesktopModel', 'WorkspaceView', 'PhoneBrowser', 'FileTable'):
     }
 ''' + text[end:]
     if name == 'PhoneBrowser':
-        gallery_reset = '    private func resetGallery() {\n        selection = GallerySelection()'
-        assert text.count(gallery_reset) == 1
-        text = text.replace(gallery_reset, gallery_reset + '\n        if DemoData.selected { selection.select(0) }')
-        menu_reset = '        openAlbums = nil\n        previewing = false'
-        assert text.count(menu_reset) == 1
-        text = text.replace(menu_reset, menu_reset + '\n        if let name = DemoData.openAlbum { album = name; showAlbums() }')
+        gallery_ready = '            display(result)\n            visit.needsValidation = false'
+        assert text.count(gallery_ready) == 1
+        text = text.replace(gallery_ready, gallery_ready + """
+            if DemoData.selected, let first = filtered.first {
+                selection.select(0)
+                selectedIDs.insert(first.id)
+            }
+            if let name = DemoData.openAlbum { album = name; showAlbums() }""")
         file_selection = r'            history.current.selection.formIntersection(contents.map(\.id))'
         assert text.count(file_selection) == 1
         text = text.replace(file_selection, '            history.current.selection = DemoData.fileSelected ? ["Trip.pdf"] : []')

@@ -44,6 +44,7 @@ final class HdcTransfer {
     }
 
     static String run(HdcClient hdc, String serial, int seconds, String... args) throws IOException {
+        if (Thread.currentThread().isInterrupted()) throw new IOException("操作已取消");
         Process process = start(hdc, serial, args);
         var input = process.getInputStream();
         Thread observer = TransferMeter.observe(hdc, serial, args);

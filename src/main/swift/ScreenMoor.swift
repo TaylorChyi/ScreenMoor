@@ -106,6 +106,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         app.addItem(withTitle: ui("隐藏 ScreenMoor", "Hide ScreenMoor"), action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         app.addItem(withTitle: ui("退出 ScreenMoor", "Quit ScreenMoor"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         let edit = addMenu(ui("编辑", "Edit"))
+        edit.addItem(withTitle: ui("撤销", "Undo"), action: #selector(undo(_:)), keyEquivalent: "z")
         edit.addItem(withTitle: ui("剪切", "Cut"), action: #selector(NSText.cut(_:)), keyEquivalent: "x")
         edit.addItem(withTitle: ui("复制", "Copy"), action: #selector(NSText.copy(_:)), keyEquivalent: "c")
         edit.addItem(withTitle: ui("粘贴", "Paste"), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
@@ -139,6 +140,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         NSApp.mainMenu = bar
     }
 
+    @objc func undo(_ sender: Any?) {
+        guard window.isKeyWindow, !(window.firstResponder is NSTextView), model.page == .files else { return }
+        Task { await model.undoLastFileEdit() }
+    }
+
     @objc func copy(_ sender: Any?) {
         guard window.isKeyWindow, !model.showingHelp, model.page == .gallery else { return }
         model.galleryCopy.send()
@@ -155,6 +161,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         let state = model.status
         switch item.action {
+        case #selector(undo(_:)):
+            return window.isKeyWindow && !model.showingHelp && model.page == .files
+                && model.undoCount > 0 && !model.hasActiveWork && !(window.firstResponder is NSTextView)
         case #selector(NSText.copy(_:)): return !model.transferring && window.isKeyWindow && !model.showingHelp && model.page == .gallery && state.online
         case #selector(selectPage(_:)):
             item.state = !model.showingHelp && model.page == Page.allCases[item.tag] ? .on : .off

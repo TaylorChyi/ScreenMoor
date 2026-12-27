@@ -9,9 +9,9 @@
     <version>1.0.2</version>
     <packaging>jar</packaging>
 
-    <name>uniscrcpy</name>
-    <description>鸿蒙 NEXT 投屏远控桌面工具（类似 scrcpy 体验）</description>
-    <url>https://github.com/taxiao213/uniscrcpy</url>
+    <name>ScreenMoor</name>
+    <description>USB mirroring, photo import and file transfers for HarmonyOS phones on macOS</description>
+    <url>https://github.com/TaylorChyi/ScreenMoor</url>
 
     <licenses>
         <license>
@@ -31,7 +31,6 @@
 
     <properties>
         <maven.compiler.release>26</maven.compiler.release>
-        <!-- JDK 路径由 CI runner / 本地环境决定，不硬编码。run.sh 里 resolve_java26() 做本地开发兜底。 -->
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <javafx.version>21.0.4</javafx.version>
         <ffmpeg.version>7.1-1.5.11</ffmpeg.version>
@@ -48,6 +47,8 @@
         <!-- ScreenMoor tests must never display a Stage on the user's desktop. -->
         <profile>
             <id>screenmoor-headless</id>
+            <!-- OS profiles are active too, so activeByDefault would silently disable Monocle. -->
+            <activation><property><name>!screenmoor.test.display</name></property></activation>
             <dependencies>
                 <dependency>
                     <groupId>org.testfx</groupId>
@@ -283,6 +284,9 @@
                 <artifactId>jacoco-maven-plugin</artifactId>
                 <version>0.8.16</version>
                 <configuration>
+                    <append>false</append>
+                    <destFile>${project.build.directory}/screenmoor-coverage.exec</destFile>
+                    <dataFile>${project.build.directory}/screenmoor-coverage.exec</dataFile>
                     <excludes>
                         <!-- UI/会话装配层由真机冒烟与截图验证覆盖，不计入分母 -->
                         <exclude>com/uniscrcpy/App.class</exclude>
@@ -308,14 +312,6 @@
                         <goals><goal>report</goal></goals>
                     </execution>
                 </executions>
-            </plugin>
-            <plugin>
-                <groupId>org.openjfx</groupId>
-                <artifactId>javafx-maven-plugin</artifactId>
-                <version>0.0.8</version>
-                <configuration>
-                    <mainClass>com.uniscrcpy.App</mainClass>
-                </configuration>
             </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>

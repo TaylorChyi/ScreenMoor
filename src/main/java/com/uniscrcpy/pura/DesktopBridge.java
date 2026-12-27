@@ -69,6 +69,30 @@ final class DesktopBridge {
     private final ExecutorService documents = Executors.newFixedThreadPool(2, Thread.ofVirtual().factory());
     private final ExecutorService images = Executors.newFixedThreadPool(3,Thread.ofVirtual().factory());
     private final ExecutorService output = Executors.newSingleThreadExecutor(Thread.ofVirtual().factory());
+    private static final class TransferControl {
+        private Thread worker;
+        private boolean cancelled;
+        private boolean finished;
+
+        synchronized void begin() {
+            worker = Thread.currentThread();
+            if (cancelled) worker.interrupt();
+        }
+
+        synchronized boolean cancel() {
+            if (finished || cancelled) return false;
+            cancelled = true;
+            if (worker != null) worker.interrupt();
+            return true;
+        }
+
+        synchronized void finish() {
+            // This executor reuses the worker. A late cancel must not interrupt its next job.
+            finished = true;
+            worker = null;
+        }
+    }
+    private final ConcurrentHashMap<Long, TransferControl> activeTransfers = new ConcurrentHashMap<>();
     // Index reads must not queue behind hardware diagnostics or long file previews.
     private final ExecutorService listings = Executors.newFixedThreadPool(2,Thread.ofVirtual().factory());
 
@@ -120,7 +144,11 @@ final class DesktopBridge {
     void fail(Request q, String message) { send(new Reply(q.id(),null,message)); }
     static boolean transfer(Request q) {
         return Set.of("export","export-one","upload","upload-gallery","download",
-                "file-create","file-rename","file-copy","file-move","file-delete").contains(q.op());
+                "file-create","file-rename","file-copy","file-move","file-delete","file-undo").contains(q.op());
+    }
+    boolean cancelTransfer(long requestID) {
+        var control = activeTransfers.get(requestID);
+        return control != null && control.cancel();
     }
     void submit(Request q, HdcClient hdc, String serial, Runnable done) {
         var recent = "gallery".equals(q.op()) ? takeScan(q.session(), System.nanoTime()) : null;
@@ -130,8 +158,16 @@ final class DesktopBridge {
             case "gallery", "files" -> listings;
             default -> tasks;
         };
+        boolean cancellable = Set.of("export", "upload", "upload-gallery", "download").contains(q.op());
+        TransferControl control = cancellable ? new TransferControl() : null;
+        if (control != null && activeTransfers.putIfAbsent(q.id(), control) != null) {
+            fail(q,"传输编号重复");
+            Platform.runLater(done);
+            return;
+        }
         worker.submit(() -> {
             Reply reply;
+            if (control != null) control.begin();
             try {
                 Object result;
                 if ("gallery".equals(q.op())) {
@@ -150,6 +186,10 @@ final class DesktopBridge {
             } catch (Exception e) {
                 reply = new Reply(q.id(), null, reason(e));
             } finally {
+                if (control != null) {
+                    control.finish();
+                    activeTransfers.remove(q.id(), control);
+                }
                 // Release the transfer on the FX queue before the next request can arrive.
                 Platform.runLater(done);
             }
@@ -166,6 +206,15 @@ final class DesktopBridge {
         String nameOverride = q.targetName() == null ? null : PhoneMcp.component(q.targetName());
         return switch (q.op()) {
             case "file-create", "file-rename", "file-copy", "file-move", "file-delete" -> editFiles(q, files, dir);
+            case "file-undo" -> {
+                if (q.paths() == null || q.paths().size() != 1 || q.destination() == null
+                        || q.targetName() == null || q.range() == null || q.range().version() == null)
+                    throw new IOException("撤销参数无效");
+                String source = dir + "/" + PhoneMcp.component(q.paths().getFirst());
+                String destination = PhoneMcp.folder(q.destination()) + "/" + PhoneMcp.component(q.targetName());
+                files.undoMove(source, destination, q.range().version());
+                yield true;
+            }
             case "files" -> files.list(dir).stream().sorted(Comparator.comparing(PhoneFiles.Entry::directory)
                     .reversed().thenComparing(PhoneFiles.Entry::name,String.CASE_INSENSITIVE_ORDER)).toList();
             case "preview" -> {
@@ -216,17 +265,29 @@ final class DesktopBridge {
             default -> throw new IOException("未知操作");
         };
     }
-    private static boolean editFiles(Request q, PhoneFiles files, String dir) throws IOException {
+    record UndoMove(String sourceFolder, String sourceName, String destinationFolder,
+                    String destinationName, String version) {}
+    record EditReceipt(boolean done, List<UndoMove> undo, String error) {}
+    private static Object editFiles(Request q, PhoneFiles files, String dir) throws IOException {
         if (q.paths() == null || q.paths().isEmpty()) throw new IOException("未选择文件");
         var names = new LinkedHashSet<String>();
         for (String name : q.paths()) {
             if (!names.add(PhoneMcp.component(name))) throw new IOException("文件名重复");
         }
+        List<UndoMove> undo = new ArrayList<>();
+        String failure = null;
         switch (q.op()) {
             case "file-create", "file-rename" -> {
                 if (names.size() != 1) throw new IOException("请指定一个名称");
                 if (q.op().equals("file-create")) files.createDirectory(dir, names.getFirst());
-                else files.move(dir + "/" + names.getFirst(), dir + "/" + PhoneMcp.component(q.destination()));
+                else {
+                    String destination = dir + "/" + PhoneMcp.component(q.destination());
+                    String source = dir + "/" + names.getFirst();
+                    files.move(source, destination);
+                    var version = files.undoVersion(destination);
+                    if (version != null) undo.add(new UndoMove(q.folder(), names.getFirst(),
+                            q.folder(), PhoneMcp.component(q.destination()), version));
+                }
             }
             case "file-delete", "file-copy", "file-move" -> {
                 boolean deleting = q.op().equals("file-delete");
@@ -244,16 +305,23 @@ final class DesktopBridge {
                         if (Thread.currentThread().isInterrupted()) throw new IOException("操作已中断");
                         if (deleting) files.deleteFile(dir + "/" + name);
                         else if (q.op().equals("file-copy")) files.copy(dir + "/" + name, target + "/" + name);
-                        else files.move(dir + "/" + name, target + "/" + name);
+                        else {
+                            files.move(dir + "/" + name, target + "/" + name);
+                            var version = files.undoVersion(target + "/" + name);
+                            if (version != null) undo.add(new UndoMove(q.folder(), name, q.destination(), name, version));
+                        }
                         done++;
                     } catch (IOException ex) {
-                        throw new IOException("已完成 " + done + " / " + names.size() + " 项 · " + reason(ex), ex);
+                        failure = "已完成 " + done + " / " + names.size() + " 项 · " + reason(ex);
+                        if (q.op().equals("file-move")) break;
+                        throw new IOException(failure, ex);
                     }
                 }
             }
             default -> throw new IOException("未知操作");
         }
-        return true;
+        return q.op().equals("file-rename") || q.op().equals("file-move")
+                ? new EditReceipt(failure == null, List.copyOf(undo), failure) : true;
     }
 
     interface Copy<T> { void accept(T item) throws IOException; }
@@ -271,7 +339,9 @@ final class DesktopBridge {
             try { copy.accept(entry); count++; }
             catch (IOException ex) { last=reason(ex); conflict = ex instanceof TransferConflict; }
         }
-        return new TransferReceipt(count,list.size(),last,Thread.currentThread().isInterrupted(),conflict);
+        boolean cancelled = Thread.currentThread().isInterrupted() && count < list.size();
+        if (cancelled) last = "已停止当前传输。手机上可能留有未完成文件或文件夹，请检查后再重试";
+        return new TransferReceipt(count,list.size(),last,cancelled,conflict);
     }
     void close() { documents.shutdownNow(); listings.shutdownNow(); images.shutdownNow(); tasks.shutdownNow(); output.shutdownNow(); }
     void await() throws InterruptedException {

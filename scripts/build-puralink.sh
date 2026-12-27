@@ -2,6 +2,7 @@
 # Local macOS arm64 build for a personal workstation. Do not redistribute the Huawei binaries.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+source scripts/workspace-sources.sh
 if [[ "$(uname -sm)" != "Darwin arm64" ]]; then echo '需要 Apple Silicon Mac' >&2; exit 2; fi
 : "${JAVA_HOME:?Set JAVA_HOME to a JDK 26 installation}"
 export PATH="$JAVA_HOME/bin:$PATH"
@@ -51,7 +52,7 @@ iconutil --convert icns target/Mirror.iconset --output "$core/Resources/ScreenMo
 xcrun swiftc -O -emit-library src/main/swift/MirrorDock.swift -o "$core/Frameworks/libMirrorDock.dylib"
 codesign --force --sign "$identity" "$core/Frameworks/libMirrorDock.dylib"
 codesign --force --sign "$identity" "$mirror"
-xcrun swiftc -O -D DESKTOP -Xlinker -needed_framework -Xlinker AVKit scripts/USBCat.swift src/main/swift/{USBWatch,SizeIndex,ImportedPreviews,PhoneStream,TransferBatch,PhotoSetup,SidebarCat,AppHelp,HelpPlayer,DesktopModel,PhoneBrowser,FileTable,ScreenMoorMark,WorkspaceView,ScreenMoor}.swift -o "$app/Contents/MacOS/ScreenMoor"
+xcrun swiftc -O -D DESKTOP -Xlinker -needed_framework -Xlinker AVKit "${workspace_sources[@]}" -o "$app/Contents/MacOS/ScreenMoor"
 xcrun swiftc -parse-as-library -O src/main/swift/USBWatch.swift -o "$app/Contents/Helpers/USBWatch"
 codesign --force --sign "$identity" --identifier com.taylorchyi.puralink.watch "$app/Contents/Helpers/USBWatch"
 xcrun swiftc -O -target arm64-apple-macosx27.0 src/main/swift/PuraPhotos.swift src/main/swift/SizeIndex.swift -o "$app/Contents/Helpers/PuraPhotos"

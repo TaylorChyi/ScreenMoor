@@ -8,6 +8,8 @@ Proprietary device tools must be obtained separately by anyone building the app.
 from __future__ import annotations
 
 import argparse
+import os
+import tempfile
 import re
 import subprocess
 import sys
@@ -18,6 +20,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 TARGET = ROOT / "target"
 REQUIRED = {
+    "CONTRIBUTING.md", ".github/workflows/screenmoor-checks.yml",
+    "scripts/workspace-sources.sh", "scripts/test-source-export.py",
+    "scripts/build-puralink.sh", "scripts/install-puralink.sh", "scripts/puralink-watch-test.sh",
     ".gitignore", "README.md", "README.en.md", "LICENSE", "THIRD-PARTY-NOTICES.md", "pom.xml",
     "llms.txt", "AGENTS.md", "docs/BUILD.md", "src/main/resources/icon.png", "src/main/resources/pura-log.xml",
     "src/main/resources/css/screenmoor-mirror.css", "src/main/swift/ScreenMoorMark.swift",
@@ -38,8 +43,10 @@ SCRIPTS = {
 }
 JAVA_PACKAGES = ("adapter", "core", "device", "diag", "pura", "ui", "util")
 TEST_PACKAGES = ("adapter", "core", "device", "diag", "pura", "ui", "util")
-TEXT_EXTENSIONS = {".java", ".swift", ".xml", ".properties", ".md", ".svg", ".txt", ".py", ".sh", ".css"}
-UI_SOURCES = {"AboutDialog.java", "MirrorWindow.java", "ScreenMoorMirror.java",
+TEXT_EXTENSIONS = {".java", ".swift", ".xml", ".properties", ".md", ".svg", ".txt", ".py", ".sh", ".css", ".yml"}
+UI_SOURCES = {"MirrorFileDrop.java", "MirrorShotPreview.java", "MirrorWindowPlacement.java",
+              "MirrorMiniOverlay.java", "MirrorTransferConflict.java", "MirrorWindowMotion.java",
+              "AboutDialog.java", "MirrorWindow.java", "ScreenMoorMirror.java",
               "SideToolbar.java", "ToolIcons.java", "UiLog.java", "UiStyles.java"}
 FIXTURE_TESTS = {"RenderSchedulerTest.java", "H264DecoderTest.java",
                  "DecoderPumpRestartTest.java", "DecoderPumpParamSetsTest.java",
@@ -56,6 +63,8 @@ def git(*args: str) -> bytes:
 
 
 def allowed(path: str) -> bool:
+    if any(part in {"", ".", "..", ".git", "target"} for part in path.split("/")) or "\\" in path:
+        return False
     if path in REQUIRED:
         return True
     if path.startswith("docs/media/"):
@@ -81,7 +90,9 @@ def allowed(path: str) -> bool:
         if parts[5] == "adapter":
             return parts[6] == "harmony" or len(parts) == 7
         if parts[5] == "ui":
-            return len(parts) == 7 and (parts[6] == "ScreenMoorMirrorTest.java" or parts[6].startswith("MirrorWindow") or parts[6].startswith("SideToolbar"))
+            return len(parts) == 7 and (parts[6] in {
+                "ScreenMoorMirrorTest.java", "MirrorFileDropTest.java", "MirrorTransferInteractionTest.java"
+            } or parts[6].startswith(("MirrorWindow", "SideToolbar")))
         return True
     if path.startswith("src/main/resources/"):
         return path in {"src/main/resources/icon.png", "src/main/resources/pura-log.xml",
@@ -92,21 +103,21 @@ def allowed(path: str) -> bool:
     return False
 
 
-def entries() -> dict[str, tuple[str, int]]:
+def entries(revision: str) -> dict[str, tuple[str, int, int]]:
     found = {}
-    for row in git("ls-tree", "-r", "--long", "-z", "HEAD").split(b"\0"):
+    for row in git("ls-tree", "-r", "--long", "-z", revision).split(b"\0"):
         if not row:
             continue
         metadata, raw_name = row.split(b"\t", 1)
         name = raw_name.decode("utf-8")
         if not allowed(name):
-            continue
+            raise ValueError(f"unreviewed tracked file: {name}")
         mode, kind, oid, length = metadata.decode("ascii").split()
         if mode not in {"100644", "100755"} or kind != "blob":
             raise ValueError(f"non-regular source entry: {name}")
         if int(length) > (30_000_000 if name.startswith("docs/media/") else 1_000_000):
             raise ValueError(f"source entry exceeds size cap: {name}")
-        found[name] = (oid, int(length))
+        found[name] = (oid, int(length), int(mode, 8))
     missing = REQUIRED - found.keys()
     missing.update("docs/media/" + file for file in MEDIA if "docs/media/" + file not in found)
     if missing:
@@ -132,41 +143,57 @@ def audit(name: str, data: bytes) -> list[str]:
     return issues
 
 
+def checked_blob(name: str, entry: tuple[str, int, int]) -> bytes:
+    oid, length, _ = entry
+    data = git("cat-file", "blob", oid)
+    issues = audit(name, data)
+    if len(data) != length:
+        issues.append("blob size mismatch")
+    if (name == "LICENSE" and b"taxiao" not in data) or (
+        name == "README.md" and b"taxiao213/uniscrcpy" not in data
+    ):
+        issues.append("missing upstream attribution")
+    if issues:
+        raise ValueError(f"{name}: " + ", ".join(issues))
+    return data
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, help="new .zip inside this project's target directory")
+    options = parser.add_mutually_exclusive_group()
+    options.add_argument("--check", action="store_true", help="audit HEAD without writing an archive")
+    options.add_argument("--output", type=Path, help="new .zip directly inside target")
     args = parser.parse_args()
-    revision = git("rev-parse", "--short=12", "HEAD").decode().strip()
-    destination = (args.output or TARGET / f"ScreenMoor-source-{revision}.zip").resolve()
-    TARGET.mkdir(exist_ok=True)
-    if destination.parent != TARGET.resolve() or destination.suffix != ".zip":
-        parser.error("output must be a .zip directly inside this project's target directory")
-    if destination.exists():
+    # Pin once so another checkout or commit cannot change the selected tree mid-export.
+    commit = git("rev-parse", "--verify", "HEAD^{commit}").decode().strip()
+    revision = commit[:12]
+    selected = entries(commit)
+    if args.check:
+        for name, entry in selected.items():
+            checked_blob(name, entry)
+        print(f"Source audit passed for {len(selected)} files at {revision}")
+        return 0
+
+    destination = (args.output or TARGET / f"ScreenMoor-source-{revision}.zip").absolute()
+    if TARGET.is_symlink() or destination.parent != TARGET or destination.suffix != ".zip":
+        parser.error("output must be a .zip directly inside the local target directory")
+    if destination.exists() or destination.is_symlink():
         parser.error("refusing to overwrite an existing archive")
-    selected = entries()
-    blobs = {name: git("cat-file", "blob", oid) for name, (oid, _) in selected.items()}
-    issues = []
-    for name, content in blobs.items():
-        issues.extend(f"{name}: {reason}" for reason in audit(name, content))
-        if len(content) != selected[name][1]:
-            issues.append(f"{name}: HEAD blob size mismatch")
-    if b"taxiao" not in blobs["LICENSE"] or b"taxiao213/uniscrcpy" not in blobs["README.md"]:
-        issues.append("upstream Apache authorship must remain in LICENSE and README.md")
-    if issues:
-        print("Source audit blocked local archive. Review HEAD and retry:", file=sys.stderr)
-        for item in issues:
-            print("  " + item, file=sys.stderr)
-        return 1
-    with zipfile.ZipFile(destination, "x", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
-        for name in sorted(blobs):
-            info = zipfile.ZipInfo(f"ScreenMoor-source-{revision}/{name}", (1980, 1, 1, 0, 0, 0))
-            info.compress_type = zipfile.ZIP_DEFLATED
-            info.external_attr = (0o100755 if name.startswith("scripts/") and name.endswith((".sh", ".py")) else 0o100644) << 16
-            archive.writestr(info, blobs[name], compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
-    with zipfile.ZipFile(destination) as archive:
-        names = archive.namelist()
-        if len(names) != len(selected) or any("/.git/" in path or "/target/" in path for path in names):
-            raise ValueError("archive manifest check failed")
+    TARGET.mkdir(exist_ok=True)
+    prefix = f"ScreenMoor-source-{revision}/"
+    with tempfile.TemporaryDirectory(dir=TARGET) as staging:
+        candidate = Path(staging) / "source.zip"
+        with zipfile.ZipFile(candidate, "x") as archive:
+            for name in sorted(selected):
+                info = zipfile.ZipInfo(prefix + name, (1980, 1, 1, 0, 0, 0))
+                info.external_attr = selected[name][2] << 16
+                archive.writestr(info, checked_blob(name, selected[name]),
+                                 compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
+        with zipfile.ZipFile(candidate) as archive:
+            if archive.namelist() != [prefix + name for name in sorted(selected)] or archive.testzip():
+                raise ValueError("archive manifest or integrity check failed")
+        # Publish the verified file locally without overwriting an existing destination.
+        os.link(candidate, destination)
     print(f"Local source candidate: {destination} ({len(selected)} HEAD files, {revision})")
     return 0
 
@@ -174,5 +201,5 @@ def main() -> int:
 if __name__ == "__main__":
     try:
         raise SystemExit(main())
-    except (subprocess.CalledProcessError, ValueError) as error:
+    except (OSError, subprocess.CalledProcessError, ValueError) as error:
         raise SystemExit(str(error))
