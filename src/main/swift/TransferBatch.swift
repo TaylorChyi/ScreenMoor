@@ -33,6 +33,7 @@ final class TransferBatch {
     private(set) var finished = false
     var remaining: Int { total - processed }
     var succeeded: Int { processed - failures.count }
+    var complete: Bool { finished && total > 0 && succeeded == total }
     var canCancel: Bool { !finished && !stopping && remaining > 1 }
 
     init(total: Int, destination: URL? = nil) {
@@ -76,12 +77,13 @@ struct TransferShelf: View {
     @State private var details = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.workspaceMotionActive) private var motionActive
+    private var animate: Bool { motionActive && !reduceMotion }
 
     var body: some View {
         HStack(spacing: 12) {
             if batch.finished {
                 let failed = batch.failures.count
-                let ok = failed == 0 && batch.remaining == 0
+                let ok = batch.complete
                 Image(systemName: ok ? "checkmark.circle.fill" : batch.succeeded > 0 ? "exclamationmark.circle.fill" : "xmark.circle.fill")
                     .foregroundStyle(ok ? ink.green : .orange)
                     .transition(.scale(scale: 0.65).combined(with: .opacity))
@@ -120,18 +122,29 @@ struct TransferShelf: View {
                     Label(ui("关闭", "Dismiss"), systemImage: "xmark").labelStyle(.iconOnly)
                 }.buttonStyle(.plain)
             } else {
-                ProgressView(value: Double(batch.processed), total: Double(max(1, batch.total)))
-                    .progressViewStyle(.linear).frame(minWidth: 56, maxWidth: 155)
-                Text(ui("正在传输 \(batch.processed + 1)/\(batch.total) 项", "Transferring \(batch.processed + 1) of \(batch.total)"))
+                let current = min(batch.processed + 1, batch.total)
+                ResourceGaugeFill(fraction: Double(batch.processed) / Double(max(1, batch.total)),
+                                  tint: ink.blue, track: ink.line)
+                    .frame(minWidth: 56, maxWidth: 155).frame(height: 5)
+                    .accessibilityHidden(true)
+                    .transition(.scale(scale: 0.1, anchor: .leading).combined(with: .opacity))
+                Text(ui("正在传输 \(current)/\(batch.total) 项", "Transferring \(current) of \(batch.total)"))
+                    .contentTransition(animate ? .numericText(countsDown: false) : .identity)
+                    .animation(animate ? .easeOut(duration: 0.18) : nil, value: current)
+                    .accessibilityValue(ui("已处理 \(batch.processed) 项", "\(batch.processed) processed"))
                 Spacer(minLength: 0)
                 if batch.stopping {
                     Text(ui("当前项完成后停止", "Stopping after this item"))
                 } else if batch.canCancel {
-                    Button(ui("取消剩余 \(batch.remaining - 1) 项", "Cancel remaining \(batch.remaining - 1)")) { batch.cancel() }
+                    Button { batch.cancel() } label: {
+                        Text(ui("取消剩余 \(batch.remaining - 1) 项", "Cancel remaining \(batch.remaining - 1)"))
+                            .contentTransition(animate ? .numericText(countsDown: true) : .identity)
+                            .animation(animate ? .easeOut(duration: 0.18) : nil, value: batch.remaining)
+                    }
                 }
             }
         }
-        .animation(reduceMotion || !motionActive ? nil : .easeOut(duration: 0.22), value: batch.finished)
+        .animation(animate ? .easeOut(duration: 0.22) : nil, value: batch.finished)
         .font(.callout).monospacedDigit().controlSize(.small)
         .padding(.horizontal, 24).padding(.vertical, 10).background(ink.side)
     }

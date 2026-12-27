@@ -1,6 +1,8 @@
 package com.uniscrcpy.ui;
 
 import javafx.animation.PauseTransition;
+import javafx.animation.FadeTransition;
+import javafx.animation.ScaleTransition;
 import javafx.beans.InvalidationListener;
 import javafx.css.PseudoClass;
 import javafx.scene.Cursor;
@@ -46,6 +48,10 @@ final class ScreenMoorMirror extends VBox {
     private static final int END_INSET = 16; // transparent shadow margin beyond the track
     private final StackPane strip = new StackPane();
     private final Popup toolbar = new Popup();
+    private final FadeTransition toolbarFade = new FadeTransition(Duration.millis(85), strip);
+    private final PauseTransition shotReset = new PauseTransition(Duration.millis(750));
+    private ScaleTransition pinPress;
+    private ScaleTransition shutter;
     private final PauseTransition dismiss = new PauseTransition(Duration.millis(500));
     private final InvalidationListener moved = ignored -> followWindow();
     private final javafx.beans.value.ChangeListener<Boolean> focusChanged = (o, old, focused) -> {
@@ -54,6 +60,7 @@ final class ScreenMoorMirror extends VBox {
     private Window owner;
     private boolean overStrip;
     private boolean atEdge;
+    private boolean fadingOut;
     private final GridPane bar = new GridPane(4, 4);
     private final Region divider = new Region();
     private Side dock = Side.TOP;
@@ -69,6 +76,7 @@ final class ScreenMoorMirror extends VBox {
     private static final String RECENT = "M3 12 V4 Q3 2 5 2 H14 M8 6 H17 Q19 6 19 8 V16 Q19 18 17 18 H8 Q6 18 6 16 V8 Q6 6 8 6Z";
     private static final String PIN = "M5 2 H15 L13 4 V9 L16 12 V13 H4 V12 L7 9 V4 Z M10 13 V18";
     private static final String CAMERA = "M3 6 H6 L8 3 H12 L14 6 H17 Q19 6 19 8 V15 Q19 17 17 17 H3 Q1 17 1 15 V8 Q1 6 3 6 Z M13.5 11 A3.5 3.5 0 1 1 6.5 11 A3.5 3.5 0 1 1 13.5 11 Z";
+    private static final String CHECK = "M3 10 L8 15 L17 5";
     private static final String ROTATE = "M3 8 A7.5 7.5 0 1 1 4 15 M3 3 V8 H8";
     private static final String PASTE = "M7 4 H5 Q3 4 3 6 V16 Q3 18 5 18 H15 Q17 18 17 16 V6 Q17 4 15 4 H13 M7 2 H13 V6 H7 Z M7 10 H13 M7 14 H11";
     private static final String MORE = "M3 10 h0.1 M10 10 h0.1 M17 10 h0.1";
@@ -186,6 +194,8 @@ final class ScreenMoorMirror extends VBox {
     private final List<Button> controls;
     private final Button more;
     private final Button pin;
+    final Button shot;
+    private final Node cameraGlyph;
     private final Button rotate;
     private final Button paste;
     private final List<Runnable> toolLabels = new java.util.ArrayList<>();
@@ -234,7 +244,14 @@ final class ScreenMoorMirror extends VBox {
         divider.getStyleClass().add("tool-divider");
         pin = tool("mirror.pin", PIN, actions.onToggleTop());
         pin.setId("pin");
-        var shot = tool("st.shot", CAMERA, actions.onScreenshot());
+        pin.setOnAction(e -> {
+            pressPin();
+            actions.onToggleTop().run();
+        });
+        shot = tool("st.shot", CAMERA, actions.onScreenshot());
+        shot.setId("shot");
+        cameraGlyph = shot.getGraphic();
+        shotReset.setOnFinished(e -> shot.setGraphic(cameraGlyph));
         rotate = tool("st.rotate", ROTATE, actions.onRotate());
         paste = tool("mirror.paste", PASTE, actions.onPaste());
         controls = List.of(tool("st.back", BACK, actions.onBack()), tool("st.home", HOME, actions.onHome()),
@@ -281,6 +298,7 @@ final class ScreenMoorMirror extends VBox {
             atEdge = false;
             overStrip = true;
             dismiss.stop();
+            if (fadingOut) revealToolbar();
         });
         strip.setOnMouseExited(e -> {
             overStrip = false;
@@ -288,6 +306,7 @@ final class ScreenMoorMirror extends VBox {
         });
         menu.setOnShowing(e -> {
             dismiss.stop();
+            if (fadingOut) revealToolbar();
             statsDots.active(!placeholder.isVisible() && latestStats == null);
         });
         menu.setOnHidden(e -> {
@@ -356,7 +375,10 @@ final class ScreenMoorMirror extends VBox {
 
     private void showToolbar() {
         dismiss.stop();
-        if (owner != null) return;
+        if (owner != null) {
+            if (fadingOut) revealToolbar();
+            return;
+        }
         owner = getScene().getWindow();
         refreshPin();
         toolbar.getContent().add(strip);
@@ -367,6 +389,31 @@ final class ScreenMoorMirror extends VBox {
         owner.widthProperty().addListener(moved);
         owner.heightProperty().addListener(moved);
         owner.focusedProperty().addListener(focusChanged);
+        if (motionAllowed()) {
+            strip.setOpacity(0);
+            revealToolbar();
+        } else strip.setOpacity(1);
+    }
+
+    private static boolean reducedMotion() {
+        return Boolean.parseBoolean(System.getenv("SCREENMOOR_REDUCE_MOTION"));
+    }
+
+    private boolean motionAllowed() {
+        return !reducedMotion() && owner != null && owner.isFocused();
+    }
+
+    private void revealToolbar() {
+        toolbarFade.stop();
+        toolbarFade.setOnFinished(null);
+        fadingOut = false;
+        if (!motionAllowed()) {
+            strip.setOpacity(1);
+            return;
+        }
+        toolbarFade.setFromValue(strip.getOpacity());
+        toolbarFade.setToValue(1);
+        toolbarFade.playFromStart();
     }
 
     private static Rectangle2D desktop(Window owner) {
@@ -523,6 +570,27 @@ final class ScreenMoorMirror extends VBox {
 
     private void hideToolbar() {
         if (owner == null) return;
+        if (motionAllowed() && toolbar.isShowing() && strip.getOpacity() > 0.02) {
+            toolbarFade.stop();
+            fadingOut = true;
+            toolbarFade.setFromValue(strip.getOpacity());
+            toolbarFade.setToValue(0);
+            toolbarFade.setOnFinished(e -> closeToolbar());
+            toolbarFade.playFromStart();
+            return;
+        }
+        closeToolbar();
+    }
+
+    private void closeToolbar() {
+        if (owner == null) return;
+        toolbarFade.stop();
+        toolbarFade.setOnFinished(null);
+        fadingOut = false;
+        if (pinPress != null) pinPress.stop();
+        pin.getGraphic().setScaleX(1);
+        pin.getGraphic().setScaleY(1);
+        resetShot();
         owner.xProperty().removeListener(moved);
         owner.yProperty().removeListener(moved);
         owner.widthProperty().removeListener(moved);
@@ -534,6 +602,7 @@ final class ScreenMoorMirror extends VBox {
         toolbar.hide();
         titleBar.accept(false);
         toolbar.getContent().clear();
+        strip.setOpacity(1);
         grab = null;
         sliding = false;
         strip.setCursor(Cursor.OPEN_HAND);
@@ -572,6 +641,50 @@ final class ScreenMoorMirror extends VBox {
     void refreshPin() {
         pin.pseudoClassStateChanged(PseudoClass.getPseudoClass("pinned"), actions.topState().getAsBoolean());
         toolLabels.forEach(Runnable::run);
+    }
+
+    private void pressPin() {
+        if (pinPress != null) pinPress.stop();
+        var glyph = pin.getGraphic();
+        glyph.setScaleX(1);
+        glyph.setScaleY(1);
+        if (!motionAllowed() || !toolbar.isShowing()) return;
+        pinPress = new ScaleTransition(Duration.millis(170), glyph);
+        pinPress.setFromX(0.78);
+        pinPress.setFromY(0.78);
+        pinPress.setToX(1);
+        pinPress.setToY(1);
+        pinPress.playFromStart();
+    }
+
+    private void resetShot() {
+        shotReset.stop();
+        if (shutter != null) shutter.stop();
+        cameraGlyph.setScaleX(1);
+        cameraGlyph.setScaleY(1);
+        shot.setGraphic(cameraGlyph);
+    }
+
+    private void shotSaving() {
+        resetShot();
+        if (!motionAllowed() || !toolbar.isShowing()) return;
+        shutter = new ScaleTransition(Duration.millis(180), cameraGlyph);
+        shutter.setFromX(0.62);
+        shutter.setFromY(0.62);
+        shutter.setToX(1);
+        shutter.setToY(1);
+        shutter.playFromStart();
+    }
+
+    private void shotSaved() {
+        resetShot();
+        if (owner == null || !toolbar.isShowing()) return;
+        var check = new SVGPath();
+        check.setContent(CHECK);
+        check.getStyleClass().add("glyph");
+        check.setStyle("-fx-stroke: -live; -fx-stroke-width: 2.5;");
+        shot.setGraphic(check);
+        shotReset.playFromStart();
     }
 
     private void toggleMenu() {
@@ -693,6 +806,7 @@ final class ScreenMoorMirror extends VBox {
     private void clearNotice() {
         timeout.stop();
         noticeDots.active(false);
+        resetShot();
         toast.setVisible(false);
     }
 
@@ -702,6 +816,9 @@ final class ScreenMoorMirror extends VBox {
             case "mw.startFail" -> waiting("mirror.start");
             default -> {
                 timeout.stop();
+                if (key.equals("mw.shotSaving")) shotSaving();
+                else if (key.equals("mw.shotSaved")) shotSaved();
+                else if (key.equals("mw.shotFail")) resetShot();
                 boolean saving = key.equals("mw.shotSaving");
                 noticeDots.active(saving || key.equals("mw.rotateSent") || key.equals("mw.connecting"));
                 toast.setText(message);
@@ -736,6 +853,6 @@ final class ScreenMoorMirror extends VBox {
         sketch.stop();
         clearNotice();
         statsDots.active(false);
-        hideToolbar();
+        closeToolbar();
     }
 }

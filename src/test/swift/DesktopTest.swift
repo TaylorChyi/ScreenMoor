@@ -83,6 +83,15 @@ enum DesktopTest {
         let ratios: [Int: CGFloat] = [0: 2, 1: 0.6, 2: 1, 3: 1.5, 12: 10, 90: 0.1, 209: 2]
         let gallery = GalleryLayout(width: 793, count: 210, ratios: ratios)
         let frames = gallery.frames
+        let viewport = CGSize(width: 793, height: 537)
+        let scrollY = frames[209].midY - 240
+        let origin = gallery.previewOrigin(209, viewport: viewport, scrollY: scrollY)!
+        precondition(origin.offset.width == frames[209].midX - viewport.width / 2)
+        precondition(origin.offset.height == 240 - viewport.height / 2)
+        precondition(origin.scale == frames[209].height / viewport.height)
+        precondition(gallery.previewOrigin(0, viewport: viewport, scrollY: scrollY) == nil)
+        precondition(gallery.previewOrigin(210, viewport: viewport, scrollY: 0) == nil)
+        precondition(gallery.previewOrigin(0, viewport: .zero, scrollY: 0) == nil)
         precondition(frames.prefix(4).allSatisfy { $0.minY == 0 })
         precondition(frames[4].minX == frames[1].minX && frames[4].minY < frames[0].maxY)
         precondition(frames[4].minY > frames[1].maxY)
@@ -214,6 +223,13 @@ enum DesktopTest {
     @MainActor private static func checkInteractionFlows() async throws {
         let model = DesktopModel()
         var state = PhoneStatus()
+        for (summary, added) in [("正在检查手机图库", 0), ("正在同步到 Apple 照片 · 11 / 15 · 新增 3", 3),
+                                 ("新增 0 项 · 已有 158 项", 0), ("新增 12 项 · 已有 5 项", 12),
+                                 ("已暂停 · 新增 9 项", 0)] {
+            state.photos = summary
+            precondition(state.newPhotoCount == added)
+        }
+        state.photos = ""
         state.session = 5
         state.online = true
         state.supported = true
@@ -257,6 +273,14 @@ enum DesktopTest {
         precondition(model.galleryVisit.assets.isEmpty && model.fileVisit.history.current.folder.isEmpty)
         let batch = TransferBatch(total: 100)
         let success = TransferReceipt(succeeded: 1, total: 1, lastError: "", cancelled: false)
+        for count in [0, 3] {
+            let all = TransferBatch(total: count)
+            await all.perform(isCurrent: { true }, name: String.init) { _ in
+                precondition(!all.complete)
+                return success
+            }
+            precondition(all.complete == (count > 0))
+        }
         await batch.perform(isCurrent: { true }, name: String.init) { index in
             if index == 16 { throw DesktopError("offline") }
             if [2, 75].contains(index) { return TransferReceipt(succeeded: 0, total: 1, lastError: "conflict", cancelled: false) }
@@ -292,6 +316,7 @@ enum DesktopTest {
             return success
         }
         precondition(unplug.processed == 5 && unplug.finished)
+        precondition(!batch.complete && !cancel.complete && !unplug.complete)
         print("Session navigation, gallery promises, refresh, partial transfer and safe cancellation PASS")
     }
 
@@ -578,6 +603,7 @@ enum DesktopTest {
             print("Video poster PASS", frame.width, frame.height)
         }
         await checkPreviews()
+        try await checkMoviePaging()
         try await checkImportedPreviews()
         precondition(m.shutdown {} == true)
         print("ScreenMoor desktop, USB attachment, session isolation and ImageIO: PASS")
@@ -691,6 +717,26 @@ enum DesktopTest {
         model.attachment(0)
         precondition(model.importedPreviews is ImportedPreviews)
         print("Local tile, full preview over USB, mismatch fallback and disconnect PASS")
+    }
+
+    @MainActor private static func checkMoviePaging() async throws {
+        let model = DesktopModel()
+        var active = 0, peak = 0, reads = 0
+        let clips = (0..<8).map { MediaAsset(album: "A", name: "clip\($0).mp4", video: true, size: 1, modified: 1) }
+        let jobs = (clips + [clips[0]]).map { clip in
+            Task {
+                try await model.movie(clip) { _ in
+                    active += 1
+                    reads += 1
+                    peak = max(active, peak)
+                    defer { active -= 1 }
+                    try await Task.sleep(for: .milliseconds(15))
+                }
+            }
+        }
+        for job in jobs { _ = try await job.value }
+        precondition(peak == 4 && active == 0 && reads == clips.count)
+        print("Video paging under load and shared preview reads PASS")
     }
 
     @MainActor private static func checkPreviews() async {

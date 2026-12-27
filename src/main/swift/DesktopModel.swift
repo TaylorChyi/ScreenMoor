@@ -233,6 +233,14 @@ struct PhoneStatus: Codable, Equatable {
         if photos.contains("已暂停") { return ui("继续同步", "Resume Sync") }
         return ui("同步到照片", "Sync to Photos")
     }
+    // PhotoSync reports both a scan index and the actual number of additions.
+    // The scan index and the existing album size must never trigger the animation.
+    var newPhotoCount: Int {
+        guard photos.hasPrefix("新增 ") || photos.hasPrefix("正在同步到 Apple 照片"),
+              let label = photos.range(of: "新增 ") else { return 0 }
+        return Int(photos[label.upperBound...].prefix(while: \.isNumber)) ?? 0
+    }
+
     var syncSummary: String {
         if photos.hasPrefix("请配置") { return ui("请检查系统照片图库路径或外置硬盘", "Check the system photo library path or external drive") }
         if photos.hasPrefix("请在系统设置") { return ui("请在系统设置中允许完全访问照片", "Allow full Photos access in System Settings") }
@@ -959,24 +967,34 @@ final class DesktopModel: ObservableObject {
     private var loadingMovies: [String: Task<FilePreview, Error>] = [:]
 
     func movie(_ asset: MediaAsset) async throws -> FilePreview {
+        try await movie(asset) { url in
+            let _: Bool = try await self.query(Request(op: "preview", items: [.init(asset)], destination: url.path))
+        }
+    }
+
+    func movie(_ asset: MediaAsset, read: @escaping @MainActor (URL) async throws -> Void) async throws -> FilePreview {
         guard asset.video, asset.canPreview else { throw CancellationError() }
         let session = cacheID
-        if let cached = movies.first(where: { $0.0 == asset.id }) { return cached.1 }
-        if let task = loadingMovies[asset.id] { return try await task.value }
-        guard loadingMovies.count < 4 else {
-            throw DesktopError(ui("正在读取其他视频，请稍后重试", "Other videos are loading. Try again shortly."))
+        // Three poster reads and a player can be in flight during a page turn.
+        // Wait on an existing read instead of treating a busy queue as a broken video.
+        while true {
+            guard !Task.isCancelled, session == cacheID else { throw CancellationError() }
+            if let cached = movies.first(where: { $0.0 == asset.id }) { return cached.1 }
+            if let task = loadingMovies[asset.id] { return try await task.value }
+            guard loadingMovies.count >= 4, let pending = loadingMovies.values.first else { break }
+            _ = await pending.result
         }
         let task = Task {
+            defer { if session == cacheID { loadingMovies[asset.id] = nil } }
             let file = try FilePreview(PhoneFile(name: "preview." + (asset.name as NSString).pathExtension,
                                                  directory: false, size: asset.size))
-            let _: Bool = try await query(Request(op: "preview", items: [.init(asset)], destination: file.url.path))
+            try await read(file.url)
             guard session == cacheID else { throw CancellationError() }
             if movies.count == 2 { movies.removeFirst() }
             movies.append((asset.id, file))
             return file
         }
         loadingMovies[asset.id] = task
-        defer { if session == cacheID { loadingMovies[asset.id] = nil } }
         return try await task.value
     }
 

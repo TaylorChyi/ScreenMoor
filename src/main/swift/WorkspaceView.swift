@@ -306,8 +306,22 @@ struct LoadingBrowser: PreferenceKey {
     }
 }
 
+private struct SidebarHighlight: View {
+    let namespace: Namespace.ID
+    let selected: Bool
+    var body: some View {
+        if selected {
+            RoundedRectangle(cornerRadius: 7)
+                .fill(Color.primary.opacity(0.065))
+                .matchedGeometryEffect(id: "selection", in: namespace)
+                .allowsHitTesting(false)
+        }
+    }
+}
+
 struct SidebarItem: View {
     let item: Page
+    let namespace: Namespace.ID
     let selected: Bool
     let available: Bool
     let loading: Bool
@@ -347,8 +361,9 @@ struct SidebarItem: View {
                 .padding(.trailing, 5)
             }
         }
-        .background(ink.text.opacity(hovering && available ? 0.085 : selected ? 0.063 : 0),
+        .background(ink.text.opacity(hovering && available ? (selected ? 0.025 : 0.085) : 0),
                     in: RoundedRectangle(cornerRadius: 7))
+        .background { SidebarHighlight(namespace: namespace, selected: selected) }
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
         .disabled(!available)
@@ -487,6 +502,7 @@ struct Sketch: View {
 
 private struct SidebarPreferences: View {
     @ObservedObject var model: DesktopModel
+    let namespace: Namespace.ID
     @Bindable private var settings = InterfaceSettings.shared
     @Environment(\.colorScheme) private var scheme
 
@@ -504,7 +520,8 @@ private struct SidebarPreferences: View {
                 row("questionmark.circle", ui("帮助", "Help"))
                     .foregroundStyle(model.showingHelp ? ink.text : ink.muted)
             }
-            .buttonStyle(HoverRow(selected: model.showingHelp))
+            .buttonStyle(HoverRow())
+            .background { SidebarHighlight(namespace: namespace, selected: model.showingHelp) }
             .accessibilityAddTraits(model.showingHelp ? .isSelected : [])
             ink.line.frame(height: 1).padding(.horizontal, 10).padding(.vertical, 5)
             MenuTrigger(title: ui("语言", "Language"), width: 166) {
@@ -576,21 +593,43 @@ struct WorkspaceBrand: View {
 struct PhotoSyncRow: View {
     @ObservedObject var model: DesktopModel
     let ink: Ink
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.workspaceMotionActive) private var motionActive
+
+    @ViewBuilder private var syncIcon: some View {
+        if model.status.syncing {
+            let icon = Image(systemName: "arrow.triangle.2.circlepath")
+            if motionActive && !reduceMotion {
+                TimelineView(.animation(minimumInterval: 1.0 / 20)) { tick in
+                    let t = tick.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.6)
+                    icon.rotationEffect(.degrees(360 * t / 1.6))
+                }
+            } else {
+                icon
+            }
+        } else {
+            Image(systemName: "photo.on.rectangle")
+        }
+    }
 
     var body: some View {
         let phone = model.status
+        let added = phone.newPhotoCount
+        let animate = motionActive && !reduceMotion && added > 0
         HStack(spacing: 12) {
-            Image(systemName: "photo.on.rectangle").foregroundStyle(ink.muted).frame(width: 20)
+            syncIcon.foregroundStyle(ink.muted).frame(width: 20).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 7) {
                     Text(ui("Apple 照片 · 全部相册", "Apple Photos · All albums")).fontWeight(.medium)
-                    if phone.syncing { ActivityDots() }
-                    else if !phone.checked.isEmpty {
+                    if !phone.syncing && !phone.checked.isEmpty {
                         Text(phone.checked).font(.caption).foregroundStyle(ink.muted)
                     }
                 }
                 Text(phone.syncing ? model.syncProgress : phone.syncSummary)
                     .font(.callout).foregroundStyle(ink.muted).lineLimit(2).truncationMode(.tail)
+                    .monospacedDigit()
+                    .contentTransition(animate ? .numericText(value: Double(added)) : .identity)
+                    .animation(animate ? .easeOut(duration: 0.24) : nil, value: added)
                     .help(phone.galleryImportHint)
             }
             Spacer(minLength: 0)
@@ -603,6 +642,7 @@ struct PhotoSyncRow: View {
 }
 
 struct WorkspaceView: View {
+    @Namespace private var selection
     private var refreshID: UUID { model.refreshID }
     @State private var loadingBrowser: Page?
     @ObservedObject var model: DesktopModel
@@ -632,8 +672,9 @@ struct WorkspaceView: View {
     var body: some View {
         HStack(spacing: 0) {
             if model.sidebar {
-                sidebar.frame(width: 214).background(ink.side)
-                ink.line.frame(width: 1)
+                sidebar.frame(width: 214).padding(.trailing, 1).background(ink.side)
+                    .overlay(alignment: .trailing) { ink.line.frame(width: 1) }
+                    .transition(.move(edge: .leading).combined(with: .opacity))
             }
             VStack(spacing: 0) {
                 Group {
@@ -687,6 +728,7 @@ struct WorkspaceView: View {
                 }
             }
         }
+        .animation(motionActive && !reduceMotion ? .smooth(duration: 0.24) : nil, value: model.sidebar)
         .menuLayer()
         .environment(\.workspaceMotionActive, motionActive)
         .environment(\.locale, Locale(identifier: InterfaceSettings.shared.effectiveLanguage.rawValue))
@@ -701,7 +743,7 @@ struct WorkspaceView: View {
             Text(ui("工作区", "Workspace")).font(.system(size: 12, weight: .medium)).foregroundStyle(ink.muted)
                 .padding(.leading, 12).padding(.bottom, 6)
             ForEach(Page.allCases, id: \.self) { item in
-                SidebarItem(item: item, selected: !model.showingHelp && model.page == item, available: item == .overview || phone.online,
+                SidebarItem(item: item, namespace: selection, selected: !model.showingHelp && model.page == item, available: item == .overview || phone.online,
                             loading: item == .overview ? model.updatingOverview : loadingBrowser == item,
                             hint: refreshHint(item)) {
                     model.selectPage(item)
@@ -711,8 +753,14 @@ struct WorkspaceView: View {
                 }
             }
             Spacer(minLength: 8)
-            SidebarPreferences(model: model).padding(.bottom, 14)
+                .frame(maxWidth: .infinity)
+                .overlay(alignment: .bottom) {
+                    SidebarCat(model: model, ink: ink).padding(.bottom, 6)
+                }
+            SidebarPreferences(model: model, namespace: selection).padding(.bottom, 14)
         }.padding(.horizontal, 11)
+        .animation(motionActive && !reduceMotion ? .smooth(duration: 0.22) : nil,
+                   value: model.showingHelp ? nil : model.page)
     }
 
     private func devicePage<Actions: View, Content: View>(
@@ -1127,7 +1175,7 @@ struct WorkspaceView: View {
     }
 }
 
-private struct ResourceGaugeFill: View {
+struct ResourceGaugeFill: View {
     let fraction: Double
     let tint: Color
     let track: Color

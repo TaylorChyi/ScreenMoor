@@ -129,6 +129,7 @@ public final class MirrorCapture {
         move(pane.display, height / 2);
         if (visibleBar() != null) throw new AssertionError("Toolbar shown in centre");
         move(pane.display, 3);
+        waitForPaint(); // Let the floating toolbar finish its reveal before the still capture.
         var bar = visibleBar();
         if (bar == null || !(bar.getScene().getWindow() instanceof Popup popup))
             throw new AssertionError("Missing external toolbar");
@@ -308,7 +309,7 @@ public final class MirrorCapture {
         node.fireEvent(pointer(node, MouseEvent.MOUSE_MOVED, y));
     }
 
-    private static void waitForDismiss() { waitMillis(600); }
+    private static void waitForDismiss() { waitMillis(700); }
 
     private static void waitForPaint() { waitMillis(100); }
 

@@ -186,6 +186,16 @@ struct GalleryLayout {
         height = max(0, bottoms.max()! - gap)
     }
 
+    // Work in viewport coordinates. Paging can take the preview beyond
+    // the visible rows; in that case fade without moving the scroll position.
+    func previewOrigin(_ index: Int, viewport: CGSize, scrollY: CGFloat) -> (scale: CGFloat, offset: CGSize)? {
+        guard frames.indices.contains(index), viewport.width > 0, viewport.height > 0 else { return nil }
+        let tile = frames[index].offsetBy(dx: 0, dy: -scrollY)
+        guard CGRect(origin: .zero, size: viewport).intersects(tile) else { return nil }
+        return (min(1, max(tile.width / viewport.width, tile.height / viewport.height)),
+                CGSize(width: tile.midX - viewport.width / 2, height: tile.midY - viewport.height / 2))
+    }
+
     // Only nearby tiles may request originals over USB. Origins are ordered by
     // height, so a jump down a large library can skip all preceding rows.
     func visibleIndices(in range: ClosedRange<CGFloat>) -> [Int] {
@@ -279,7 +289,6 @@ final class GalleryPosition {
 
 private struct GalleryWaterfall: View {
     let model: DesktopModel
-    let animatePreviews: Bool
     let assets: [MediaAsset]
     let zoom: Int
     let selection: GallerySelection
@@ -288,13 +297,19 @@ private struct GalleryWaterfall: View {
     let deselect: () -> Void
     let position: GalleryPosition
     let drag: (Int) -> [NSFilePromiseProvider]
+    let preview: Int?
+    let direction: Int
+    let closePreview: () -> Void
+    @Environment(\.workspaceMotionActive) private var motionActive
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var animate: Bool { motionActive && !reduceMotion }
     @State private var ratios: [Int: CGFloat] = [:]
 
     var body: some View {
         GeometryReader { bounds in
             let layout = GalleryLayout(width: bounds.size.width, count: assets.count, ratios: ratios.isEmpty ? position.ratios : ratios, zoom: zoom)
             GalleryViewport(layout: layout, height: bounds.size.height, cursor: reveal, position: position, deselect: deselect) { index in
-                GalleryTile(model: model, asset: assets[index], animate: animatePreviews,
+                GalleryTile(model: model, asset: assets[index], animate: motionActive && preview == nil,
                             selected: selection.indices.contains(index),
                             click: { click(index, $0, $1) }, measured: { size in
                     guard size.width > 0, size.height > 0 else { return }
@@ -303,8 +318,42 @@ private struct GalleryWaterfall: View {
                     if ratios[index] != ratio { ratios[index] = ratio }
                 }, drag: { drag(index) })
             }
+            .opacity(preview == nil ? 1 : 0)
+            .allowsHitTesting(preview == nil)
+            .accessibilityHidden(preview != nil)
+            .overlay {
+                if let preview {
+                    ZStack {
+                        GalleryPreview(model: model, asset: assets[preview])
+                            .id(assets[preview].id)
+                            .transition(pageTransition)
+                    }
+                    .animation(animate ? .easeOut(duration: 0.18) : nil, value: preview)
+                    .onTapGesture(count: 2, perform: closePreview)
+                    .transition(zoomTransition(preview, layout: layout, size: bounds.size))
+                    .padding(.bottom, 24)
+                }
+            }
+            .clipped()
+            .animation(animate ? .easeInOut(duration: 0.26) : nil, value: preview != nil)
             .onDisappear { if !ratios.isEmpty { position.ratios = ratios } }
         }
+    }
+
+    private var pageTransition: AnyTransition {
+        guard animate, direction != 0 else { return .identity }
+        let travel = CGFloat(direction) * 52
+        return .asymmetric(insertion: .offset(x: travel).combined(with: .opacity),
+                           removal: .offset(x: -travel).combined(with: .opacity))
+    }
+
+    private func zoomTransition(_ index: Int, layout: GalleryLayout, size: CGSize) -> AnyTransition {
+        guard animate else { return .identity }
+        let viewport = CGSize(width: size.width, height: size.height - 24)
+        guard let origin = layout.previewOrigin(index, viewport: viewport, scrollY: position.offset) else {
+            return .opacity
+        }
+        return .scale(scale: origin.scale).combined(with: .offset(origin.offset)).combined(with: .opacity)
     }
 }
 
@@ -513,10 +562,12 @@ private struct PreviewIcon: View {
 
 private struct GalleryTile: View {
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let model: DesktopModel
     let asset: MediaAsset
     let animate: Bool
     let selected: Bool
+    @Environment(\.workspaceMotionActive) private var motionActive
     let click: (NSEvent.ModifierFlags, Int) -> Void
     let measured: (CGSize) -> Void
     let drag: () -> [NSFilePromiseProvider]
@@ -550,9 +601,20 @@ private struct GalleryTile: View {
             }
         }
         .overlay {
-            if selected {
-                GallerySelectionBorder(ink: Ink(dark: scheme == .dark))
-            }
+            GallerySelectionBorder(ink: Ink(dark: scheme == .dark))
+                .opacity(selected ? 1 : 0)
+                .animation(reduceMotion || !motionActive ? nil : .easeOut(duration: 0.17), value: selected)
+                .allowsHitTesting(false)
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 19, weight: .semibold))
+                .foregroundStyle(Ink(dark: scheme == .dark).text)
+                .background(Ink(dark: scheme == .dark).paper, in: Circle())
+                .scaleEffect(selected ? 1 : 0.65)
+                .opacity(selected ? 1 : 0)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                .padding(7)
+                .animation(reduceMotion || !motionActive ? nil : .spring(duration: 0.22, bounce: 0.24), value: selected)
+                .allowsHitTesting(false)
             GalleryClick(selected: selected, click: click, drag: drag)
         }
         .help("\(asset.album) / \(asset.name) · \(asset.date.formatted(date: .long, time: .omitted)) · \(formattedSize(asset.size))")
@@ -656,6 +718,7 @@ struct GalleryPage: View {
     @State private var refreshing = false
     @State private var error: String?
     @State private var previewIndex: Int?
+    @State private var previewDirection = 0
     private var previewing: Bool {
         get { previewIndex != nil }
         nonmutating set { previewIndex = newValue ? selection.current : nil }
@@ -828,7 +891,7 @@ struct GalleryPage: View {
 
     private func previewToolbar(_ asset: MediaAsset, index: Int, count: Int) -> some View {
         WorkspaceToolbar {
-            Button { previewing = false } label: {
+            Button { setPreview(nil) } label: {
                 Label(ui("返回图库", "Back to gallery"), systemImage: "chevron.left").labelStyle(.iconOnly).frame(width: 30, height: 30)
             }.buttonStyle(HoverRow()).help(ui("返回图库", "Back to gallery"))
             VStack(alignment: .leading, spacing: 2) {
@@ -868,24 +931,14 @@ struct GalleryPage: View {
                 } else if items.isEmpty {
                     ContentUnavailableView(ui("没有可读取的本地媒体", "No local media available"), systemImage: "photo.on.rectangle")
                 } else {
-                    GalleryWaterfall(model: model, animatePreviews: model.workspaceVisible && preview == nil,
+                    GalleryWaterfall(model: model,
                                      assets: items, zoom: zoom, selection: selection,
                                      reveal: reveal, click: click, deselect: { selection = GallerySelection() },
                                      position: visit.position, drag: { index in
                                          guard !model.transferring else { return [] }
                                          return model.dragOriginals(selection.dragIndices(from: index), in: items)
-                                     })
+                                     }, preview: preview, direction: previewDirection, closePreview: { setPreview(nil) })
                         .id(galleryID)
-                        .opacity(preview == nil ? 1 : 0)
-                        .allowsHitTesting(preview == nil)
-                        .accessibilityHidden(preview != nil)
-                        .overlay {
-                            if let preview {
-                                GalleryPreview(model: model, asset: items[preview])
-                                    .id(items[preview].id)
-                                    .onTapGesture(count: 2) { previewing = false }
-                            }
-                        }
                         .padding(.horizontal, 24).padding(.top, 6)
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -940,12 +993,18 @@ struct GalleryPage: View {
         .task(id: refreshID) { await refresh() }
     }
 
+    private func setPreview(_ index: Int?, direction: Int = 0) {
+        guard previewIndex != index else { return }
+        previewDirection = direction
+        previewIndex = index
+    }
+
     private func click(_ index: Int, modifiers: NSEvent.ModifierFlags, count: Int) {
         focused = true
         reveal = nil
         if count == 2 {
             if beforeClick.indices.count > 1 { selection = beforeClick }
-            previewIndex = index
+            setPreview(index)
         } else {
             beforeClick = selection
             selection.select(index, modifiers: modifiers)
@@ -956,7 +1015,7 @@ struct GalleryPage: View {
         focused = true
         if let previewIndex {
             let next = previewIndex + direction
-            if (0..<count).contains(next) { self.previewIndex = next }
+            if (0..<count).contains(next) { setPreview(next, direction: direction) }
             return
         }
         selection.move(direction, count: count, extend: extend)
@@ -978,9 +1037,9 @@ struct GalleryPage: View {
         switch key {
         case .space, .return:
             guard selection.current != nil else { return .ignored }
-            previewing.toggle()
+            setPreview(previewing ? nil : selection.current)
         case .escape:
-            if previewing { previewing = false } else { selection = GallerySelection() }
+            if previewing { setPreview(nil) } else { selection = GallerySelection() }
         case .leftArrow, .rightArrow:
             move(key == .leftArrow ? -1 : 1, count: count, extend: !previewing && modifiers.contains(.shift))
         case "c" where modifiers == .command:
@@ -994,6 +1053,7 @@ struct GalleryPage: View {
 
     private func resetGallery() {
         selection = GallerySelection()
+        previewDirection = 0
         openAlbums = nil
         previewing = false
         beforeClick = GallerySelection()
@@ -1166,7 +1226,8 @@ private struct GalleryPreview: View {
                     .aspectRatio(playback.ratio, contentMode: .fit)
                     .clipShape(galleryMediaShape)
                     .onDisappear { playback.player.pause() }
-            } else if let image {
+            } else if !unavailable, let image = image ?? model.previews.tile(for: asset) {
+                // The first transition frame precedes the async detail task.
                 Image(nsImage: image).resizable().scaledToFit()
                     .clipShape(galleryMediaShape)
                     .overlay(alignment: .bottomTrailing) {
@@ -1182,14 +1243,19 @@ private struct GalleryPreview: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(.bottom, 24)
         .contentShape(Rectangle())
         .task(id: asset.id) {
             guard asset.canPreview else { return }
             if asset.video {
                 let session = model.cacheID
                 do {
+                    // Skip intermediate video downloads while paging with held arrow keys.
+                    image = model.previews.tile(for: asset)
+                    readingDetail = true
+                    defer { readingDetail = false }
+                    try await Task.sleep(for: .milliseconds(100))
                     let file = try await model.movie(asset)
+                    try Task.checkCancellation()
                     let source = AVURLAsset(url: file.url)
                     let playable = try await source.load(.isPlayable)
                     // Fit the clip to the visible frame, including portrait recordings.
@@ -1202,7 +1268,11 @@ private struct GalleryPreview: View {
                     guard !Task.isCancelled, session == model.cacheID else { return }
                     guard playable else { unavailable = true; return }
                     playback = (file, AVPlayer(playerItem: AVPlayerItem(asset: source)), ratio)
-                } catch { unavailable = true }
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    image = nil
+                    unavailable = true
+                }
                 return
             }
             image = model.previews.tile(for: asset)
@@ -1375,6 +1445,8 @@ struct FilesPage: View {
     @ObservedObject var model: DesktopModel
     let refreshID: UUID
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.workspaceMotionActive) private var motionActive
     @State private var folderName = ""
     @State private var creatingFolder = false
     @State private var fileMenu: WorkspaceMenu?
@@ -1382,6 +1454,7 @@ struct FilesPage: View {
     @State private var promptSession = UUID()
     @State private var promptFolder = ""
     @State private var history = FileHistory()
+    @State private var navigationDirection = 0
     @State private var entries: [PhoneFile] = []
     @State private var loading = true
     @State private var refreshing = false
@@ -1409,6 +1482,8 @@ struct FilesPage: View {
     var body: some View {
         let listing = FileListing(entries, matching: query)
         let source = folder, session = model.cacheID
+        let animate = motionActive && !reduceMotion
+        let travel: CGFloat = animate && !loading && error == nil ? CGFloat(navigationDirection) * 20 : 0
         VStack(spacing: 0) {
             toolbar(listing)
             if model.needsFileTransferGuide { usbFileGuide }
@@ -1437,6 +1512,14 @@ struct FilesPage: View {
                 .disabled(loading || error != nil)
                 .padding(.horizontal, 14)
                 .overlay { placeholder(listing).allowsHitTesting(false) }
+                // Let the native table keep its selection, responder and scroll state.
+                .keyframeAnimator(initialValue: CGFloat.zero, trigger: loading ? nil : folder) { table, x in
+                    table.offset(x: animate ? x : 0)
+                } keyframes: { _ in
+                    MoveKeyframe(travel)
+                    CubicKeyframe(0, duration: 0.19)
+                }
+                .clipped()
             footer(listing).padding(.horizontal, 24)
         }
         .alert(ui("新建文件夹", "New Folder"), isPresented: $creatingFolder) {
@@ -1530,7 +1613,7 @@ struct FilesPage: View {
         let downloads = loading || error != nil ? [] : listing.downloadable(selected)
         return WorkspaceToolbar {
             HStack(spacing: 0) {
-                Button { navigate { $0.back() } } label: {
+                Button { navigate(back: true) { $0.back() } } label: {
                     Label(ui("后退", "Back"), systemImage: "chevron.left").frame(width: 30, height: 32)
                 }.disabled(history.previous.isEmpty).opacity(history.previous.isEmpty ? 0.3 : 1)
                     .keyboardShortcut("[").help(ui("后退  ⌘[", "Back  ⌘["))
@@ -1540,9 +1623,15 @@ struct FilesPage: View {
                     .keyboardShortcut("]").help(ui("前进  ⌘]", "Forward  ⌘]"))
             }
             .labelStyle(.iconOnly).font(.system(size: 15, weight: .medium)).buttonStyle(HoverRow())
-            Text(location.last ?? "")
-                .font(.system(size: 20, weight: .semibold))
-                .lineLimit(1).truncationMode(.middle).help(location.joined(separator: " / "))
+            ZStack(alignment: .leading) {
+                Text(location.last ?? "")
+                    .font(.system(size: 20, weight: .semibold))
+                    .lineLimit(1).truncationMode(.middle)
+                    .id(folder)
+                    .transition(folderTransition)
+            }
+            .animation(reduceMotion || !motionActive ? nil : .easeOut(duration: 0.18), value: folder)
+            .help(location.joined(separator: " / "))
             Spacer(minLength: 0)
             searchField
             ViewThatFits(in: .horizontal) {
@@ -1600,6 +1689,15 @@ struct FilesPage: View {
                 Text(location[index]).lineLimit(1).truncationMode(.middle)
             }.padding(.horizontal, 5).frame(height: 25)
         }.buttonStyle(HoverRow()).help(location[index])
+            .id(location.dropFirst().prefix(index).joined(separator: "/"))
+            .transition(folderTransition)
+    }
+
+    private var folderTransition: AnyTransition {
+        if reduceMotion || !motionActive { return .identity }
+        let travel = CGFloat(navigationDirection) * 14
+        return .asymmetric(insertion: .offset(x: travel).combined(with: .opacity),
+                           removal: .offset(x: -travel).combined(with: .opacity))
     }
 
     private var path: some View {
@@ -1624,6 +1722,7 @@ struct FilesPage: View {
                 crumb(location.count - 1)
             }
         }
+        .animation(reduceMotion || !motionActive ? nil : .easeOut(duration: 0.18), value: folder)
     }
 
     private func footer(_ listing: FileListing) -> some View {
@@ -1692,11 +1791,16 @@ struct FilesPage: View {
         if folder != destination { navigate { $0.open(destination) } }
     }
 
-    private func navigate(_ move: (inout FileHistory) -> Void) {
+    private func navigate(back: Bool = false, _ move: (inout FileHistory) -> Void) {
         cancelPreview()
         searching = false
         error = nil
+        let previous = folder
         move(&history)
+        if previous != folder {
+            let up = previous.split(separator: "/").count > history.current.parts.count
+            navigationDirection = back || up ? -1 : 1
+        }
         let cached = model.folderIndex.cached(folder)
         entries = cached ?? []
         loading = cached == nil
