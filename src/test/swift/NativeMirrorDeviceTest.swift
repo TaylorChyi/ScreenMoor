@@ -98,7 +98,9 @@ struct NativeMirrorDeviceTest {
         fi
         case "$4" in
           *DisplayManagerService*) printf 'Bounds<L,T,W,H>: 0, 0, 1272, 2860\\n' ;;
-          *WindowManagerService*19*) printf 'WinId: 19\\nisPrivacyMode: false\\n' ;;
+          *WindowManagerService*19*)
+            if [ -e '\(directory.path)/protected' ]; then privacy=true; else privacy=false; fi
+            printf 'WinId: 19\\nisPrivacyMode: %s\\n' "$privacy" ;;
           *WindowManagerService*'-a'*) printf 'Focus window: 19\\ncom.demo 1 2 19 4 5 6 7\\n' ;;
           *pasteboard_service*) printf 'MIME: text/plain\\nhello device\\n' ;;
         esac
@@ -262,8 +264,71 @@ struct NativeMirrorDeviceTest {
         precondition(fallbackLog.contains("uinput -T -c 10 50"))
         precondition(fallbackLog.dropFirst(beforeFallback.count).components(separatedBy: "snapshot_display").count == 2)
         precondition(fallbackLog.contains("test ! -L /data/local/tmp/screenmoor-frame-"))
+        try testSDKSelection(hdc: hdc, capture: capture, missing: missing)
         try testRecovery()
         print("NativeMirrorDevice synthetic HDC, TCP, snapshot fallback and interrupted capture cleanup PASS")
+    }
+
+    private static func testSDKSelection(hdc: URL, capture: URL, missing: URL) throws {
+        let root = hdc.deletingLastPathComponent()
+        let launcher = root.appendingPathComponent("bridge")
+        let log = root.appendingPathComponent("bridge.calls")
+        let blocked = root.appendingPathComponent("protected")
+        try """
+        #!/bin/sh
+        cd "$(dirname "$0")"
+        [ "$1" = "--mirror-sdk" ] || exit 1
+        read -r first || exit 1
+        echo "$first" >>bridge.calls
+        printf '\\002\\000\\000\\000\\000\\001\\000\\000\\000\\001V'
+        while read -r command; do
+            echo "$command" >>bridge.calls
+            case "$command" in *close*) exit 0;; esac
+        done
+        """.write(to: launcher, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: launcher.path)
+        let device = try NativeMirrorDevice(serial: "SERIAL123", hdc: hdc, extensionURL: capture, sdkURL: launcher)
+        let received = DispatchSemaphore(value: 0)
+        func start(_ device: NativeMirrorDevice, expectSDK: Bool) throws {
+            try device.startVideo(onPacket: { bytes in
+                precondition(expectSDK ? bytes == Data([86]) : bytes.starts(with: [255,216]))
+                received.signal()
+            }, onReady: { try? device.requestKeyframe() }, onError: { _ in preconditionFailure() })
+            precondition(received.wait(timeout: .now() + 3) == .success)
+            precondition(device.supportsDeviceRotation && device.backendSuffix == (expectSDK ? "-SDK" : ""))
+        }
+        try Data().write(to: blocked)
+        do { try start(device, expectSDK: true); preconditionFailure("private capture started") }
+        catch NativeMirrorDevice.Failure.videoUnavailable {}
+        precondition(!FileManager.default.fileExists(atPath: log.path))
+        try FileManager.default.removeItem(at: blocked)
+        try start(device, expectSDK: true)
+        try device.sendTouch(op: .down, x: 4, y: 5)
+        try device.sendTouch(op: .move, x: 40, y: 5)
+        try device.sendTouch(op: .up, x: 40, y: 5)
+        try device.setOrientation(.horizontal)
+        device.stopVideo()
+        let saved = try String(contentsOf: log, encoding: .utf8)
+        for op in ["open", "keyframe", "down", "move", "up", "horizontal", "close"] {
+            precondition(saved.contains("\"\(op)\""))
+        }
+        // Privacy pauses preserve the backend. Watchdog failures try the next one.
+        try start(device, expectSDK: true)
+        device.retireInterruptedStream()
+        device.stopVideo()
+        try start(device, expectSDK: false)
+        device.stopVideo()
+        let preferred = try NativeMirrorDevice(serial: "SERIAL123", hdc: hdc, extensionURL: capture,
+                                               sdkURL: launcher, preferExtension: true)
+        try start(preferred, expectSDK: false)
+        preferred.stopVideo()
+        let rejected = try NativeMirrorDevice(serial: "SERIAL123", hdc: hdc, extensionURL: missing,
+                                              sdkURL: launcher, preferExtension: true)
+        try start(rejected, expectSDK: true)
+        rejected.stopVideo()
+        let unavailable = try NativeMirrorDevice(serial: "SERIAL123", hdc: hdc, extensionURL: capture, sdkURL: missing)
+        try start(unavailable, expectSDK: false)
+        unavailable.stopVideo()
     }
 
     private static func testRecovery() throws {

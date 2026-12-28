@@ -23,7 +23,9 @@ ScreenMoor is [available as source only](#start). You’ll need an Apple Silicon
 
 **Plug in over USB and your phone’s screen appears on your Mac.** Open apps and scroll with your mouse. Click a text field and type on your Mac keyboard.
 
-**Compatibility mode** applies if the phone rejects the streaming extension. The picture may update only once a second. Drags take effect on release and rotation changes only the Mac view. Each frame briefly occupies a temporary file on the phone. ScreenMoor removes it before transfer and keeps it out of the gallery. Stop mirroring before opening sensitive content.
+Continuous mirroring supports live dragging and keyboard input. If the phone rejects the ScreenMoor extension, you can include the [Huawei mirror SDK](AGENTS.md#components) in a local build. No phone app is required.
+
+**Compatibility mode** applies when continuous mirroring is unavailable. The picture may update only once a second. Drags take effect on release and rotation changes only the Mac view. Each frame briefly occupies a temporary file on the phone. ScreenMoor removes it before transfer and keeps it out of the gallery. Stop mirroring before opening sensitive content.
 
 ![Type “See you Saturday!” in the mirror window, rotate to landscape and open the controls.](docs/media/demo-mirror-en.gif)
 

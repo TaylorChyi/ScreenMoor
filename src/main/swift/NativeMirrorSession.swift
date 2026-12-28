@@ -274,6 +274,7 @@ final class NativeMirrorSession {
             capture.async { [device] in try? device.requestKeyframe() }
             if state != "streaming" { transition("no_video") }
         case .restart, .fail:
+            device.retireInterruptedStream()
             releaseStream()
             transition(decision == .restart ? "no_video" : "failed")
         }
@@ -299,7 +300,7 @@ final class NativeMirrorSession {
                     self.lastStats = self.now
                     self.decodedAtLastSample = self.counts.decoded
                 }
-                let path = self.device.supportsDeviceRotation ? backend : backend + "-Snapshot"
+                let path = backend + self.device.backendSuffix
                 self.emit(["event": "stats", "backend": path,
                            "decoded": self.counts.decoded, "dropped": self.counts.dropped])
             }

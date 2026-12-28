@@ -1,10 +1,10 @@
 # THIRD-PARTY NOTICES — 第三方组件声明
 
-## ScreenMoor 2.0.0-dev.4 的变更说明
+## ScreenMoor 2.0.0-dev.5 的变更说明
 
 本项目从 [taxiao213/uniscrcpy](https://github.com/taxiao213/uniscrcpy/tree/850da232bde10332403071f3490d6f0f25acb160) 派生，早期版本使用上游 Apache-2.0 代码。ScreenMoor 新增 macOS SwiftUI 工作台、IOKit 接入检测、PhotoKit 原件导入、文件浏览和 MCP，修改投屏窗口、会话清理、鸿蒙适配层、构建与版本读取。Mac 应用的启动入口为 ScreenMoor。
 
-本版使用 Swift、AppKit、ImageIO、VideoToolbox 和 Core Image 实现 Mac 投屏与设备服务。手机端扩展由本项目的 C 源码编译，接口依据 OpenHarmony [UiTest 扩展声明](https://github.com/openharmony/testfwk_arkxtest/blob/master/uitest/addon/extension_c_api.h)。本版应用不包含 hosScrcpy、Java 桥、JVM 或 FFmpeg。演示脚本使用本机 FFmpeg。
+本版使用 Swift、AppKit、ImageIO、VideoToolbox 和 Core Image 实现 Mac 投屏与设备服务。手机端扩展由本项目的 C 源码编译，接口依据 OpenHarmony [UiTest 扩展声明](https://github.com/openharmony/testfwk_arkxtest/blob/master/uitest/addon/extension_c_api.h)。本地构建可选用自行提供的华为 hosScrcpy **1.0.20-beta**。该模式使用独立 Java 桥和 jlink 生成的运行时，保留 JDK 的 `legal/` 目录。禁用 SDK 的构建不含 JAR、Java 桥或 JVM。应用不包含 JavaFX 或 FFmpeg。演示脚本使用本机 FFmpeg。
 
 本地构建需要自行提供华为 HDC（mac-arm64）及匹配的 libusb，并使用 OpenHarmony 原生工具链。公开源码包不含这些组件和本地打包产物。以下保留原项目的历史声明，组件版本和运行依赖清单对应原发行包。
 

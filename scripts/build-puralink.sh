@@ -16,6 +16,16 @@ if [[ -e "$dest/ScreenMoor.app" ]]; then echo "已有 ScreenMoor.app，请指定
 for input in hdc/mac-arm64/hdc hdc/mac-arm64/libusb_shared.dylib; do
     [[ -f "src/main/resources/$input" ]] || { echo "缺少本地依赖 $input，请参阅 AGENTS.md 的设备依赖清单" >&2; exit 2; }
 done
+# A source-only checkout builds without Java. Never download the optional SDK.
+policy=native
+vendor=src/main/resources/lib/hosScrcpy-1.0.20-beta.jar
+case "${SCREENMOOR_MIRROR_SDK:-auto}" in
+    off) ;;
+    auto) if [[ -f "$vendor" ]]; then policy=sdk-first; fi ;;
+    required) [[ -f "$vendor" ]] || { echo 'Local hosScrcpy JAR required' >&2; exit 2; }
+              policy=sdk-first ;;
+    *) echo 'SCREENMOOR_MIRROR_SDK must be auto, required or off' >&2; exit 2 ;;
+esac
 mkdir -p "$dest"
 mkdir -p target
 build_root="$(mktemp -d "$PWD/target/package.XXXXXX")"
@@ -45,7 +55,17 @@ xcrun swiftc src/main/swift/ScreenMoorMark.swift scripts/screenmoor-icon.swift -
 "$build_root/screenmoor-icon" "$build_root/ScreenMoor.iconset" "$build_root/brand"
 iconutil --convert icns "$build_root/ScreenMoor.iconset" --output "$app/Contents/Resources/ScreenMoor.icns"
 bash scripts/build-capture.sh build "$core/Resources/ScreenMoorCapture.so"
+if [[ "$policy" == sdk-first ]]; then
+    sdk="$core/Resources/MirrorSDK"
+    bash scripts/build-mirror-sdk.sh build "$sdk"
+    while IFS= read -r -d '' tool; do
+        if /usr/bin/file -b "$tool" | grep -q 'Mach-O'; then codesign --force --sign "$identity" "$tool"; fi
+    done < <(find "$sdk/runtime/bin" "$sdk/runtime/lib" -type f \
+        \( -name '*.dylib' -o -perm -111 \) -print0)
+    if [[ -n "${SCREENMOOR_CAPTURE_SIGNER:-}" ]]; then policy=extension-first; fi
+fi
 cp "$app/Contents/Info.plist" "$core/Info.plist"
+plutil -insert ScreenMoorCapturePolicy -string "$policy" "$core/Info.plist"
 plutil -replace CFBundleExecutable -string ScreenMoorMirror "$core/Info.plist"
 plutil -replace CFBundleIdentifier -string com.taylorchyi.puralink.mirror "$core/Info.plist"
 plutil -replace CFBundleName -string "ScreenMoor Mirror" "$core/Info.plist"

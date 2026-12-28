@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Audit the self-contained native macOS bundle before installation."""
+"""Audit the native macOS bundle and optional isolated mirror runtime."""
 from pathlib import Path
 import hashlib
+import os
 import plistlib
 import struct
 import subprocess
@@ -59,6 +60,26 @@ def audit(app):
     symbols = exported_elf_symbols(capture.read_bytes())
     require({"UiTestExtension_OnInit", "UiTestExtension_OnRun"} <= symbols,
             "Capture extension is missing its UiTest entry points")
+    policy = plistlib.loads((core / "Info.plist").read_bytes()).get("ScreenMoorCapturePolicy")
+    require(policy in ("native", "extension-first", "sdk-first"), "Missing capture policy")
+    sdk = core / "Resources/MirrorSDK"
+    vendor = sdk / "lib/hosScrcpy-1.0.20-beta.jar"
+    classes = sdk / "classes/screenmoor/sdk"
+    runtime = sdk / "runtime"
+    if policy == "native":
+        require(not sdk.exists() and not sdk.is_symlink(), "Native build contains a mirror SDK")
+    else:
+        for item in (sdk, classes, runtime, runtime / "legal"):
+            require(item.is_dir() and not item.is_symlink(), "Invalid SDK directory")
+        for item in (sdk / "bin/ScreenMoorSDK", runtime / "bin/java"):
+            require(item.is_file() and not item.is_symlink() and os.access(item, os.X_OK),
+                    "Missing mirror launcher")
+        require((classes / "ScreenMoorSDK.class").is_file() and
+                (runtime / "lib/server/libjvm.dylib").is_file(), "Missing mirror runtime")
+        require(vendor.is_file() and not vendor.is_symlink() and
+                hashlib.sha256(vendor.read_bytes()).hexdigest() ==
+                "aec675b7bc0cf2594cea3b02756d07d6199622a18dc4cfdbdab8f9446863064e",
+                "Unexpected hosScrcpy build")
     for path in contents.rglob("*"):
         if not path.is_file():
             continue
@@ -67,6 +88,18 @@ def audit(app):
         parts = {part.lower() for part in relative.parts}
         require(name.endswith(".so") is False or path == capture,
                 f"Unexpected shared object: {relative}")
+        if sdk in path.parents:
+            require(sdk in path.resolve().parents, "Mirror runtime link leaves the bundle")
+            if name.endswith(".jar"):
+                require(path in (vendor, runtime / "lib/jrt-fs.jar"), f"Unexpected archive: {relative}")
+            elif name.endswith(".class"):
+                require(path.parent == classes and (path.name == "ScreenMoorSDK.class" or
+                        path.name.startswith("ScreenMoorSDK$")), f"Unexpected class: {relative}")
+            else:
+                require(path == sdk / "bin/ScreenMoorSDK" or
+                        (runtime in path.parents and not name.endswith((".java", ".jmod")) and
+                         name != "keytool"), f"Unexpected runtime file: {relative}")
+            continue
         require(not (name.endswith((".jar", ".class", ".jmod", ".java")) or
                      name in {"libjvm.dylib", "libjli.dylib", "libjava.dylib", "libzip.dylib",
                               "libnet.dylib", "libnio.dylib", "libverify.dylib", "jspawnhelper",
@@ -89,7 +122,7 @@ def audit(app):
         require("libswiftCore" in deps and not any(lib in deps for lib in
                 ("libjvm", "libjli", "libavcodec", "libMirrorVideo", "libMirrorDock")),
                 "Unexpected native dependencies")
-    print("Native workspace, MCP, mirror, Photos, watcher and arm64 capture extension verified.")
+    print(f"Native workspace, MCP, mirror, Photos, watcher and capture policy verified ({policy}).")
 
 
 if __name__ == "__main__":

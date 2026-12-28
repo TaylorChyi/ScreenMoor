@@ -19,7 +19,9 @@ case "${1:-install}" in
         xcrun swiftc -swift-version 6 -whole-module-optimization -parse-as-library -D MIRROR_TEST "$@" "src/test/swift/NativeMirror${name}Test.swift" -o "target/check-mirror-$name"
         "target/check-mirror-$name"
     }
-    check_native_mirror Device src/main/swift/NativeMirror{Device,Transport,Control,Fallback}.swift
+    device_sources=(src/main/swift/NativeMirror{Device,SDK,Transport,Control,Fallback}.swift)
+    check_native_mirror Device "${device_sources[@]}"
+    check_native_mirror SDK "${device_sources[@]}"
     check_native_mirror Control src/main/swift/NativeMirrorControl.swift
     check_native_mirror Fallback src/main/swift/NativeMirrorFallback.swift
     check_native_mirror Input src/main/swift/NativeMirrorInput.swift
@@ -32,7 +34,7 @@ case "${1:-install}" in
     target/check-backend
     /usr/bin/xcrun swiftc src/main/swift/SizeIndex.swift src/test/swift/SizeIndexTest.swift -o target/check-size-index
     target/check-size-index
-    /usr/bin/xcrun swiftc -D DESKTOP -Xlinker -needed_framework -Xlinker AVKit -D DESKTOP_TEST "${workspace_sources[@]}" "${workspace_tests[@]}" -o target/check-desktop
+    /usr/bin/xcrun swiftc -whole-module-optimization -D DESKTOP -Xlinker -needed_framework -Xlinker AVKit -D DESKTOP_TEST "${workspace_sources[@]}" "${workspace_tests[@]}" -o target/check-desktop
     target/check-desktop
     exit 0 ;;
   install) ;;

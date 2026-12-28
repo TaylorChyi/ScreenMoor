@@ -17,9 +17,9 @@
 
 ## 1　准备环境 / Prerequisites
 
-开发和离屏检查使用 Apple Silicon Mac、macOS 27、Xcode 27（Swift 和 Clang）和 Python 3。安装包还需要 OpenHarmony 原生工具链，用于从源码交叉编译手机端 arm64 扩展。无需 JDK 或 Maven。在源码根目录运行下列命令。
+开发和离屏检查使用 Apple Silicon Mac、macOS 27、Xcode 27（Swift 和 Clang）和 Python 3。安装包还需要 OpenHarmony 原生工具链，用于从源码交叉编译手机端 arm64 扩展。仅在构建或测试可选的投屏桥时需要完整 JDK 26，无需 Maven。在源码根目录运行下列命令。
 
-Use Apple Silicon, macOS 27, Xcode 27 with Swift and Clang, and Python 3 for development. Packaging also requires the OpenHarmony native toolchain to cross-compile the arm64 phone extension. No JDK or Maven is required. Run these commands at the repository root.
+Use Apple Silicon, macOS 27, Xcode 27 with Swift and Clang, and Python 3 for development. Packaging also requires the OpenHarmony native toolchain to cross-compile the arm64 phone extension. Only the optional mirror bridge requires a full JDK 26. Maven is unnecessary. Run these commands at the repository root.
 
 ```sh
 xcrun --sdk macosx --show-sdk-version
@@ -36,13 +36,13 @@ The offscreen checks exercise the workspace, USB watcher, mirror, Swift services
 
 `ScreenMoorCore` runs the workspace service and MCP in Swift. It handles device selection, file and gallery requests, session state and the existing import receipts. The AppKit mirror decodes independent JPEG frames with ImageIO and retains VideoToolbox for H.264. Core Image rotates the Mac view when device rotation is unavailable.
 
-投屏先尝试通过 HDC 传入临时扩展，使用 [OpenHarmony UiTest C 接口](https://github.com/openharmony/testfwk_arkxtest/blob/master/uitest/addon/extension_c_api.h)获取连续画面和逐点触摸。用户无需安装手机应用。扩展只连接本机回环端口，握手成功后删除扩展文件。设备若拒绝加载，兼容模式用 `snapshot_display` 逐帧读取。每次在手机调试临时目录中短暂写入一张 JPEG，传输前移除文件名，不进入相册。Mac 只在内存里解码，用户主动截图时才会保存。画面静止时减少请求。拖动在松手后执行，旋转可能仅影响 Mac 画面。轮询隐私状态有延迟，请在打开敏感内容前结束投屏。
+自研投屏通过 HDC 传入临时扩展，使用 [OpenHarmony UiTest C 接口](https://github.com/openharmony/testfwk_arkxtest/blob/master/uitest/addon/extension_c_api.h)获取连续画面和逐点触摸。用户无需安装手机应用。扩展只连接本机回环端口，握手成功后删除扩展文件。连续采集路径均不可用时，兼容模式用 `snapshot_display` 逐帧读取。每次在手机调试临时目录中短暂写入一张 JPEG，传输前移除文件名，不进入相册。Mac 只在内存里解码，用户主动截图时才会保存。画面静止时减少请求。拖动在松手后执行，旋转可能仅影响 Mac 画面。轮询隐私状态有延迟，请在打开敏感内容前结束投屏。
 
-The temporary UiTest extension streams frames and accepts individual touch events over a session-specific USB reverse connection. ScreenMoor removes the extension after connecting. If the phone rejects it, snapshot mode reads one JPEG at a time from a private temporary directory on the phone. It unlinks the image before transfer and keeps frames in Mac memory unless you explicitly save a screenshot. Static screens reduce polling. Drags take effect on release and rotation may affect only the Mac view. Stop mirroring before opening sensitive content. Privacy checks can lag.
+The temporary UiTest extension streams frames and accepts individual touch events over a session-specific USB reverse connection. ScreenMoor removes the extension after connecting. If all streaming options fail, snapshot mode reads one JPEG at a time from a private temporary directory on the phone. It unlinks the image before transfer and keeps frames in Mac memory unless you explicitly save a screenshot. Static screens reduce polling. Drags take effect on release and rotation may affect only the Mac view. Stop mirroring before opening sensitive content. Privacy checks can lag.
 
-`scripts/check-backend-package.py` 检查原生可执行文件、许可、USB 依赖和扩展入口，拒绝 Java 运行时和多余的设备库。通过 `activity.videoBackend` 区分连续采集和兼容模式，后者标为 `ImageIO-JPEG-Snapshot`。保留适用的许可和第三方声明，核实来源与真机功能后再调整署名。
+`scripts/check-backend-package.py` 检查原生可执行文件、许可、USB 依赖和扩展入口，仅允许可选的 `MirrorSDK` 子目录包含指定 JVM 组件。通过 `activity.videoBackend` 区分投屏路径，SDK 模式带有 `-SDK` 后缀，自研扩展为 `ImageIO-JPEG`，兼容模式为 `ImageIO-JPEG-Snapshot`。保留适用的许可和第三方声明，核实来源与真机功能后再调整署名。
 
-The bundle audit verifies native executables, notices, USB components and extension entry points. It rejects JVM components and extra device libraries. Check `activity.videoBackend` for `ImageIO-JPEG-Snapshot` in compatibility mode and use `decodedFrames` and `droppedFrames` to measure playback. Retain attribution pending provenance and device checks.
+The bundle audit verifies native executables, notices, USB components and extension entry points. It confines JVM components to the optional MirrorSDK directory. Check `activity.videoBackend` for the `-SDK` or `-Snapshot` suffix and use `decodedFrames` and `droppedFrames` to measure playback. Retain attribution pending provenance and device checks.
 
 逐项复验 USB 自动接入和重连、锁屏和隐私保护、横竖屏和小窗、键鼠与剪贴板、截图和拖放、文件与图库、照片导入和去重、双语与主题、MCP。分别记录离屏测试和真机结果。
 
@@ -64,7 +64,7 @@ python3 scripts/export-screenmoor-source.py
 
 ## 2　补齐设备依赖 / Device components
 
-请从你有权使用的工具链取得匹配版本，把以下两个文件放到指定位置。组件来源和许可见[第三方说明](THIRD-PARTY-NOTICES.md)。本项目不提供这些文件或含这些组件的应用下载。
+请从你有权使用的工具链取得匹配版本，把下列必需文件和选用的组件放到指定位置。组件来源和许可见[第三方说明](THIRD-PARTY-NOTICES.md)。本项目不提供这些文件或含这些组件的应用下载。
 
 Supply these files from a compatible toolchain you are authorized to use. They are excluded from the source package. Consult the [component notices](THIRD-PARTY-NOTICES.md) before building or distributing anything.
 
@@ -72,6 +72,15 @@ Supply these files from a compatible toolchain you are authorized to use. They a
 | --- | --- |
 | HarmonyOS Device Connector for macOS arm64 | `src/main/resources/hdc/mac-arm64/hdc` |
 | Matching libusb | `src/main/resources/hdc/mac-arm64/libusb_shared.dylib` |
+| Optional hosScrcpy 1.0.20-beta | `src/main/resources/lib/hosScrcpy-1.0.20-beta.jar` |
+
+`SCREENMOOR_MIRROR_SDK=auto` 是默认值。有本地 JAR 时，构建会核对指定版本的 SHA-256，并用 JDK 26 的 jlink 生成独立运行时。可用 `PURALINK_JAVA_HOME` 指向 JDK。缺少 JAR 时只构建自研版。设为 `off` 可强制禁用 SDK，设为 `required` 可在缺少 JAR 时中止构建。单独运行 `bash scripts/build-mirror-sdk.sh check` 测试桥接协议，无需厂商组件。
+
+The default `auto` mode includes the SDK only when its local JAR is present. It checks the expected SHA-256 and uses JDK 26 to build a private runtime. Set `PURALINK_JAVA_HOME` to the JDK if needed. Set `SCREENMOOR_MIRROR_SDK` to `off` for a Java-free build or `required` to fail without the JAR. The bridge tests run without the JAR using `bash scripts/build-mirror-sdk.sh check`.
+
+含 SDK 的版本通过独立子进程获取 H.264 视频、请求关键帧、发送实时触摸和旋转指令。未配置签名工具时优先使用 SDK，避免每次打开都等待被拒的扩展。配置签名工具时优先尝试自研扩展。流启动失败或中断后尝试另一条可用路径。锁屏或隐私遮挡只暂停投屏，恢复后保留原路径。
+
+The isolated SDK process handles H.264 capture, keyframe requests, live touch and rotation. SDK builds prefer it unless a capture signer is configured, in which case the extension runs first. An interrupted stream can switch to the other available provider. Privacy pauses retain the current preference.
 
 构建脚本查找 DevEco Studio 的 `Contents/sdk/default/openharmony/native`。可用 `SCREENMOOR_OHOS_NATIVE` 指定包含 `llvm` 与 `sysroot` 的目录。如需设备认可的二进制签名，可设置 `SCREENMOOR_CAPTURE_SIGNER` 为本地签名工具的绝对路径，接收输入和输出文件路径两个参数。签名资料仅留本机。签名成功不保证手机允许加载。
 

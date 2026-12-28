@@ -11,7 +11,8 @@ struct NativeMirrorSessionTest {
             return
         }
         try checkShots()
-        try integration()
+        try integration(usingSDK: false)
+        try integration(usingSDK: true)
         precondition(NativeMirrorSession.physicalPoint(x: 31, y: 51, width: 1320, rotated: false) == (31, 51))
         precondition(NativeMirrorSession.physicalPoint(x: 0, y: 0, width: 2120, rotated: true) == (0, 2119))
         precondition(NativeMirrorSession.physicalPoint(x: 2119, y: 1319, width: 2120, rotated: true) == (1319, 0))
@@ -87,9 +88,9 @@ struct NativeMirrorSessionTest {
 
     /// Exercise the actual helper process with the same private pipe and launcher names as the bundle.
     /// Only this test binary can produce the synthetic phone stream.
-    static func integration() throws {
+    static func integration(usingSDK: Bool) throws {
         let fm = FileManager.default
-        let root = fm.temporaryDirectory.appendingPathComponent("ScreenMoor-test-" + UUID().uuidString)
+        let root = fm.temporaryDirectory.appendingPathComponent("ScreenMoor-test-" + UUID().uuidString + ".app")
         try fm.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? fm.removeItem(at: root) }
         let macos = root.appendingPathComponent("Contents/MacOS", isDirectory: true)
@@ -98,6 +99,33 @@ struct NativeMirrorSessionTest {
         try fm.createDirectory(at: resources, withIntermediateDirectories: true)
         let binary = macos.appendingPathComponent("ScreenMoorMirror")
         try fm.copyItem(at: Bundle.main.executableURL!, to: binary)
+        let info = ["CFBundleExecutable": "ScreenMoorMirror", "CFBundlePackageType": "APPL",
+                    "ScreenMoorCapturePolicy": usingSDK ? "sdk-first" : "native"]
+        try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+            .write(to: root.appendingPathComponent("Contents/Info.plist"))
+        if usingSDK {
+            let launcher = resources.appendingPathComponent("MirrorSDK/bin/ScreenMoorSDK")
+            try fm.createDirectory(at: launcher.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let picture = NativeMirrorVideoTest.landscape + NativeMirrorVideoTest.pps + NativeMirrorVideoTest.wide
+            try picture.write(to: root.appendingPathComponent("synthetic.h264"))
+            try """
+            #!/usr/bin/python3
+            import json,pathlib,struct,sys
+            assert sys.argv[1:]==['--mirror-sdk']
+            root=pathlib.Path(__file__).parents[4]
+            assert json.loads(sys.stdin.readline())['op']=='open'
+            with open(root/'lifetime','a') as log: log.write('open\\n')
+            frame=(root/'synthetic.h264').read_bytes()
+            sys.stdout.buffer.write(struct.pack('>BIBI',2,0,1,len(frame))+frame)
+            sys.stdout.buffer.flush()
+            for line in sys.stdin:
+                op=json.loads(line)['op']
+                if op=='close': break
+                assert op=='keyframe'
+            with open(root/'lifetime','a') as log: log.write('close\\n')
+            """.write(to: launcher, atomically: true, encoding: .utf8)
+            try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: launcher.path)
+        }
         let hdc = root.appendingPathComponent("hdc")
         let capture = resources.appendingPathComponent("ScreenMoorCapture.so")
         let fakePhone = root.appendingPathComponent("fake-phone.py")
@@ -184,7 +212,12 @@ struct NativeMirrorSessionTest {
             if byte != 10 { line.append(byte); continue }
             let event = try JSONSerialization.jsonObject(with: line) as! [String: Any]
             line.removeAll()
-            if let frames = event["decoded"] as? Int { decoded.append(frames) }
+            if let frames = event["decoded"] as? Int {
+                let backend = event["backend"] as? String ?? ""
+                precondition(usingSDK ? backend.hasPrefix("videotoolbox-") && backend.hasSuffix("-SDK")
+                                      : backend == "ImageIO-JPEG", "Unexpected video path: \(backend)")
+                decoded.append(frames)
+            }
             if let state = event["state"] as? String {
                 states.append(state)
                 if state == "protected" || state == "streaming" {
@@ -200,6 +233,6 @@ struct NativeMirrorSessionTest {
         precondition(decoded == [1,2], "frame counts must survive a protected interval")
         let log = try String(contentsOf: root.appendingPathComponent("lifetime"), encoding: .utf8)
         precondition(log == "open\nclose\nopen\nclose\n", "no overlapping camera or device sessions")
-        print("Native helper process, privacy, first frame, reconnect and EOF cleanup passed")
+        print("Native helper, \(usingSDK ? "SDK" : "UiTest"), privacy, first frame, reconnect and EOF cleanup passed")
     }
 }

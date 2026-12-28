@@ -42,11 +42,15 @@ private final class MirrorDelegate: NSObject, NSApplicationDelegate {
             return
         }
         guard command.op == "open", let serial = command.serial, let path = command.hdc, path.first == "/",
-              let binary = Bundle.main.executableURL,
-              let device = try? NativeMirrorDevice(serial: serial, hdc: URL(fileURLWithPath: path),
-                  extensionURL: binary.deletingLastPathComponent().deletingLastPathComponent()
-                      .appendingPathComponent("Resources/ScreenMoorCapture.so"))
-        else { finish(); return }
+              let binary = Bundle.main.executableURL else { finish(); return }
+        let resources = binary.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Resources")
+        // A pipe client may select the phone, never a bridge executable or build policy.
+        let policy = Bundle.main.object(forInfoDictionaryKey: "ScreenMoorCapturePolicy") as? String
+        let hasSDK = policy == "sdk-first" || policy == "extension-first"
+        guard let device = try? NativeMirrorDevice(serial: serial, hdc: URL(fileURLWithPath: path),
+            extensionURL: resources.appendingPathComponent("ScreenMoorCapture.so"),
+            sdkURL: hasSDK ? resources.appendingPathComponent("MirrorSDK/bin/ScreenMoorSDK") : nil,
+            preferExtension: policy == "extension-first") else { finish(); return }
 
         let english = command.english == true
         if !probe { menu(english) }

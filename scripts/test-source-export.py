@@ -21,6 +21,8 @@ class SourceExportTest(unittest.TestCase):
             "src/main/swift/NativeMirrorTransport.swift", "src/main/swift/NativeMirrorFallback.swift",
             "src/main/swift/NativeMirrorControl.swift", "src/test/swift/NativeMirrorFallbackTest.swift",
             "src/test/swift/NativeMirrorControlTest.swift", "scripts/build-capture.sh",
+            "src/sdk/ScreenMoorSDK.java", "src/test/sdk/ScreenMoorSDKTest.java", "scripts/build-mirror-sdk.sh",
+            "src/main/swift/NativeMirrorSDK.swift", "src/test/swift/NativeMirrorSDKTest.swift",
             "scripts/HelpCapture.swift", "scripts/RoundDemo.swift",
             "src/main/swift/BackendMCP.swift", "src/test/swift/BackendFilesTest.swift",
             "scripts/MirrorCapture.swift", "scripts/check-backend-package.py",
@@ -30,8 +32,8 @@ class SourceExportTest(unittest.TestCase):
             self.assertTrue(export.allowed(path), path)
         for path in [
             "src/main/resources/hdc/mac-arm64/hdc", "src/main/resources/lib/phone.jar",
-            "src/sdk/Other.java", "src/sdk/ScreenMoorSDK.java",
-            "src/test/sdk/ScreenMoorSDKTest.java", "scripts/build-mirror-sdk.sh",
+            "src/sdk/Other.java", "src/test/sdk/OtherTest.java", "src/sdk/ScreenMoorSDK.class",
+            "src/main/resources/lib/hosScrcpy-1.0.20-beta.jar", "runtime/bin/java",
             "scripts/RoundDemo.java", "scripts/MirrorCapture.java", "pom.xml",
             "src/main/java/com/uniscrcpy/pura/PhoneMcp.java", "src/main/swift/../secret.swift",
             ".github/workflows/build.yml", ".env", "target/file", "docs/media/private.jpg",

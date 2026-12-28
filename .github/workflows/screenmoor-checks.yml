@@ -29,3 +29,11 @@ jobs:
           python3 scripts/workspace-demo.py zh
           python3 scripts/workspace-demo.py en
           scripts/install-puralink.sh check
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '26'
+      - name: Test optional mirror bridge without a vendor JAR or phone
+        run: |
+          cd "$RUNNER_TEMP"/ScreenMoor/ScreenMoor-source-*
+          bash scripts/build-mirror-sdk.sh check

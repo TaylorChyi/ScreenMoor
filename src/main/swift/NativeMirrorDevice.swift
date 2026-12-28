@@ -32,17 +32,21 @@ final class NativeMirrorDevice: @unchecked Sendable {
     private let serial: String
     private let hdc: URL
     private let extensionURL: URL
+    private let sdkURL: URL?
+    private let preferExtension: Bool
     private let lock = NSCondition()
     private let commandLock = NSLock()
     private var commandGeneration = 0
     private var commands: [ObjectIdentifier: Process] = [:]
     private var transport: NativeMirrorTransport?
+    private var sdk: NativeMirrorSDK?
     private var fallback: NativeMirrorFallback?
     private var snapshotLease: MirrorCaptureLease?
     private var control: NativeMirrorControl?
     private var opening = false
     private var stoppingVideo = false
-    private var useFallback = false
+    private var extensionFailed = false
+    private var sdkFailed = false
 
     deinit { stopVideo() }
 
@@ -65,12 +69,14 @@ final class NativeMirrorDevice: @unchecked Sendable {
         guard generation() == expected else { throw Failure.cancelled }
     }
 
-    init(serial: String, hdc: URL, extensionURL: URL) throws {
+    init(serial: String, hdc: URL, extensionURL: URL, sdkURL: URL? = nil, preferExtension: Bool = false) throws {
         guard serial.range(of: "^[A-Za-z0-9_-]{8,}$", options: .regularExpression) != nil,
               hdc.isFileURL, extensionURL.isFileURL, hdc.path.hasPrefix("/"), extensionURL.path.hasPrefix("/") else {
             throw Failure.invalidConfiguration
         }
         self.serial = serial; self.hdc = hdc; self.extensionURL = extensionURL
+        self.sdkURL = sdkURL
+        self.preferExtension = preferExtension
     }
 
     private func run(_ arguments: [String], timeout: TimeInterval = 5, limit: Int = 256 * 1024,
@@ -333,17 +339,54 @@ final class NativeMirrorDevice: @unchecked Sendable {
                     onError: @escaping @Sendable (Failure) -> Void) throws {
         let ticket = generation()
         lock.lock()
-        guard transport == nil, fallback == nil, !opening, !stoppingVideo else {
+        guard transport == nil, sdk == nil, fallback == nil, !opening, !stoppingVideo else {
             lock.unlock()
             throw Failure.videoUnavailable
         }
         opening = true
-        let skipExtension = useFallback
+        let skipExtension = extensionFailed
+        let launcher = sdkFailed ? nil : sdkURL
         lock.unlock()
         defer { lock.lock(); opening = false; lock.broadcast(); lock.unlock() }
-        try verifySingleUSB()
-        try checkGeneration(ticket)
+        // Recheck the actual USB target and privacy before each new capture process.
+        // A rejected extension can take several seconds to return.
+        func authoriseCapture() throws {
+            try checkGeneration(ticket)
+            try verifySingleUSB()
+            guard try privacyState() == .ready else { throw Failure.videoUnavailable }
+            try checkGeneration(ticket)
+        }
+        func startSDK() throws -> Bool {
+            guard let launcher else { return false }
+            try authoriseCapture()
+            let bridge = NativeMirrorSDK(serial: serial, hdc: hdc, launcher: launcher,
+                cancelled: { [weak self] in self?.generation() != ticket })
+            // Publish before open so even an immediate ready callback can request an IDR.
+            lock.withLock { sdk = bridge }
+            do {
+                try bridge.open(scale: panel?.encoderScale ?? 1, onPacket: onPacket, onReady: onReady,
+                    onError: { [weak self, weak bridge] error in
+                        guard let self, let bridge, self.generation() == ticket else { return }
+                        let current = self.lock.withLock {
+                            guard self.sdk === bridge else { return false }
+                            if error != .orientationUnavailable { self.sdkFailed = true }
+                            return true
+                        }
+                        if current { onError(error) }
+                    })
+                try checkGeneration(ticket)
+                return true
+            } catch {
+                lock.withLock { sdk = nil }
+                bridge.stop()
+                try checkGeneration(ticket)
+                lock.withLock { sdkFailed = true }
+                return false
+            }
+        }
+        if !preferExtension, try startSDK() { return }
         if !skipExtension {
+            try authoriseCapture()
             let stream = NativeMirrorTransport(serial: serial, extensionURL: extensionURL, run: { [weak self] args, timeout in
                 guard let self else { throw Failure.cancelled }
                 let cleanup = args.first == "fport" || args.last?.hasSuffix("&& echo removed") == true
@@ -354,11 +397,14 @@ final class NativeMirrorDevice: @unchecked Sendable {
                 try stream.open(scale: panel?.encoderScale ?? 1)
                 try checkGeneration(ticket)
                 lock.withLock { transport = stream }
-                stream.start(onPacket: onPacket, onHeartbeat: onHeartbeat, onError: { [weak self] error in
-                    if error != .orientationUnavailable {
-                        self?.lock.withLock { self?.useFallback = true }
+                stream.start(onPacket: onPacket, onHeartbeat: onHeartbeat, onError: { [weak self, weak stream] error in
+                    guard let self, let stream, self.generation() == ticket else { return }
+                    let current = self.lock.withLock {
+                        guard self.transport === stream else { return false }
+                        if error != .orientationUnavailable { self.extensionFailed = true }
+                        return true
                     }
-                    onError(error)
+                    if current { onError(error) }
                 })
                 onReady()
                 return
@@ -367,12 +413,11 @@ final class NativeMirrorDevice: @unchecked Sendable {
                 try checkGeneration(ticket)
                 // Some releases accept only approved, signed extensions. Do not
                 // change device settings or retry a rejected library on every wake.
-                lock.withLock { useFallback = true }
+                lock.withLock { extensionFailed = true }
             }
         }
-        try verifySingleUSB()
-        guard try privacyState() == .ready else { throw Failure.videoUnavailable }
-        try checkGeneration(ticket)
+        if preferExtension, try startSDK() { return }
+        try authoriseCapture()
         let lease = try MirrorCaptureLease.acquire(serial: serial, localPort: 0, run: cleanup)
         let capture = NativeMirrorFallback(id: lease.id) { [weak self] command, limit in
             guard let self else { throw Failure.cancelled }
@@ -407,20 +452,38 @@ final class NativeMirrorDevice: @unchecked Sendable {
 
     func sendTouch(op: TouchOp, x: Int, y: Int) throws {
         guard (0...100_000).contains(x), (0...100_000).contains(y) else { throw Failure.invalidConfiguration }
-        let (link, local) = lock.withLock { (transport, control) }
+        let (link, bridge, local) = lock.withLock { (transport, sdk, control) }
         if let link { try link.touch(op, x: x, y: y) }
+        else if let bridge { try bridge.touch(op, x: x, y: y) }
         else if let local { try local.sendTouch(op.rawValue, x: x, y: y) }
         else { throw Failure.cancelled }
     }
 
     func requestKeyframe() throws {
-        try lock.withLock { transport }?.send([6])
+        let (link, bridge) = lock.withLock { (transport, sdk) }
+        if let bridge { try bridge.requestKeyframe() }
+        else { try link?.send([6]) }
     }
 
-    var supportsDeviceRotation: Bool { lock.withLock { transport != nil } }
+    var supportsDeviceRotation: Bool { lock.withLock { transport != nil || sdk != nil } }
+
+    var backendSuffix: String {
+        lock.withLock { sdk != nil ? "-SDK" : (fallback != nil ? "-Snapshot" : "") }
+    }
+
+    // A hung process can survive until the session watchdog fires without
+    // delivering a transport error. Only an actual interruption retires it.
+    func retireInterruptedStream() {
+        lock.withLock {
+            if sdk != nil { sdkFailed = true }
+            if transport != nil { extensionFailed = true }
+        }
+    }
 
     func setOrientation(_ orientation: Orientation) throws {
-        guard let link = lock.withLock({ transport }) else { throw Failure.orientationUnavailable }
+        let (link, bridge) = lock.withLock { (transport, sdk) }
+        if let bridge { return try bridge.setOrientation(orientation) }
+        guard let link else { throw Failure.orientationUnavailable }
         try link.send([orientation == .horizontal ? 5 : 4])
     }
 
@@ -433,7 +496,8 @@ final class NativeMirrorDevice: @unchecked Sendable {
         lock.lock()
         while stoppingVideo || opening { lock.wait() }
         stoppingVideo = true
-        let link = transport, source = fallback, input = control, resource = snapshotLease
+        let link = transport, source = fallback, input = control, resource = snapshotLease, bridge = sdk
+        sdk = nil
         snapshotLease = nil
         transport = nil
         fallback = nil
@@ -443,6 +507,7 @@ final class NativeMirrorDevice: @unchecked Sendable {
         source?.stop()
         resource?.release(using: cleanup)
         link?.stop()
+        bridge?.stop()
         lock.lock()
         stoppingVideo = false
         lock.broadcast()

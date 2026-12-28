@@ -1,0 +1,154 @@
+import Darwin
+import Foundation
+
+@main
+struct NativeMirrorSDKTest {
+    static func main() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("screenmoor-sdk-test-" + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let launcher = root.appendingPathComponent("launcher")
+        let phone = root.appendingPathComponent("phone.py")
+        let marker = root.appendingPathComponent("mode")
+        let controls = root.appendingPathComponent("controls")
+        let pidFile = root.appendingPathComponent("pid")
+        try """
+        #!/bin/sh
+        cd "$(dirname "$0")"
+        exec /usr/bin/python3 ./phone.py "$@"
+        """.write(to: launcher, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: launcher.path)
+        try """
+        import json,os,signal,struct,sys,time
+        assert sys.argv[1:]==['--mirror-sdk']
+        open('pid','w').write(str(os.getpid()))
+        line=sys.stdin.buffer.readline()
+        if not line: sys.exit(2)
+        config=json.loads(line)
+        with open('controls','a') as log: log.write(json.dumps(config)+'\\n')
+        mode=open('mode').read().strip()
+        def frame(kind,payload=b''):
+            sys.stdout.buffer.write(bytes([kind])+struct.pack('>I',len(payload))+payload)
+            sys.stdout.buffer.flush()
+        if mode=='stall':
+            signal.signal(signal.SIGTERM,signal.SIG_IGN)
+            frame(2)
+            time.sleep(12)
+        elif mode=='eof':
+            sys.stdout.buffer.write(b'\\x01\\x00\\x00')
+            sys.exit(0)
+        elif mode=='error': frame(3)
+        elif mode=='empty': frame(1)
+        elif mode=='oversize':
+            sys.stdout.buffer.write(b'\\x01'+struct.pack('>I',8388609))
+            sys.stdout.buffer.flush()
+        else:
+            frame(2)
+            for index in range(128 if mode=='stress' else 1):
+                frame(1,b'\\x00\\x00\\x00\\x01'+bytes([index%256]))
+        for line in sys.stdin.buffer:
+            value=json.loads(line)
+            with open('controls','a') as log: log.write(json.dumps(value)+'\\n')
+            if value.get('op')=='close': break
+        """.write(to: phone, atomically: true, encoding: .utf8)
+        let hdc = root.appendingPathComponent("hdc")
+        try Data([1]).write(to: hdc)
+        func mode(_ value: String) throws { try value.write(to: marker, atomically: true, encoding: .utf8) }
+        func ended() throws {
+            let pid = try Int32(String(contentsOf: pidFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines))!
+            let deadline = Date().addingTimeInterval(2)
+            while kill(pid, 0) == 0 && Date() < deadline { usleep(10_000) }
+            precondition(kill(pid, 0) != 0 && errno == ESRCH, "SDK child must be reaped")
+        }
+        try mode("normal")
+        for cycle in 0..<4 {
+            let ready = DispatchSemaphore(value: 0)
+            let frame = DispatchSemaphore(value: 0)
+            let sdk = NativeMirrorSDK(serial: "SERIAL123", hdc: hdc, launcher: launcher, cancelled: { false })
+            try sdk.open(scale: cycle % 2 + 1, onPacket: { bytes in
+                if bytes.count == 5 { frame.signal() }
+            }, onReady: { ready.signal() }, onError: { _ in preconditionFailure("unexpected SDK error") })
+            precondition(ready.wait(timeout: .now() + 3) == .success)
+            precondition(frame.wait(timeout: .now() + 3) == .success)
+            try sdk.touch(.down, x: 5, y: 6)
+            try sdk.touch(.move, x: 5, y: 9)
+            try sdk.touch(.up, x: 5, y: 9)
+            try sdk.requestKeyframe()
+            try sdk.setOrientation(.horizontal)
+            sdk.stop()
+            try ended()
+        }
+        let log = try String(contentsOf: controls, encoding: .utf8)
+        precondition(log.contains("\"serial\": \"SERIAL123\""))
+        precondition(log.contains("\"op\": \"down\""))
+        precondition(log.contains("\"op\": \"keyframe\""))
+        precondition(log.contains("\"op\": \"horizontal\""))
+        precondition(log.components(separatedBy: "\"op\": \"close\"").count == 5)
+
+        try mode("stress")
+        let stress = DispatchSemaphore(value: 0)
+        let count = AtomicCount()
+        let sdk = NativeMirrorSDK(serial: "SERIAL123", hdc: hdc, launcher: launcher, cancelled: { false })
+        try sdk.open(scale: 1, onPacket: { _ in
+            if count.advance() == 128 { stress.signal() }
+        }, onReady: {}, onError: { _ in preconditionFailure("stress stream failed") })
+        precondition(stress.wait(timeout: .now() + 5) == .success)
+        sdk.stop()
+        try ended()
+
+        // A bridge that stops reading must neither block input indefinitely
+        // nor survive a close. Its reader must not interfere with the next open.
+        try mode("stall")
+        let stalled = DispatchSemaphore(value: 0)
+        try sdk.open(scale: 1, onPacket: { _ in preconditionFailure() }, onReady: { stalled.signal() },
+                     onError: { _ in preconditionFailure("stop should suppress late errors") })
+        precondition(stalled.wait(timeout: .now() + 3) == .success)
+        let start = DispatchTime.now()
+        try sdk.touch(.down, x: 3, y: 8)
+        do {
+            for x in 0..<16_000 { try sdk.touch(.move, x: x, y: 8) }
+            preconditionFailure("expected bounded pipe backpressure")
+        } catch NativeMirrorDevice.Failure.videoUnavailable {}
+        sdk.stop()
+        precondition(DispatchTime.now() < start + 8)
+        try ended()
+        try mode("normal")
+        let reopened = DispatchSemaphore(value: 0)
+        try sdk.open(scale: 1, onPacket: { _ in reopened.signal() }, onReady: {}, onError: { _ in preconditionFailure() })
+        precondition(reopened.wait(timeout: .now() + 3) == .success)
+        try sdk.touch(.down, x: 19, y: 20)
+        sdk.stop()
+        try ended()
+        let recent = try String(contentsOf: controls, encoding: .utf8).split(separator: "\n").suffix(2)
+        precondition(recent.first?.contains("\"op\": \"up\"") == true)
+        precondition(recent.last?.contains("\"op\": \"close\"") == true)
+        for failure in ["error", "empty", "oversize", "eof"] {
+            try mode(failure)
+            let failed = DispatchSemaphore(value: 0)
+            let sdk = NativeMirrorSDK(serial: "SERIAL123", hdc: hdc, launcher: launcher, cancelled: { false })
+            try sdk.open(scale: 1, onPacket: { _ in preconditionFailure("invalid stream emitted a frame") },
+                onReady: {}, onError: { _ in failed.signal() })
+            precondition(failed.wait(timeout: .now() + 3) == .success)
+            sdk.stop()
+            try ended()
+        }
+        let missing = NativeMirrorSDK(serial: "SERIAL123", hdc: hdc,
+            launcher: root.appendingPathComponent("missing"), cancelled: { false })
+        do { try missing.open(scale: 1, onPacket: { _ in }, onReady: {}, onError: { _ in });
+            preconditionFailure("missing launcher started") }
+        catch { missing.stop() }
+        let cancelled = NativeMirrorSDK(serial: "SERIAL123", hdc: hdc,
+            launcher: launcher, cancelled: { true })
+        do { try cancelled.open(scale: 1, onPacket: { _ in }, onReady: {}, onError: { _ in });
+            preconditionFailure("cancelled launch started") }
+        catch NativeMirrorDevice.Failure.cancelled { cancelled.stop() }
+        print("NativeMirrorSDK synthetic process, controls, errors, stress and cleanup PASS")
+    }
+}
+
+private final class AtomicCount: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    func advance() -> Int { lock.lock(); defer { lock.unlock() }; count += 1; return count }
+}

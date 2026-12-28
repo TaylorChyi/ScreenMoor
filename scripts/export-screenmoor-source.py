@@ -23,15 +23,16 @@ REQUIRED = {
     "CONTRIBUTING.md", ".github/workflows/screenmoor-checks.yml",
     "src/capture/ScreenMoorCapture.c", "src/test/capture/ScreenMoorCaptureTest.c",
     "scripts/build-capture.sh", "scripts/check-backend-package.py",
+    "scripts/build-mirror-sdk.sh", "src/sdk/ScreenMoorSDK.java", "src/test/sdk/ScreenMoorSDKTest.java",
     *(f"src/main/swift/Backend{part}.swift" for part in
       ("Core", "Types", "Channel", "Workspace", "Jobs", "Mirror", "Socket", "MCP",
        "Device", "Metrics", "Files", "Transfers", "MTP", "Gallery", "Photos")),
     *(f"src/test/swift/Backend{part}Test.swift" for part in
       ("Device", "Metrics", "MTP", "Files", "Photos", "MCP", "Workspace")),
     *(f"src/main/swift/NativeMirror{part}.swift" for part in
-      ("App", "Session", "Device", "Transport", "Control", "Fallback", "Input", "Gestures", "Overlay", "Window", "Playout", "Video")),
+      ("App", "Session", "Device", "SDK", "Transport", "Control", "Fallback", "Input", "Gestures", "Overlay", "Window", "Playout", "Video")),
     *(f"src/test/swift/NativeMirror{part}Test.swift" for part in
-      ("Session", "Device", "Control", "Fallback", "Input", "Gestures", "Overlay", "Window", "Video")),
+      ("Session", "Device", "SDK", "Control", "Fallback", "Input", "Gestures", "Overlay", "Window", "Video")),
     "scripts/workspace-sources.sh", "scripts/test-source-export.py",
     "scripts/build-puralink.sh", "scripts/install-puralink.sh", "scripts/puralink-watch-test.sh",
     ".gitignore", "README.md", "README.en.md", "LICENSE", "THIRD-PARTY-NOTICES.md",
@@ -54,7 +55,7 @@ SCRIPTS = {
     "RoundDemo.swift", "HelpCapture.swift", "build-capture.sh",
     "MakePromo.swift", "render-media.sh", "export-screenmoor-source.py", "capture-workspace.sh", "workspace-demo.py", "DemoChapters.swift", "USBCat.swift",
 }
-TEXT_EXTENSIONS = {".c", ".swift", ".md", ".svg", ".txt", ".py", ".sh", ".yml"}
+TEXT_EXTENSIONS = {".c", ".java", ".swift", ".md", ".svg", ".txt", ".py", ".sh", ".yml"}
 PRIVATE_PATTERNS = {
     "absolute workstation path": re.compile(rb"/(?:Users|Volumes|private/var)/[A-Za-z0-9_. -]+"),
     "device serial": re.compile(rb"\b7EQ[A-Za-z0-9]{8,}\b"),
