@@ -3,7 +3,7 @@ import CoreGraphics
 /// ScreenMoor's pair of screens. Render the same artwork at each point size
 /// so the sidebar and mirror can use transparent, appearance-aware variants.
 enum ScreenMoorMark {
-    enum Surface { case app, mirrorApp, lightSidebar, darkSidebar }
+    enum Surface { case app, mirrorApp, phoneApp, lightSidebar, darkSidebar }
 
     static func image(pixels: Int, surface: Surface, greeting: CGFloat = 0) -> CGImage {
         let g = CGContext(data: nil, width: pixels, height: pixels, bitsPerComponent: 8,
@@ -15,7 +15,7 @@ enum ScreenMoorMark {
         g.setLineJoin(.round)
         g.setLineCap(.round)
         let dark = surface == .darkSidebar || surface == .mirrorApp
-        let appIcon = surface == .app || surface == .mirrorApp
+        let appIcon = surface == .app || surface == .mirrorApp || surface == .phoneApp
         let ink = CGColor(gray: dark ? 0.985 : 0.083, alpha: 1)
         let paper = CGColor(gray: dark ? 0.083 : 0.985, alpha: 1)
         func box(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat, _ radius: CGFloat) -> CGPath {
@@ -24,10 +24,18 @@ enum ScreenMoorMark {
         }
         if appIcon {
             g.setFillColor(paper)
-            g.addPath(box(9.8, 9.8, 80.4, 80.4, 18))
-            g.fillPath()
+            let inset: CGFloat = 9.8
+            let side = 100 - 2 * inset
+            var fit: CGFloat = pixels <= 32 ? 0.75 : 0.70
+            if surface == .phoneApp {
+                // The launcher masks the whole tile. Preserve the mark's size relative to the paper.
+                g.fill(CGRect(x: 0, y: 0, width: 100, height: 100))
+                fit *= 100 / side
+            } else {
+                g.addPath(box(inset, inset, side, side, 18))
+                g.fillPath()
+            }
             g.translateBy(x: 50, y: 50)
-            let fit: CGFloat = pixels <= 32 ? 0.75 : 0.70
             g.scaleBy(x: fit, y: fit)
             g.translateBy(x: -50, y: -50)
         }

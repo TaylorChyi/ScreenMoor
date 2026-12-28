@@ -606,8 +606,29 @@ enum DesktopTest {
         print("Interrupted transfer, device isolation, stale events and conflict dismissal PASS")
     }
 
+    private static func checkLauncherIcons() throws {
+        let mac = NSBitmapImageRep(cgImage: ScreenMoorMark.image(pixels: 512, surface: .app))
+        precondition(mac.colorAt(x: 0, y: 256)!.alphaComponent == 0)
+        func checkPhone(_ tile: NSBitmapImageRep) {
+            precondition(tile.pixelsWide == 512 && tile.pixelsHigh == 512)
+            for x in [0, 511] {
+                for y in [0, 511] {
+                    precondition(tile.colorAt(x: x, y: y)!.alphaComponent == 1, "Inset phone icon")
+                }
+            }
+        }
+        checkPhone(NSBitmapImageRep(cgImage: ScreenMoorMark.image(pixels: 512, surface: .phoneApp)))
+        if FileManager.default.fileExists(atPath: "harmony/AppScope/app.json5") {
+            for root in ["harmony/AppScope", "harmony/entry/src/main"] {
+                let file = URL(fileURLWithPath: root + "/resources/base/media/icon.png")
+                checkPhone(NSBitmapImageRep(data: try Data(contentsOf: file))!)
+            }
+        }
+    }
+
     @MainActor static func main() async throws {
         NSApplication.shared.setActivationPolicy(.prohibited)
+        try checkLauncherIcons()
         InterfaceSettings.shared.refreshLanguage(["zh-Hans"])
         precondition(GalleryImport.destination("全部相册") == "ScreenMoor")
         precondition(GalleryImport.destination("旅行") == "旅行")

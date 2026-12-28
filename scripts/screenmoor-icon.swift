@@ -3,6 +3,12 @@ import AppKit
 @main
 enum RenderIcon {
     static func main() throws {
+        if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--phone" {
+            let image = ScreenMoorMark.image(pixels: 512, surface: .phoneApp)
+            let data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])!
+            try data.write(to: URL(fileURLWithPath: CommandLine.arguments[2]), options: .atomic)
+            return
+        }
         let output = URL(fileURLWithPath: CommandLine.arguments[1])
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
         let brand = URL(fileURLWithPath: CommandLine.arguments[2])
