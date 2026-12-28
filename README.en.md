@@ -32,7 +32,9 @@ Automatic mirroring starts when ScreenMoor is running and your authorised phone 
 
 Drag the empty part of the title bar or hold ⌥ and drag the picture to move the window. On the native macOS title bar, red stops mirroring, yellow minimises the window and green uses the system window controls. Drag an edge to resize the window. Press ⌘M to minimise or ⌘W to stop mirroring.
 
-Swipe horizontally with two fingers to turn pages or vertically to scroll. Each gesture follows its dominant direction. A ring marks a long press. Pinch to zoom the Mac view, Shift-drag to pan and press ⌘0 to reset. Zoom in the phone app stays unchanged.
+Swipe horizontally with two fingers to turn pages or vertically to scroll. Each gesture follows its dominant direction. Keep both fingers on the trackpad to pause, then continue or slide back to fine-tune the position. Lift either finger to end the drag.
+
+A ring marks a long press. Pinch to zoom the Mac view, Shift-drag to pan and press ⌘0 to reset. Zoom in the phone app stays unchanged.
 
 Portrait and landscape remember their own window position, size and toolbar edge. Choose mini mode in More and drag it near a screen edge to snap it into place. Hover and click Restore or double-click the mini window. Unlock the phone to resume in the same window. Copy, save or drag a screenshot from the corner thumbnail. Wait for the copy confirmation before pasting.
 
