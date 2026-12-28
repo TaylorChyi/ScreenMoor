@@ -85,6 +85,30 @@ struct MirrorPanel {
     }
 }
 
+// Start the first keystroke immediately. If the previous HDC command is
+// still running, combine only adjacent strokes that have not yet started.
+final class MirrorTypingBatch: @unchecked Sendable {
+    typealias Stroke = NativeMirrorDevice.Stroke
+    private let lock = NSLock()
+    private var pending: [Stroke]
+    init(_ first: Stroke) { pending = [first] }
+
+    func append(_ stroke: Stroke) -> Bool {
+        lock.withLock {
+            guard !pending.isEmpty, pending.count < 4 else { return false }
+            pending.append(stroke)
+            return true
+        }
+    }
+
+    func take() -> [Stroke] {
+        lock.withLock {
+            defer { pending.removeAll() }
+            return pending
+        }
+    }
+}
+
 @MainActor
 final class NativeMirrorSession {
     typealias Device = NativeMirrorDevice
@@ -94,6 +118,8 @@ final class NativeMirrorSession {
     private let monitor = DispatchQueue(label: "mirror.privacy", qos: .userInitiated)
     private let touches = OperationQueue()
     private let keys = OperationQueue()
+    private var typing: MirrorTypingBatch?
+    private var readyTicket: Int?
     private let gestures = NativeMirrorGestures()
     private let window: NativeMirrorWindow
     private let emit: ([String: Any]) -> Void
@@ -144,6 +170,7 @@ final class NativeMirrorSession {
             guard let self, !self.probe, !self.closed, self.state == "streaming",
                   self.pendingText == nil, let pixels = self.panel.pixels, self.keys.operationCount < 48
             else { result(false); return }
+            self.typing = nil
             self.pendingText = result
             let (x, y) = self.lastTouch ?? Self.physicalPoint(x: pixels.width / 2, y: pixels.height / 2, width: pixels.width, rotated: self.rotated)
             let ticket = self.generation
@@ -212,7 +239,9 @@ final class NativeMirrorSession {
         onClose = nil
         releaseStream()
         window.close()
-        capture.async { DispatchQueue.main.async { finished() } }
+        monitor.async { [capture] in
+            capture.async { DispatchQueue.main.async { finished() } }
+        }
     }
 
     private func check() {
@@ -227,18 +256,26 @@ final class NativeMirrorSession {
         checking = true
         let ticket = generation
         let verify = now - lastUSBCheck > 10
+        let startingSDK = !life.capturing && life.failures == 0 && device.canStartSDK
+        let resuming = !state.isEmpty
         monitor.async { [device, weak self] in
             let privacy: Device.PrivacyState
             do {
-                if verify { try device.verifySingleUSB() }
-                privacy = try device.privacyState()
+                if startingSDK {
+                    privacy = try device.checkSDKStartup(resuming: resuming)
+                } else {
+                    if verify { try device.verifySingleUSB() }
+                    privacy = try device.privacyState()
+                }
             } catch { privacy = .unknown }
             DispatchQueue.main.async {
                 guard let self, !self.closed else { return }
                 self.checking = false
                 guard self.generation == ticket else { return }
                 if privacy == .ready { self.lastConfirmed = self.now }
-                if verify && privacy != .unknown { self.lastUSBCheck = self.now }
+                if startingSDK ? privacy == .ready : (verify && privacy != .unknown) {
+                    self.lastUSBCheck = self.now
+                }
                 let decision = self.life.check(privacy, at: self.now,
                                                startingSDK: !self.life.capturing && device.canStartSDK)
                 self.apply(decision)
@@ -329,7 +366,7 @@ final class NativeMirrorSession {
         }
         capture.async { [device, weak self, probe] in
             do {
-                let panel = try? device.displaySize()
+                let panel = device.openingPanel()
                 guard DispatchQueue.main.sync(execute: {
                     guard let self, self.generation == ticket, !self.closed else { return false }
                     self.openingSize = panel
@@ -341,8 +378,21 @@ final class NativeMirrorSession {
                         // Static pages send heartbeats. Never count them as decoded frames.
                         self.life.frame(at: self.now)
                     }
-                }, onPacket: { player.push($0) }, onReady: {
+                }, onPacket: { player.push($0) }, onReady: { [weak self] in
                     try? device.requestKeyframe()
+                    guard device.backendSuffix == "-SDK" else { return }
+                    DispatchQueue.main.async {
+                        guard let self, self.readyTicket != ticket, self.generation == ticket,
+                              !self.closed, self.state == "connecting" else { return }
+                        self.readyTicket = ticket
+                        // Some devices acknowledge the encoder before it can
+                        // honour the first IDR request. Retry once, only while blank.
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+                            guard let self, !self.closed, self.generation == ticket,
+                                  self.state == "connecting" else { return }
+                            self.capture.async { try? device.requestKeyframe() }
+                        }
+                    }
                 }, onError: { [weak self] reason in
                     guard reason == .orientationUnavailable else { failed(); return }
                     DispatchQueue.main.async {
@@ -372,6 +422,7 @@ final class NativeMirrorSession {
         let reply = pendingText
         pendingText = nil
         reply?(false)
+        typing = nil
         keys.cancelAllOperations()
         touches.cancelAllOperations()
         device.cancelCommands()
@@ -388,7 +439,8 @@ final class NativeMirrorSession {
         panel.change(to: frame)
         geometryTask?.cancel()
         if initial {
-            panel.accept(openingSize, for: panel.revision)
+            let discovered = device.takeOpeningDisplay()
+            panel.accept(openingSize ?? discovered, for: panel.revision)
             openingSize = nil
             if panel.pixels != nil { return }
         }
@@ -458,6 +510,7 @@ final class NativeMirrorSession {
     private func input(_ event: MirrorInput) {
         guard !closed, !probe, state == "streaming", panel.frame != nil else { return }
         if case .key(let name) = event {
+            if name == "backspace" { type(.backspace); return }
             if let key = Self.keysByName[name] { enqueue { try $0.sendKey(key) } }
             return
         }
@@ -471,7 +524,9 @@ final class NativeMirrorSession {
         switch event {
         case .touch, .scroll, .wheel: gestures.handle(event, width: width, height: height)
         case .key: break
-        case .text(let text): enqueue { try $0.inputText(text, x: x, y: y) }
+        case .text(let text):
+            if let stroke = Device.Stroke.character(text) { type(stroke) }
+            else { enqueue { try $0.inputText(text, x: x, y: y) } }
         case .paste(let text): enqueue { try $0.paste(text, x: x, y: y) }
         }
     }
@@ -483,8 +538,16 @@ final class NativeMirrorSession {
         "enter": .enter, "backspace": .backspace, "tab": .tab
     ]
 
-    private func enqueue(_ work: @escaping @Sendable (Device) throws -> Void) {
+    private func type(_ stroke: Device.Stroke) {
+        if typing?.append(stroke) == true { return }
+        let batch = MirrorTypingBatch(stroke)
+        enqueue(batch: batch) { try $0.type(batch.take()) }
+    }
+
+    private func enqueue(batch: MirrorTypingBatch? = nil, _ work: @escaping @Sendable (Device) throws -> Void) {
+        typing = nil
         guard keys.operationCount < 48 else { feedback("输入繁忙，请稍后再试", "Input busy. Try again shortly."); return }
+        typing = batch
         let ticket = generation
         keys.addOperation { [device, weak self] in
             do { try work(device) }

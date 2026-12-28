@@ -21,7 +21,7 @@ final class NativeMirrorPlayout: @unchecked Sendable {
     }
     private let lock = NSLock()
     private let worker = DispatchQueue(label: "screenmoor.native-mirror.decode", qos: .userInteractive)
-    private let decoder = NativeMirrorDecoder()
+    private lazy var decoder = NativeMirrorDecoder() // Worker queue only.
     private let onFrame: @MainActor (CGImage, String, Int, Int) -> Void
     private let onKeyframe: () -> Void
     private var packets: [Packet] = []
@@ -46,6 +46,8 @@ final class NativeMirrorPlayout: @unchecked Sendable {
          onKeyframe: @escaping () -> Void) {
         self.onFrame = onFrame
         self.onKeyframe = onKeyframe
+        // Initialise Metal concurrently with device negotiation, off the main actor.
+        worker.async { [weak self] in _ = self?.decoder }
     }
 
     func push(_ data: Data) {

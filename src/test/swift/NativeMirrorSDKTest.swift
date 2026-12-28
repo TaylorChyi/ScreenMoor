@@ -62,10 +62,19 @@ struct NativeMirrorSDKTest {
             precondition(kill(pid, 0) != 0 && errno == ESRCH, "SDK child must be reaped")
         }
         try mode("normal")
+        let warm = NativeMirrorSDK(serial: "SERIAL123", hdc: hdc, launcher: launcher, cancelled: { false })
+        try warm.prepare()
+        try warm.prepare()
+        let limit = Date().addingTimeInterval(3)
+        while !FileManager.default.fileExists(atPath: pidFile.path) && Date() < limit { usleep(10_000) }
+        warm.stop()
+        try ended()
+        precondition(!FileManager.default.fileExists(atPath: controls.path), "preparation sent a device command")
         for cycle in 0..<4 {
             let ready = DispatchSemaphore(value: 0)
             let frame = DispatchSemaphore(value: 0)
             let sdk = NativeMirrorSDK(serial: "SERIAL123", hdc: hdc, launcher: launcher, cancelled: { false })
+            if cycle == 0 { try sdk.prepare() }
             try sdk.open(scale: cycle % 2 + 1, onPacket: { bytes in
                 if bytes.count == 5 { frame.signal() }
             }, onReady: { ready.signal() }, onError: { _ in preconditionFailure("unexpected SDK error") })

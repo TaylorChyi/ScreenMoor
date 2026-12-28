@@ -38,6 +38,15 @@ final class NativeMirrorDevice: @unchecked Sendable {
     private let commandLock = NSLock()
     private var commandGeneration = 0
     private var commands: [ObjectIdentifier: Process] = [:]
+    private struct Startup {
+        let bridge: NativeMirrorSDK
+        let generation: Int
+        let panel: StartupPanel
+        let verifiedUSB: Double
+        let verifiedFocus: Double
+    }
+    private var startup: Startup?
+    private var openingDisplay: StartupPanel?
     private var transport: NativeMirrorTransport?
     private var sdk: NativeMirrorSDK?
     private var fallback: NativeMirrorFallback?
@@ -85,6 +94,7 @@ final class NativeMirrorDevice: @unchecked Sendable {
         try checkGeneration(expected)
         let process = Process()
         process.executableURL = hdc
+        process.qualityOfService = .userInitiated
         process.arguments = arguments
         process.standardInput = FileHandle.nullDevice
         let pipe = Pipe()
@@ -168,6 +178,69 @@ final class NativeMirrorDevice: @unchecked Sendable {
         guard !dump.contains("Bounds<L,T,W,H>") else { throw Failure.invalidResponse }
         guard let size = Self.parseLegacySize(try shell("SP_daemon -screen")) else { throw Failure.invalidResponse }
         return size
+    }
+
+    // The first SDK attempt already performs a complete USB and focus check.
+    // Overlap local JVM initialisation and display discovery with the two WMS
+    // queries. No serial or capture command enters the bridge at this point.
+    func checkSDKStartup(resuming: Bool = false) throws -> PrivacyState {
+        let ticket = generation()
+        // While covered, poll only the usual focus state. Do not spin up a
+        // runtime or query display geometry on every locked-screen tick.
+        let resumed = resuming ? try privacyState() : nil
+        let checked = ProcessInfo.processInfo.systemUptime
+        if let resumed, resumed != .ready { return resumed }
+        try checkGeneration(ticket)
+        try verifySingleUSB()
+        let verifiedUSB = ProcessInfo.processInfo.systemUptime
+        guard let sdkURL else { return try privacyState() }
+        let bridge = NativeMirrorSDK(serial: serial, hdc: hdc, launcher: sdkURL,
+            cancelled: { [weak self] in self?.generation() != ticket })
+        try? bridge.prepare()
+        let size = StartupPanel()
+        DispatchQueue.global(qos: .userInitiated).async(group: size.group) { [self] in
+            if generation() == ticket { size.value = try? displaySize() }
+        }
+        let privacy = resumed ?? ((try? privacyState()) ?? .unknown)
+        let verifiedFocus = resuming ? checked : ProcessInfo.processInfo.systemUptime
+        // A slow panel query must not stall a verified stream. A missing size
+        // is refreshed from the first frame before enabling touch injection.
+        if privacy == .ready && !resuming { _ = size.group.wait(timeout: .now() + .milliseconds(120)) }
+        guard privacy == .ready, generation() == ticket else {
+            bridge.stop()
+            return privacy == .ready ? .unknown : privacy
+        }
+        lock.lock()
+        let accepted = generation() == ticket && !stoppingVideo && !opening && startup == nil && sdk == nil
+        if accepted {
+            startup = Startup(bridge: bridge, generation: ticket, panel: size,
+                              verifiedUSB: verifiedUSB, verifiedFocus: verifiedFocus)
+        }
+        lock.unlock()
+        if !accepted { bridge.stop(); return .unknown }
+        return .ready
+    }
+
+    // Single writer, read only after the dispatch group joins.
+    private final class StartupPanel: @unchecked Sendable {
+        let group = DispatchGroup()
+        var value: Size?
+        var available: Size? { group.wait(timeout: .now()) == .success ? value : nil }
+    }
+
+    func openingPanel() -> Size? {
+        if let prepared = lock.withLock({ startup }) { return prepared.panel.available }
+        return try? displaySize()
+    }
+
+    // Display discovery may finish while the encoder negotiates. Reuse that
+    // result once, without waiting on the main actor or carrying it across sessions.
+    func takeOpeningDisplay() -> Size? {
+        let display = lock.withLock {
+            defer { openingDisplay = nil }
+            return openingDisplay
+        }
+        return display?.available
     }
 
     private static func captures(_ pattern: String, in text: String) -> [[String]] {
@@ -295,15 +368,36 @@ final class NativeMirrorDevice: @unchecked Sendable {
                                           "{":2059, "}":2060, "|":2061, ":":2062, "\"":2063, "?":2064]
         return shifted[character].map { ($0, true) }
     }
+
+    // Only locally mapped, complete key strokes can share a command. Never
+    // interpolate pasted text, split a modifier pair or retry a partial batch.
+    struct Stroke: Sendable {
+        fileprivate let code: Int
+        fileprivate let shift: Bool
+
+        static func character(_ text: String) -> Stroke? {
+            guard text.count == 1, let first = text.first, let (code, shift) = fastKey(first) else { return nil }
+            return Stroke(code: code, shift: shift)
+        }
+
+        static let backspace = Stroke(code: Key.backspace.rawValue, shift: false)
+
+        fileprivate var arguments: String {
+            shift ? " -d 2047 -d \(code) -u \(code) -u 2047" : " -d \(code) -u \(code)"
+        }
+    }
+
+    func type(_ strokes: [Stroke]) throws {
+        guard (1...4).contains(strokes.count) else { throw Failure.resourceLimit }
+        _ = try shell("uinput -K" + strokes.map(\.arguments).joined())
+    }
+
     func inputText(_ text: String, x: Int, y: Int) throws {
         let expected = generation()
         guard !text.isEmpty, text.utf8.count <= 64 * 1024, x >= 0, y >= 0 else { throw Failure.resourceLimit }
-        if text.count == 1, let character = text.first, let (code, shift) = Self.fastKey(character) {
+        if let stroke = Stroke.character(text) {
             try checkGeneration(expected)
-            let command = shift
-                ? "uinput -K -d 2047 -d \(code) -u \(code) -u 2047"
-                : "uinput -K -d \(code) -u \(code)"
-            _ = try shell(command)
+            try type([stroke])
             try checkGeneration(expected)
             return
         }
@@ -346,8 +440,13 @@ final class NativeMirrorDevice: @unchecked Sendable {
         opening = true
         let skipExtension = extensionFailed
         let launcher = sdkFailed ? nil : sdkURL
+        let prepared = startup?.generation == ticket ? startup : nil
+        let stale = prepared == nil ? startup : nil
+        openingDisplay = prepared?.panel
+        startup = nil
         lock.unlock()
         defer { lock.lock(); opening = false; lock.broadcast(); lock.unlock() }
+        stale?.bridge.stop()
         // Recheck the actual USB target and privacy before each new capture process.
         // A rejected extension can take several seconds to return.
         func authoriseCapture() throws {
@@ -358,8 +457,14 @@ final class NativeMirrorDevice: @unchecked Sendable {
         }
         func startSDK() throws -> Bool {
             guard let launcher else { return false }
-            try authoriseCapture()
-            let bridge = NativeMirrorSDK(serial: serial, hdc: hdc, launcher: launcher,
+            let now = ProcessInfo.processInfo.systemUptime
+            if let prepared, prepared.generation == ticket, !preferExtension,
+               now - prepared.verifiedFocus <= 0.25, now - prepared.verifiedUSB <= 2 {
+                try checkGeneration(ticket)
+            } else {
+                try authoriseCapture()
+            }
+            let bridge = prepared?.bridge ?? NativeMirrorSDK(serial: serial, hdc: hdc, launcher: launcher,
                 cancelled: { [weak self] in self?.generation() != ticket })
             // Publish before open so even an immediate ready callback can request an IDR.
             lock.withLock { sdk = bridge }
@@ -501,12 +606,16 @@ final class NativeMirrorDevice: @unchecked Sendable {
         while stoppingVideo || opening { lock.wait() }
         stoppingVideo = true
         let link = transport, source = fallback, input = control, resource = snapshotLease, bridge = sdk
+        let unused = startup
+        startup = nil
+        openingDisplay = nil
         sdk = nil
         snapshotLease = nil
         transport = nil
         fallback = nil
         control = nil
         lock.unlock()
+        unused?.bridge.stop()
         input?.cancel()
         source?.stop()
         resource?.release(using: cleanup)

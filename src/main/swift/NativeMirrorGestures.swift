@@ -110,7 +110,8 @@ final class NativeMirrorGestures {
             stalledScrollTimer?.invalidate(); stalledScrollTimer = nil
             if owner != nil { release() }
             wheelPending = 0
-            lastDirectEvent = ProcessInfo.processInfo.systemUptime
+            // Down does not consume the first drag sample’s frame budget.
+            lastDirectEvent = -.infinity
             begin(.direct, x, y)
         case "move":
             guard owner == .direct else { return }

@@ -10,6 +10,12 @@ struct NativeMirrorSessionTest {
             MirrorApp.main()
             return
         }
+        let batch = MirrorTypingBatch(.backspace)
+        for _ in 0..<3 { precondition(batch.append(.backspace)) }
+        precondition(!batch.append(.backspace))
+        precondition(batch.take().count == 4 && !batch.append(.backspace) && batch.take().isEmpty)
+        let immediate = MirrorTypingBatch(.backspace)
+        precondition(immediate.take().count == 1 && !immediate.append(.backspace))
         try checkShots()
         try integration(usingSDK: false)
         try integration(usingSDK: true)
@@ -124,15 +130,24 @@ struct NativeMirrorSessionTest {
             import json,pathlib,struct,sys
             assert sys.argv[1:]==['--mirror-sdk']
             root=pathlib.Path(__file__).parents[4]
-            assert json.loads(sys.stdin.readline())['op']=='open'
+            first=sys.stdin.readline()
+            if not first: sys.exit(0)
+            assert json.loads(first)['op']=='open'
             with open(root/'lifetime','a') as log: log.write('open\\n')
             frame=(root/'synthetic.h264').read_bytes()
-            sys.stdout.buffer.write(struct.pack('>BIBI',2,0,1,len(frame))+frame)
+            # The encoder is announced before it will accept an IDR.
+            sys.stdout.buffer.write(struct.pack('>BI',2,0))
             sys.stdout.buffer.flush()
+            requests=0
             for line in sys.stdin:
                 op=json.loads(line)['op']
                 if op=='close': break
                 assert op=='keyframe'
+                requests+=1
+                if requests==2:
+                    sys.stdout.buffer.write(struct.pack('>BI',1,len(frame))+frame)
+                    sys.stdout.buffer.flush()
+            assert requests==2
             with open(root/'lifetime','a') as log: log.write('close\\n')
             """.write(to: launcher, atomically: true, encoding: .utf8)
             try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: launcher.path)

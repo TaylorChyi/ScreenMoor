@@ -14,6 +14,7 @@ final class NativeMirrorSDK: @unchecked Sendable {
     private let touchLock = NSLock()
     private var process: Process?
     private var input: Pipe?
+    private var preparedOutput: Pipe?
     private var stopping = false
     private var contact: (x: Int, y: Int)?
 
@@ -26,19 +27,20 @@ final class NativeMirrorSDK: @unchecked Sendable {
 
     deinit { stop() }
 
-    func open(scale: Int, onPacket: @escaping @Sendable (Data) -> Void,
-              onReady: @escaping @Sendable () -> Void,
-              onError: @escaping @Sendable (Failure) -> Void) throws {
+    // Start only the local runtime. The helper blocks on stdin and receives
+    // neither a target nor a command until the device checks have passed.
+    func prepare() throws {
         guard !cancelled() else { throw Failure.cancelled }
-        guard (1...8).contains(scale),
-              serial.range(of: "^[A-Za-z0-9_-]{8,}$", options: .regularExpression) != nil,
+        guard serial.range(of: "^[A-Za-z0-9_-]{8,}$", options: .regularExpression) != nil,
               hdc.isFileURL, launcher.isFileURL, hdc.path.hasPrefix("/"), launcher.path.hasPrefix("/") else {
             throw Failure.invalidConfiguration
         }
         lock.lock()
+        if preparedOutput != nil && !stopping { lock.unlock(); return }
         guard process == nil, !stopping else { lock.unlock(); throw Failure.videoUnavailable }
         let child = Process()
         child.executableURL = launcher
+        child.qualityOfService = .userInitiated
         child.arguments = ["--mirror-sdk"]
         let stdin = Pipe(), stdout = Pipe()
         child.standardInput = stdin
@@ -51,7 +53,22 @@ final class NativeMirrorSDK: @unchecked Sendable {
         _ = fcntl(writeFD, F_SETFL, flags | O_NONBLOCK)
         process = child
         input = stdin
+        preparedOutput = stdout
         contact = nil
+        lock.unlock()
+    }
+
+    func open(scale: Int, onPacket: @escaping @Sendable (Data) -> Void,
+              onReady: @escaping @Sendable () -> Void,
+              onError: @escaping @Sendable (Failure) -> Void) throws {
+        guard (1...8).contains(scale) else { throw Failure.invalidConfiguration }
+        try prepare()
+        lock.lock()
+        guard let child = process, let stdout = preparedOutput, !stopping else {
+            lock.unlock()
+            throw Failure.videoUnavailable
+        }
+        preparedOutput = nil
         lock.unlock()
         do {
             try send(["op": "open", "serial": serial, "hdc": hdc.path, "scale": scale])
@@ -99,6 +116,8 @@ final class NativeMirrorSDK: @unchecked Sendable {
         if let expected, child !== expected { lock.unlock(); return }
         stopping = true
         let held = contact
+        let unusedOutput = preparedOutput
+        preparedOutput = nil
         contact = nil
         lock.unlock()
 
@@ -106,11 +125,12 @@ final class NativeMirrorSDK: @unchecked Sendable {
         if let fd = input?.fileHandleForWriting.fileDescriptor {
             if let held { try? Self.writeLine(["op": "up", "x": held.x, "y": held.y], to: fd) }
             // A bounded best-effort close; termination below is authoritative.
-            try? Self.writeLine(["op": "close"], to: fd)
+            if unusedOutput == nil { try? Self.writeLine(["op": "close"], to: fd) }
         }
         try? input?.fileHandleForWriting.close()
         writeLock.unlock()
 
+        try? unusedOutput?.fileHandleForReading.close()
         Self.terminate(child)
         lock.lock()
         if process === child { process = nil; input = nil }
@@ -191,22 +211,27 @@ final class NativeMirrorSDK: @unchecked Sendable {
     }
 
     private func readExactly(_ handle: FileHandle, child: Process, count: Int, timeout: UInt64 = 24) -> Data? {
-        var data = Data()
+        guard count > 0 else { return Data() }
+        var data = Data(count: count)
         let fd = handle.fileDescriptor
         let deadline = DispatchTime.now().uptimeNanoseconds + timeout * 1_000_000_000
-        while data.count < count && !cancelled() && isActive(child) {
-            guard DispatchTime.now().uptimeNanoseconds < deadline else { return nil }
-            var event = pollfd(fd: fd, events: Int16(POLLIN | POLLHUP), revents: 0)
-            let ready = poll(&event, 1, 100)
-            if ready < 0 { if errno == EINTR { continue }; return nil }
-            if ready == 0 { continue }
-            var buffer = [UInt8](repeating: 0, count: min(64 * 1024, count - data.count))
-            let received = Darwin.read(fd, &buffer, buffer.count)
-            if received == 0 { return nil }
-            if received < 0 { if errno == EINTR || errno == EAGAIN { continue }; return nil }
-            data.append(contentsOf: buffer.prefix(received))
+        let complete = data.withUnsafeMutableBytes { bytes -> Bool in
+            guard let base = bytes.baseAddress else { return false }
+            var offset = 0
+            while offset < count && !cancelled() && isActive(child) {
+                guard DispatchTime.now().uptimeNanoseconds < deadline else { return false }
+                var event = pollfd(fd: fd, events: Int16(POLLIN | POLLHUP), revents: 0)
+                let ready = poll(&event, 1, 100)
+                if ready < 0 { if errno == EINTR { continue }; return false }
+                if ready == 0 { continue }
+                let received = Darwin.read(fd, base.advanced(by: offset), count - offset)
+                if received == 0 { return false }
+                if received < 0 { if errno == EINTR || errno == EAGAIN { continue }; return false }
+                offset += received
+            }
+            return offset == count
         }
-        return data.count == count ? data : nil
+        return complete ? data : nil
     }
 
     private static func terminate(_ child: Process) {

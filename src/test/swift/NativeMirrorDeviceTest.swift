@@ -90,6 +90,9 @@ struct NativeMirrorDeviceTest {
           : > '\(started.path)'
           sleep 5
         fi
+        if [ -e '\(directory.path)/delay-panel' ]; then
+          case "$4" in *DisplayManagerService*) sleep 0.6 ;; esac
+        fi
         if [ -e '\(legacy.path)' ]; then
           case "$4" in *DisplayManagerService*) exit 0 ;; *SP_daemon*) printf 'activeMode: 980x980\\n'; exit 0 ;; esac
         fi
@@ -150,6 +153,12 @@ struct NativeMirrorDeviceTest {
         let currentCalls = try String(contentsOf: calls, encoding: .utf8)
         precondition(privacy == .ready, "privacy \(privacy), calls: \(currentCalls)")
         precondition(clipboard == "hello device")
+        typealias Stroke = NativeMirrorDevice.Stroke
+        precondition(Stroke.character("你好") == nil && Stroke.character("中") == nil)
+        precondition(Stroke.character("") == nil && Stroke.character("a;b") == nil)
+        try device.type([.character("a")!, .character("B")!, .backspace, .character("c")!])
+        do { try device.type(Array(repeating: .backspace, count: 5)); preconditionFailure("oversized batch") }
+        catch NativeMirrorDevice.Failure.resourceLimit {}
         try device.sendKey(.copy)
         try device.sendKey(.cut)
         try device.inputText("A", x: 12, y: 20)
@@ -158,6 +167,7 @@ struct NativeMirrorDeviceTest {
         try device.inputText("a'b\nfoo\n", x: 12, y: 20)
         try device.inputText(String(repeating: "中", count: 2001), x: 12, y: 20)
         let log = try String(contentsOf: calls, encoding: .utf8)
+        precondition(log.contains("uinput -K -d 2017 -u 2017 -d 2047 -d 2018 -u 2018 -u 2047 -d 2055 -u 2055 -d 2019 -u 2019"))
         precondition(log.contains("-d 2072 -d 2019"))
         precondition(log.contains("-d 2072 -d 2040"))
         precondition(log.contains("-d 2047 -d 2017 -u 2017 -u 2047"))
@@ -298,11 +308,37 @@ struct NativeMirrorDeviceTest {
             precondition(device.supportsDeviceRotation && device.backendSuffix == (expectSDK ? "-SDK" : ""))
         }
         try Data().write(to: blocked)
+        let privateState = try device.checkSDKStartup()
+        precondition(privateState == .protected)
         do { try start(device, expectSDK: true); preconditionFailure("private capture started") }
         catch NativeMirrorDevice.Failure.videoUnavailable {}
         precondition(!FileManager.default.fileExists(atPath: log.path))
         try FileManager.default.removeItem(at: blocked)
+        let initialState = try device.checkSDKStartup()
+        precondition(initialState == .ready)
+        try Data().write(to: blocked)
+        usleep(300_000)
+        do { try start(device, expectSDK: true); preconditionFailure("expired startup reused permission") }
+        catch NativeMirrorDevice.Failure.videoUnavailable {}
+        precondition(!FileManager.default.fileExists(atPath: log.path))
+        try FileManager.default.removeItem(at: blocked)
+        let nextState = try device.checkSDKStartup()
+        precondition(nextState == .ready)
+        device.cancelCommands()
+        try Data().write(to: blocked)
+        do { try start(device, expectSDK: true); preconditionFailure("cancelled startup reused permission") }
+        catch NativeMirrorDevice.Failure.videoUnavailable {}
+        precondition(!FileManager.default.fileExists(atPath: log.path))
+        try FileManager.default.removeItem(at: blocked)
+        let delayed = root.appendingPathComponent("delay-panel")
+        try Data().write(to: delayed)
+        let validState = try device.checkSDKStartup()
+        precondition(validState == .ready && device.openingPanel() == nil)
         try start(device, expectSDK: true)
+        usleep(700_000)
+        precondition(device.takeOpeningDisplay() == .init(width: 1272, height: 2860))
+        precondition(device.takeOpeningDisplay() == nil)
+        try FileManager.default.removeItem(at: delayed)
         try device.sendTouch(op: .down, x: 4, y: 5)
         try device.sendTouch(op: .move, x: 40, y: 5)
         try device.sendTouch(op: .up, x: 40, y: 5)

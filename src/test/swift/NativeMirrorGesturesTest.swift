@@ -8,10 +8,14 @@ struct NativeMirrorGesturesTest {
         var events: [(String, Int, Int)] = []
         gesture.onTouch = { events.append(($0, $1, $2)) }
         gesture.handle(.touch("down", 0.5, 0.5), width: 1000, height: 2000)
-        for i in 0..<100 { gesture.handle(.touch("move", 0.5, 0.5 + Double(i) / 500), width: 1000, height: 2000) }
+        gesture.handle(.touch("move", 0.5, 0.5), width: 1000, height: 2000)
+        precondition(events.count == 1, "A stationary mouse must not spend the first drag sample")
+        gesture.handle(.touch("move", 0.5, 0.502), width: 1000, height: 2000)
+        precondition(events.map { $0.0 } == ["down", "move"] && events.last?.2 == 1003)
+        for i in 2..<100 { gesture.handle(.touch("move", 0.5, 0.5 + Double(i) / 500), width: 1000, height: 2000) }
         gesture.handle(.touch("up", 0.5, 0.7), width: 1000, height: 2000)
         precondition(events.first?.0 == "down" && events.last?.0 == "up")
-        precondition(events.filter { $0.0 == "move" }.count <= 2)
+        precondition(events.filter { $0.0 == "move" }.map { $0.2 } == [1003, 1395, 1399])
         precondition(events.last?.2 == 1399)
 
         events.removeAll()
