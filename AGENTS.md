@@ -36,11 +36,11 @@ The checks cover the USB watcher, Swift models and Java tests. JavaFX runs headl
 
 ### 2.0 原生迁移 / Native migration
 
-2.0 开发版先替换 H.264 解码、缩放和色彩转换。`MirrorVideo.swift` 通过 VideoToolbox 和基于 Metal 的 Core Image 处理画面，`MacVideo.java` 负责传递缓冲区。JavaFX 继续显示画面，硬解不可用时回退到 FFmpeg。运行 `check` 时，`MacVideoTest` 使用合成画面验证静态首帧、方向、缩放、丢帧恢复、重连和遮罩解除。没有硬解或 Metal 的机器会跳过硬件用例。投屏时用 `pura_status.activity.videoBackend` 查看实际路径，取值为 `pending`、`videotoolbox-metal` 或 `ffmpeg`。
+默认投屏使用 `NativeMirrorVideo.swift` 解码 H.264，使用基于 Metal 的 Core Image 缩放和转换色彩。连接后查看 `pura_status` 的 `activity.videoBackend` 和 `activity.droppedFrames`。AppKit 窗口优先使用 VideoToolbox 硬解（`videotoolbox-hardware`），硬解不可用时改用 VideoToolbox 软解（`videotoolbox-software`）。旧版 JavaFX 窗口通过 `MacVideo.java` 和 `MirrorVideo.swift` 接入硬解，保留 FFmpeg 回退。运行 `python3 scripts/test-stage-screenmoor-java.py` 可检查打包所用的 Java 源码和资源范围。
 
-The 2.0 development build moves H.264 decoding to VideoToolbox and scaling and colour conversion to Metal-backed Core Image. JavaFX still presents frames, with FFmpeg available for software decoding. The hardware test skips hosts without the required capabilities. Check `activity.videoBackend` and `activity.droppedFrames` during a live mirror. The local app builds from an isolated set of Java sources and resources. Run `python3 scripts/test-stage-screenmoor-java.py` to check the package boundary.
+The default AppKit mirror uses VideoToolbox for H.264 decoding and Metal-backed Core Image for scaling and colour conversion. Check `activity.videoBackend` and `activity.droppedFrames` during a live mirror. VideoToolbox reports `videotoolbox-hardware` or `videotoolbox-software`. The legacy JavaFX mirror retains its own hardware bridge and FFmpeg fallback. Run `python3 scripts/test-stage-screenmoor-java.py` to check which Java sources and resources enter the app.
 
-后续替换窗口、输入、会话和设备层时，逐项复验 USB 自动接入和重连、锁屏和隐私保护、横竖屏和小窗、键鼠与剪贴板、截图和拖放、文件与图库、照片导入和去重、双语与主题、MCP。移除上游提及前，逐项核对源码、测试、资源、构建输入和安装包的来源，继续保留仍适用的许可和第三方声明。
+移除旧实现前，逐项复验 USB 自动接入和重连、锁屏和隐私保护、横竖屏和小窗、键鼠与剪贴板、截图和拖放、文件与图库、照片导入和去重、双语与主题、MCP。移除上游提及前，逐项核对源码、测试、资源、构建输入和安装包的来源，继续保留仍适用的许可和第三方声明。
 
 Before retiring each existing implementation, verify connection and recovery, privacy covers, rotation and mini mode, input and clipboard, screenshots and drag and drop, file and gallery operations, Photos imports and duplicate handling, both languages and themes, and MCP. Keep upstream attribution until the provenance review covers source, tests, resources, build inputs and the installed app. Retain all applicable licence notices.
 
