@@ -19,21 +19,35 @@ for input in hdc/mac-arm64/hdc hdc/mac-arm64/libusb_shared.dylib lib/hosScrcpy-1
     [[ -f "src/main/resources/$input" ]] || { echo "缺少本地依赖 $input，请参阅 AGENTS.md 的设备依赖清单" >&2; exit 2; }
 done
 mkdir -p "$dest"
-libs="$PWD/target/pura-lib"
-mvn -B -ntp compile dependency:copy-dependencies -DincludeScope=runtime -DoutputDirectory="$libs"
-xcrun swiftc src/main/swift/ScreenMoorMark.swift scripts/screenmoor-icon.swift -o target/screenmoor-icon
-target/screenmoor-icon target/ScreenMoor.iconset target/classes/brand
-iconutil --convert icns target/ScreenMoor.iconset --output target/ScreenMoor.icns
-# Leave other platform binaries and the upstream app launcher out of the image.
-jar --create --file "$libs/puralink.jar" -C target/classes com -C target/classes css -C target/classes brand \
-    -C target/classes i18n -C target/classes icon.png -C target/classes app.properties \
-    -C target/classes pura-log.xml -C target/classes hdc/mac-arm64 -C target/classes lib \
-    LICENSE THIRD-PARTY-NOTICES.md
-jpackage --type app-image --name ScreenMoor --app-version 1.3.3 --dest "$dest" \
-    --mac-package-identifier com.taylorchyi.puralink --icon "$PWD/target/ScreenMoor.icns" \
+mkdir -p target
+build_root="$(mktemp -d "$PWD/target/package.XXXXXX")"
+trap 'python3 scripts/stage-screenmoor-java.py --remove-stage "$build_root"' EXIT
+python3 scripts/stage-screenmoor-java.py "$build_root"
+libs="$build_root/target/libs"
+(
+    cd "$build_root"
+    mvn -B -ntp compile dependency:copy-dependencies -DincludeScope=runtime -DoutputDirectory="$libs"
+)
+xcrun swiftc src/main/swift/ScreenMoorMark.swift scripts/screenmoor-icon.swift -o "$build_root/target/screenmoor-icon"
+"$build_root/target/screenmoor-icon" "$build_root/target/ScreenMoor.iconset" "$build_root/target/classes/brand"
+iconutil --convert icns "$build_root/target/ScreenMoor.iconset" --output "$build_root/target/ScreenMoor.icns"
+# Maven sees only the reviewed Java files and selected macOS resources in this
+# fresh stage. The archive audit also catches any accidental legacy classes.
+(
+    cd "$build_root"
+    jar --create --file "$libs/puralink.jar" -C target/classes com -C target/classes css -C target/classes brand \
+        -C target/classes i18n -C target/classes icon.png -C target/classes app.properties \
+        -C target/classes pura-log.xml -C target/classes hdc/mac-arm64 -C target/classes lib \
+        LICENSE THIRD-PARTY-NOTICES.md
+)
+python3 scripts/stage-screenmoor-java.py --audit-jar "$libs/puralink.jar"
+version="$(/usr/bin/xmllint --xpath 'string(/*[local-name()="project"]/*[local-name()="version"])' "$build_root/pom.xml")"
+jpackage --type app-image --name ScreenMoor --app-version "${version%%-*}" --dest "$dest" \
+    --mac-package-identifier com.taylorchyi.puralink --icon "$build_root/target/ScreenMoor.icns" \
     --input "$libs" --main-jar puralink.jar --main-class com.uniscrcpy.pura.PuraLink \
     --java-options '-Xmx1G' --java-options '--enable-native-access=ALL-UNNAMED'
 app="$dest/ScreenMoor.app"
+plutil -replace CFBundleShortVersionString -string "$version" "$app/Contents/Info.plist"
 mkdir -p "$app/Contents/Helpers"
 # Give the private JavaFX process its own Launch Services identity while mirroring.
 mirror="$app/Contents/Helpers/ScreenMoor Mirror.app"
@@ -47,10 +61,12 @@ plutil -replace CFBundleExecutable -string ScreenMoorCore "$core/Info.plist"
 plutil -replace CFBundleIdentifier -string com.taylorchyi.puralink.mirror "$core/Info.plist"
 plutil -replace CFBundleName -string "ScreenMoor Mirror" "$core/Info.plist"
 plutil -insert LSUIElement -bool true "$core/Info.plist"
-target/screenmoor-icon target/Mirror.iconset target/classes/brand --mirror
-iconutil --convert icns target/Mirror.iconset --output "$core/Resources/ScreenMoor.icns"
+"$build_root/target/screenmoor-icon" "$build_root/target/Mirror.iconset" "$build_root/target/classes/brand" --mirror
+iconutil --convert icns "$build_root/target/Mirror.iconset" --output "$core/Resources/ScreenMoor.icns"
 xcrun swiftc -O -emit-library src/main/swift/MirrorDock.swift -o "$core/Frameworks/libMirrorDock.dylib"
 codesign --force --sign "$identity" "$core/Frameworks/libMirrorDock.dylib"
+xcrun swiftc -O -emit-library "$mirror_video_source" -o "$core/Frameworks/libMirrorVideo.dylib"
+codesign --force --sign "$identity" "$core/Frameworks/libMirrorVideo.dylib"
 codesign --force --sign "$identity" "$mirror"
 xcrun swiftc -O -D DESKTOP -Xlinker -needed_framework -Xlinker AVKit "${workspace_sources[@]}" -o "$app/Contents/MacOS/ScreenMoor"
 xcrun swiftc -parse-as-library -O src/main/swift/USBWatch.swift -o "$app/Contents/Helpers/USBWatch"

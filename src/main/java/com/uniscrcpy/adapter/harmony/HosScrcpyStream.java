@@ -1,3 +1,4 @@
+// Modified by ScreenMoor to detach stale phone callbacks across reconnects.
 package com.uniscrcpy.adapter.harmony;
 
 import com.uniscrcpy.adapter.FrameSink;
@@ -28,6 +29,16 @@ public final class HosScrcpyStream implements StreamProvider {
     private final HosScrcpyBridge bridge;
     private final boolean ownsBridge;
     private volatile boolean running;
+    private volatile FrameSink current;
+
+    private FrameSink callbacks(FrameSink sink) {
+        return new FrameSink() {
+            public void onStreamReady() { if (current == this) sink.onStreamReady(); }
+            public void onH264Frame(byte[] data) { if (current == this) sink.onH264Frame(data); }
+            public void onStreamError(Throwable cause) { if (current == this) sink.onStreamError(cause); }
+            public void onStreamEnded() { if (current == this) sink.onStreamEnded(); }
+        };
+    }
 
     /** 独立使用：自建桥（设备控制不可用时选这个）。 */
     public HosScrcpyStream(String sn, VideoConfig config) {
@@ -59,8 +70,10 @@ public final class HosScrcpyStream implements StreamProvider {
         }
         running = true;
         try {
-            bridge.startCaptureScreen(bridge.newCallback(sink));
+            current = callbacks(sink);
+            bridge.startCaptureScreen(bridge.newCallback(current));
         } catch (RuntimeException e) {
+            current = null;
             running = false;
             if (ownsBridge) {
                 bridge.close();
@@ -75,6 +88,7 @@ public final class HosScrcpyStream implements StreamProvider {
         if (!running) {
             return;
         }
+        current = null;
         running = false;
         try {
             bridge.stopCaptureScreen();

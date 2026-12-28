@@ -1,3 +1,4 @@
+// Modified by ScreenMoor for hardware decoding, frame presentation and reconnect recovery.
 package com.uniscrcpy.core.session;
 
 import com.uniscrcpy.adapter.ControlChannel;
@@ -175,9 +176,7 @@ public final class MirrorSession implements AutoCloseable {
             return t;
         });
         pump.setErrorHandler(this::onStreamFailure);
-        // 丢帧破坏参考链 → 泵催 IDR：接流的催帧通道（daemon screen_stream 写 'K'；
-        // 其他流来源为默认空实现，接线无副作用）
-        pump.setKeyframeRequester(stream::requestKeyframe);
+        pump.setKeyframeRequester(this::scheduleKeyframe);
         // 流就绪即催 IDR：hosScrcpy 1.0.20 首帧参数集可能延迟数秒才推，主动催缩短黑屏
         pump.setReadyListener(() -> {
             if (state != State.CLOSED) {
@@ -189,21 +188,18 @@ public final class MirrorSession implements AutoCloseable {
             }
         });
         renderScheduler.setStatsListener(fps -> {
-            // 首帧解码即确认本代视频正常（清「黑屏」判定；~1s 级延迟，比等看门狗 tick 快）
-            if (pump.decodedCount() > 0 && videoVerified.compareAndSet(false, true)) {
-                Runnable r = videoOkListener;
-                if (r != null) {
-                    r.run();
-                }
-            }
             status("FPS " + fps
                     + " | 解码 " + pump.decodedCount() + " | 丢帧 " + pump.droppedCount()
                     + (noVideoOutput.get() ? " | ⚠ 设备无画面输出（设备侧不出帧）" : ""));
         });
         // 旋转自适应：解码帧宽高比变化时同步映射器
-        renderScheduler.setFrameHook(() -> {
-            var f = pump.latestFrame();
-            if (f != null) {
+        renderScheduler.setFrameHook(f -> {
+            if (state == State.STREAMING) {
+                if (videoVerified.compareAndSet(false, true)) {
+                    noVideoOutput.set(false);
+                    Runnable ready = videoOkListener;
+                    if (ready != null) ready.run();
+                }
                 // 折叠屏/分辨率切换：帧尺寸变化 → 坐标基准刷新 + 平台侧缓存重探
                 // （去重到尺寸真变；首帧也走一次，把 Android 基准同步到帧尺寸）
                 int fw = f.width();
@@ -251,8 +247,6 @@ public final class MirrorSession implements AutoCloseable {
                 connection.updateVideoGeometry(f.width() > f.height(),
                         f.width(), f.height());
                 // 几何比例变化 → 通知窗口比例锁定（去重：比例值不变不回调）。
-                // ⚠️ 时序：videoVerified（首帧确认）可能早于首个 frameHook——窗口 fit
-                // 必须挂这里而不是首帧确认回调，否则读到 null 几何被静默跳过
                 double r = (double) f.width() / f.height();
                 var l = geometryListener;
                 if (l != null && Math.abs(r - lastNotifiedRatio) > 0.001) {
@@ -370,15 +364,15 @@ public final class MirrorSession implements AutoCloseable {
         } catch (Exception e) {
             log.debug("native screenshot failed, fallback to decoded frame: {}", e.toString());
         }
-        var f = pump.latestFrame();
-        if (f == null) {
-            throw new SessionException("尚无画面可截图");
-        }
-        var img = new java.awt.image.BufferedImage(f.width(), f.height(),
-                java.awt.image.BufferedImage.TYPE_INT_ARGB);
-        int[] px = new int[f.width() * f.height()];
-        f.pixels().get(px);
-        img.setRGB(0, 0, f.width(), f.height(), px, 0, f.width());
+        var captured = new java.util.concurrent.atomic.AtomicReference<java.awt.image.BufferedImage>();
+        pump.withLatestFrame(f -> {
+            var image = new java.awt.image.BufferedImage(f.width(), f.height(),
+                    java.awt.image.BufferedImage.TYPE_INT_ARGB);
+            f.pixels().get(((java.awt.image.DataBufferInt) image.getRaster().getDataBuffer()).getData());
+            captured.set(image);
+        });
+        var img = captured.get();
+        if (img == null) throw new SessionException("尚无画面可截图");
         javax.imageio.ImageIO.write(img, "png", out.toFile());
         log.info("screenshot saved: {}", out);
         return out;
@@ -414,8 +408,9 @@ public final class MirrorSession implements AutoCloseable {
             pump.close();
             return;
         }
-        renderScheduler.start();
         state = State.STREAMING;
+        renderScheduler.start();
+        reconnectScheduler.scheduleWithFixedDelay(renderScheduler::reportRate, 1, 1, TimeUnit.SECONDS);
         status("投屏中");
         startWatchdog();
         log.info("mirror session started, state=STREAMING");
@@ -491,6 +486,8 @@ public final class MirrorSession implements AutoCloseable {
         return pump.decodedCount();
     }
 
+    public String videoBackend() { return pump.videoBackend(); }
+
     /** 累计丢帧数。 */
     public long droppedCount() {
         return pump.droppedCount();
@@ -518,6 +515,7 @@ public final class MirrorSession implements AutoCloseable {
             return;
         }
         state = State.ERROR;
+        renderScheduler.stop();
         int attempt = reconnectAttempts.incrementAndGet();
         long delay = attempt <= MAX_RECONNECT_ATTEMPTS
                 ? Math.min(1000L << (attempt - 1), MAX_RECONNECT_DELAY_MS)
@@ -548,9 +546,11 @@ public final class MirrorSession implements AutoCloseable {
             stream.stop();
             Thread.sleep(RECONNECT_SETTLE_MS);
             pump.restart();
+            videoVerified.set(false);
             stream.start(pump);
             reconnectAttempts.set(0);
             state = State.STREAMING;
+            renderScheduler.start();
             status("投屏中");
             startWatchdog();
             log.info("stream reconnected");
@@ -567,7 +567,6 @@ public final class MirrorSession implements AutoCloseable {
         watchdogLastDecoded.set(-1);
         silentTicks = 0;
         noVideoOutput.set(false); // 每代流重新实测（重连/重插后不沿用旧结论）
-        videoVerified.set(false);
         streamStartedAtMs = System.currentTimeMillis();
         if (watchdogTask != null) {
             watchdogTask.cancel(false);
@@ -705,6 +704,22 @@ public final class MirrorSession implements AutoCloseable {
     /** 探活：验证设备侧守护进程仍然活着（实现见各平台 DeviceConnection）。 */
     private boolean probeAlive() {
         return connection.probeAlive();
+    }
+
+    public void requireFreshFrame() {
+        pump.requireFreshFrame();
+        scheduleKeyframe();
+    }
+
+    private void scheduleKeyframe() {
+        if (state != State.STREAMING) return;
+        try {
+            reconnectScheduler.execute(() -> {
+                if (state == State.STREAMING) requestIdr();
+            });
+        } catch (java.util.concurrent.RejectedExecutionException closed) {
+            // The session was closed while a final callback was in flight.
+        }
     }
 
     private void requestIdr() {

@@ -1,3 +1,4 @@
+// Modified by ScreenMoor to verify and install versioned device components.
 package com.uniscrcpy.adapter.harmony;
 
 import com.uniscrcpy.util.Platform;
@@ -5,16 +6,12 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
-import java.io.InputStream;
-import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
+import java.util.List;
 import java.util.Optional;
 
 /**
- * 定位 hosScrcpy jar（DevEco Testing / Hypium 插件的一部分，纯 Java 全平台通用）。
- * 只使用内置 jar（自用/团队内部使用场景随包分发）：首次运行提取到 ~/.uniscrcpy/lib/，
- * 不扫描本机环境变量、PATH 或 IDE 插件目录——对外部环境零依赖，行为全平台一致。
+ * 定位随应用提供的 hosScrcpy jar，并在使用前核对版本化缓存中的内容。
  *
  * @Author: taxiao
  * WeChat：他晓
@@ -27,32 +24,34 @@ public final class HosScrcpyLocator {
     private static final Logger log = LoggerFactory.getLogger(HosScrcpyLocator.class);
     /** 内置 jar 版本；升级时同步替换 src/main/resources/lib/ 下的文件。 */
     static final String BUNDLED_JAR = "hosScrcpy-1.0.20-beta.jar";
+    private static volatile Path cached;
 
     private HosScrcpyLocator() {
     }
 
     public static Optional<Path> locate() {
-        return extractBundled();
+        Path hit = cached;
+        if (hit != null && hit.startsWith(Platform.userHomeDir().resolve("tools")) &&
+                java.nio.file.Files.isRegularFile(hit, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return Optional.of(hit);
+        synchronized (HosScrcpyLocator.class) {
+            if (cached == null || !cached.startsWith(Platform.userHomeDir().resolve("tools")) ||
+                    !java.nio.file.Files.isRegularFile(cached, java.nio.file.LinkOption.NOFOLLOW_LINKS))
+                cached = extractBundled().orElse(null);
+            return Optional.ofNullable(cached);
+        }
     }
 
-    /** 把内置 jar 提取到 ~/.uniscrcpy/lib/；已提取则直接复用。 */
+    /** 从应用资源提取到按内容分隔的缓存。 */
     static Optional<Path> extractBundled() {
-        Path target = Platform.userHomeDir().resolve("lib").resolve(BUNDLED_JAR);
-        if (Files.isRegularFile(target)) {
-            log.info("hosScrcpy jar already extracted: {}", target);
-            return Optional.of(target);
-        }
-        try (InputStream in = HosScrcpyLocator.class.getResourceAsStream("/lib/" + BUNDLED_JAR)) {
-            if (in == null) {
-                log.warn("bundled hosScrcpy jar missing from classpath: /lib/{}", BUNDLED_JAR);
-                return Optional.empty();
-            }
-            Files.createDirectories(target.getParent());
-            Files.copy(in, target, StandardCopyOption.REPLACE_EXISTING);
-            log.info("hosScrcpy jar extracted to {}", target);
+        try {
+            Path target = ComponentCache.install(Platform.userHomeDir().resolve("tools"), "hos-scrcpy",
+                    List.of(new ComponentCache.Part(BUNDLED_JAR,
+                            () -> HosScrcpyLocator.class.getResourceAsStream("/lib/" + BUNDLED_JAR), false)),
+                    BUNDLED_JAR);
+            log.info("hosScrcpy component ready: {}", target);
             return Optional.of(target);
         } catch (IOException e) {
-            log.warn("extract bundled hosScrcpy jar failed", e);
+            log.warn("bundled hosScrcpy unavailable: {}", e.toString());
             return Optional.empty();
         }
     }

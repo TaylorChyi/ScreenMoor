@@ -34,6 +34,16 @@ scripts/install-puralink.sh check
 
 The checks cover the USB watcher, Swift models and Java tests. JavaFX runs headlessly via Monocle. Checks can run before the Huawei components are present. They do not install the app or verify a physical connection.
 
+### 2.0 原生迁移 / Native migration
+
+2.0 开发版先替换 H.264 解码、缩放和色彩转换。`MirrorVideo.swift` 通过 VideoToolbox 和基于 Metal 的 Core Image 处理画面，`MacVideo.java` 负责传递缓冲区。JavaFX 继续显示画面，硬解不可用时回退到 FFmpeg。运行 `check` 时，`MacVideoTest` 使用合成画面验证静态首帧、方向、缩放、丢帧恢复、重连和遮罩解除。没有硬解或 Metal 的机器会跳过硬件用例。投屏时用 `pura_status.activity.videoBackend` 查看实际路径，取值为 `pending`、`videotoolbox-metal` 或 `ffmpeg`。
+
+The 2.0 development build moves H.264 decoding to VideoToolbox and scaling and colour conversion to Metal-backed Core Image. JavaFX still presents frames, with FFmpeg available for software decoding. The hardware test skips hosts without the required capabilities. Check `activity.videoBackend` and `activity.droppedFrames` during a live mirror. The local app builds from an isolated set of Java sources and resources. Run `python3 scripts/test-stage-screenmoor-java.py` to check the package boundary.
+
+后续替换窗口、输入、会话和设备层时，逐项复验 USB 自动接入和重连、锁屏和隐私保护、横竖屏和小窗、键鼠与剪贴板、截图和拖放、文件与图库、照片导入和去重、双语与主题、MCP。移除上游提及前，逐项核对源码、测试、资源、构建输入和安装包的来源，继续保留仍适用的许可和第三方声明。
+
+Before retiring each existing implementation, verify connection and recovery, privacy covers, rotation and mini mode, input and clipboard, screenshots and drag and drop, file and gallery operations, Photos imports and duplicate handling, both languages and themes, and MCP. Keep upstream attribution until the provenance review covers source, tests, resources, build inputs and the installed app. Retain all applicable licence notices.
+
 ### 源码自检 / Source checks
 
 新增文件请维护 [Swift 编译清单](scripts/workspace-sources.sh)和[源码导出规则](scripts/export-screenmoor-source.py)。在仓库运行以下命令，审计当前提交或在 `target/` 生成仅含已审核路径的本地源码包。未提交的改动不会进入包。没有外部上传。媒体需另行目检。详见[参与开发](CONTRIBUTING.md)。

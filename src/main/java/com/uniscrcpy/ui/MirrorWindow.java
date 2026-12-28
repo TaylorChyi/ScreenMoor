@@ -1,3 +1,4 @@
+// Modified by ScreenMoor to release the lock cover only on a fresh presented frame.
 package com.uniscrcpy.ui;
 
 import com.uniscrcpy.adapter.DeviceAdapter;
@@ -113,7 +114,6 @@ public final class MirrorWindow {
         else javafx.application.Platform.runLater(update);
     }
     private boolean unlockPending;
-    private long unlockAfterFrame;
     private com.uniscrcpy.core.control.LocalZoom localZoom;
     // ScreenMoor waits for actual stream shutdown before allowing reconnect or application exit.
     private final java.util.concurrent.CompletableFuture<Void> stopped = new java.util.concurrent.CompletableFuture<>();
@@ -172,7 +172,14 @@ public final class MirrorWindow {
             var actions = buildActions();
             var entries = SideToolbar.menuEntries(actions, capsFor(device));
             mirror = new ScreenMoorMirror(view, actions, entries, dark);
-            renderer.onFramePresented(mirror::framePresented);
+            renderer.onFramePresented(() -> {
+                if (windowClosed) return;
+                mirror.framePresented();
+                if (unlockPending) {
+                    unlockPending = false;
+                    mirror.setScreenLocked(false);
+                }
+            });
             mirror.setMiniAction(this::toggleMini);
             miniOverlay = new MirrorMiniOverlay(mirror.display, this::leaveMini);
             content = mirror.display;
@@ -389,11 +396,6 @@ public final class MirrorWindow {
                     msg -> javafx.application.Platform.runLater(() -> {
                         lastStatusKey = null; // 会话原始消息（core 层）无键可重译
                         if (windowClosed) return;
-                        if (unlockPending && session != null
-                                && session.decodedCount() > unlockAfterFrame) {
-                            unlockPending = false;
-                            if (mirror != null) mirror.setScreenLocked(false);
-                        }
                         if (mirror != null) mirror.sessionMessage(msg);
                         else statusBar.setText(msg);
                     }),
@@ -1420,8 +1422,9 @@ public final class MirrorWindow {
             mirror.setScreenLocked(true);
             return;
         }
-        // Keep the opaque lock cover until a frame decoded after this unlock request arrives.
-        unlockAfterFrame = session == null ? 0 : session.decodedCount();
+        // Privacy and lock transitions share this path on return to an ordinary screen.
+        // Never reveal a packet that was already waiting for decode or FX presentation.
+        if (session != null) session.requireFreshFrame();
         unlockPending = true;
     }
 

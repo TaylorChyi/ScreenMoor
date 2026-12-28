@@ -264,8 +264,13 @@ public final class Workspace extends Application {
     private String handle(LocalWindow.Action action) {
         if (closing) return "closing";
         if (action == LocalWindow.Action.ACTIVITY) {
-            long frames = window == null ? 0 : sessions.active().stream().mapToLong(s -> s.decodedCount()).sum();
-            return DesktopBridge.JSON.writeValueAsString(report.snapshot(frames));
+            var session = window == null ? null : sessions.active().stream().findFirst().orElse(null);
+            var activity = report.snapshot(session == null ? 0 : session.decodedCount());
+            if (session != null) {
+                activity.put("videoBackend", session.videoBackend());
+                activity.put("droppedFrames", session.droppedCount());
+            }
+            return DesktopBridge.JSON.writeValueAsString(activity);
         }
         if (action == LocalWindow.Action.SYNC) return syncStatus;
         if (action == LocalWindow.Action.STATUS) return visibleMirrorState();

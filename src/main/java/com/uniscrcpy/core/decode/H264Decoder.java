@@ -1,3 +1,4 @@
+// Modified by ScreenMoor to release native frame and packet storage on session teardown.
 package com.uniscrcpy.core.decode;
 
 import org.bytedeco.ffmpeg.avcodec.AVCodec;
@@ -25,11 +26,13 @@ import static org.bytedeco.ffmpeg.global.avcodec.avcodec_receive_frame;
 import static org.bytedeco.ffmpeg.global.avcodec.avcodec_send_packet;
 import static org.bytedeco.ffmpeg.global.avcodec.av_new_packet;
 import static org.bytedeco.ffmpeg.global.avcodec.av_packet_alloc;
+import static org.bytedeco.ffmpeg.global.avcodec.av_packet_free;
 import static org.bytedeco.ffmpeg.global.avcodec.av_packet_unref;
 import static org.bytedeco.ffmpeg.global.avutil.AVERROR_EAGAIN;
 import static org.bytedeco.ffmpeg.global.avutil.AVERROR_EOF;
 import static org.bytedeco.ffmpeg.global.avutil.AV_NOPTS_VALUE;
 import static org.bytedeco.ffmpeg.global.avutil.av_frame_alloc;
+import static org.bytedeco.ffmpeg.global.avutil.av_frame_free;
 import static org.bytedeco.ffmpeg.global.avutil.av_frame_unref;
 import static org.bytedeco.ffmpeg.global.avutil.av_free;
 import static org.bytedeco.ffmpeg.global.avutil.av_image_alloc;
@@ -89,6 +92,10 @@ public final class H264Decoder implements AutoCloseable {
      *                     因此参数集一律以 extradata 在 open 前注入，工作线程天然继承。
      */
     public H264Decoder(byte[] annexBParams) {
+        this(annexBParams, Boolean.getBoolean("puralink.local") ? 1 : 4);
+    }
+
+    H264Decoder(byte[] annexBParams, int threads) {
         AVCodec codec = avcodec_find_decoder(AV_CODEC_ID_H264);
         if (codec == null) {
             throw new IllegalStateException("ffmpeg 中未找到 H.264 解码器");
@@ -97,7 +104,7 @@ public final class H264Decoder implements AutoCloseable {
         // 多线程帧级解码：单线程喂 1272x2860@60 高码率会积压丢帧（实测丢帧 2:1）；
         // 4 线程吞吐足够且帧延迟有界（最坏 +3 帧 ≈ 50ms）
         // PuraLink modification: deliver the initial keyframe even on a static home screen.
-        ctx.thread_count(Boolean.getBoolean("puralink.local") ? 1 : 4);
+        ctx.thread_count(threads);
         if (annexBParams != null && annexBParams.length > 0) {
             // FFmpeg 要求 extradata 尾部带 AV_INPUT_BUFFER_PADDING_SIZE(64) 个零字节，
             // 否则解析器可能越界读（实测堆破坏 abort）。
@@ -111,10 +118,15 @@ public final class H264Decoder implements AutoCloseable {
             ctx.extradata_size(annexBParams.length);
         }
         if (avcodec_open2(ctx, codec, (AVDictionary) null) < 0) {
+            avcodec_free_context(ctx);
             throw new IllegalStateException("avcodec_open2 失败");
         }
         packet = av_packet_alloc();
         frame = av_frame_alloc();
+        if (frame == null || packet == null) {
+            close();
+            throw new IllegalStateException("Unable to allocate decoder buffers");
+        }
         log.debug("avcodec h264 decoder opened, extradata={}",
                 annexBParams == null ? 0 : annexBParams.length);
     }
@@ -363,6 +375,8 @@ public final class H264Decoder implements AutoCloseable {
         viewRing = null;
         dstDataRing = null;
         dstLinesizeRing = null;
+        if (packet != null) av_packet_free(packet);
+        if (frame != null) av_frame_free(frame);
         if (ctx != null) {
             avcodec_free_context(ctx); // 同时 av_free 掉 extradata（paramSetsRef 不得自行释放）
         }

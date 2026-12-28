@@ -1,3 +1,4 @@
+// Modified by ScreenMoor for native AVC, bounded recovery and event-driven frame delivery.
 package com.uniscrcpy.core.decode;
 
 import com.uniscrcpy.diag.DiagnosticRegistry;
@@ -19,8 +20,8 @@ import java.util.function.Consumer;
 
 /**
  * 解码泵：连接流回调与解码器。
- * - gRPC 线程只入队（有界 8，满则丢最旧），绝不阻塞；
- * - 单个泵线程依次取帧 → avcodec 解码 → 结果放入 latest 槽位（只保留最新一帧）。
+ * - gRPC 线程分离参数集并入队，限制积压数据量，丢帧后恢复参考链。
+ * - 单个泵线程依次取帧 → 解码 → 结果放入 latest 槽位（只保留最新一帧）。
  *
  * @Author: taxiao
  * WeChat：他晓
@@ -45,9 +46,18 @@ public final class DecoderPump implements FrameSink, AutoCloseable {
     }
 
     private final Object queueLock = new Object();
-    private final Queue<byte[]> pending = new ArrayDeque<>(QUEUE_CAPACITY);
+    // Each queued AVC packet references the configuration in force when it arrived.
+    // A burst can evict the original header packet without losing the new dimensions.
+    private record Packet(byte[] bytes, AvcAccessUnit avc, byte[] sps, byte[] pps, boolean lost, long arrival) {}
+    private final Queue<Packet> pending = new ArrayDeque<>(QUEUE_CAPACITY);
+    private byte[] sps, pps;
+    private int queuedBytes;
+    private boolean discontinuity;
+    private static final int MAX_AVC_BYTES = 32 * 1024 * 1024;
+    private volatile Runnable frameAvailable;
     private final AtomicReference<VideoFrame> latest = new AtomicReference<>();
     private final AtomicLong sequence = new AtomicLong();
+    private long discardThrough;
     private final AtomicLong decodedCount = new AtomicLong();
     private final AtomicLong consumedCount = new AtomicLong();
     private final AtomicLong decodeFailedCount = new AtomicLong();
@@ -70,7 +80,7 @@ public final class DecoderPump implements FrameSink, AutoCloseable {
         this.keyframeRequester = r;
     }
 
-    private H264Decoder decoder;
+    private final AvcPlayback avc;
     private H265Decoder decoderH265;
     /** 真实显示区像素（iOS daemon 编码 16 对齐帧大于显示区：渲染时裁右/底对齐边）。 */
     private volatile int displayW = -1;
@@ -90,8 +100,6 @@ public final class DecoderPump implements FrameSink, AutoCloseable {
             live.setDisplaySize(w, h);
         }
     }
-    /** 当前流编码：h264（默认）/ h265（daemon screen_stream HEVC）。由首帧通道决定。 */
-    private volatile String codec = "h264";
     /** 当前解码器创建时使用的参数集（用于检测旋转/分辨率变化引起的参数集更新）。 */
     private byte[] decoderParams;
     /** 设备旋转角度（iOS daemon rotation 元数据；0/90/180/270 顺时针）。 */
@@ -101,8 +109,6 @@ public final class DecoderPump implements FrameSink, AutoCloseable {
     private volatile Consumer<Throwable> errorHandler = t -> { };
     /** 流就绪回调（gRPC 线程）：会话层用来立刻催 IDR，缩短首帧等待。 */
     private volatile Runnable readyListener = () -> { };
-    /** 最近一条纯参数集消息（首包）。跨重连保留：IDR 不内嵌参数集，重连后设备侧可能不重发。 */
-    private volatile byte[] paramSets;
     /**
      * 解码输出尺寸上限 {w, h}（null 或含 0 表示原始尺寸）。窗口视图较小时
      * 让 sws 在 YUV→ARGB 同一次转换里完成降采样，像素搬运量降一个数量级。
@@ -114,7 +120,49 @@ public final class DecoderPump implements FrameSink, AutoCloseable {
     }
 
     public DecoderPump(String serial) {
+        this(serial, MacVideo.installedLibrary());
+    }
+
+    DecoderPump(String serial, java.nio.file.Path library) {
         this.serial = serial;
+        avc = new AvcPlayback(library, () -> {
+            Runnable request = keyframeRequester;
+            if (running && request != null) {
+                try { request.run(); }
+                catch (RuntimeException ignored) { /* The watchdog handles unavailable phones. */ }
+            }
+        }, (type, message) -> DiagnosticRegistry.record(serial, type, message));
+    }
+
+    public String videoBackend() { return avc.backend(); }
+
+    public void setFrameListener(Runnable listener) { frameAvailable = listener; }
+
+    // A reader must finish copying before the slot it read can be recycled.
+    public void withLatestFrame(Consumer<VideoFrame> read) {
+        synchronized (latest) {
+            var frame = latest.get();
+            if (frame != null) read.accept(frame);
+        }
+    }
+
+    // Guard both the waiting FX callback and packets already being decoded. The
+    // sequence lives across reconnects, unlike the per-stream diagnostic counts.
+    public void requireFreshFrame() {
+        synchronized (latest) {
+            discardThrough = sequence.get();
+            latest.set(null);
+        }
+    }
+
+    private void publish(VideoFrame frame) {
+        synchronized (latest) {
+            if (!running || frame.sequence() <= discardThrough) return;
+            latest.set(frame);
+            decodedCount.incrementAndGet();
+        }
+        Runnable notify = frameAvailable;
+        if (notify != null) notify.run();
     }
 
     /** 流异常/结束回调（gRPC 线程调用）；由会话层接管重连。 */
@@ -132,16 +180,19 @@ public final class DecoderPump implements FrameSink, AutoCloseable {
         this.outputSizeHint = hint;
     }
 
-    public void start() {
+    public synchronized void start() {
         if (running) {
             return;
         }
+        if (pumpThread != null && pumpThread.isAlive()) throw new IllegalStateException("Decoder still stopping");
         synchronized (queueLock) {
-            pending.clear(); // 重连时丢弃旧流残留帧（新解码器无 SPS/PPS，解不了）
+            pending.clear();
+            queuedBytes = 0;
+            discontinuity = false;
+            sps = pps = null;
+            resyncH265 = false;
+            running = true;
         }
-        running = true;
-        decoder = null; // 懒创建：等首个参数集到达后以其为 extradata 建解码器（规避多线程传播竞态）
-        decoderH265 = null;
         pumpThread = new Thread(this::pumpLoop, "decoder-pump");
         pumpThread.setDaemon(true);
         pumpThread.start();
@@ -163,11 +214,38 @@ public final class DecoderPump implements FrameSink, AutoCloseable {
     @Override
     public void onH264Frame(byte[] data) {
         markSerial();
-        codec = "h264";
-        if (H264Decoder.isParameterSets(data)) {
-            paramSets = data;
+        if (!running) return;
+        long arrival = sequence.incrementAndGet();
+        AvcAccessUnit access;
+        try {
+            if (data == null || data.length > MAX_AVC_BYTES) throw new IllegalArgumentException();
+            access = AvcAccessUnit.parse(data);
+        } catch (IllegalArgumentException invalid) {
+            DiagnosticRegistry.record(serial, Type.DECODE_FAILURE, "Invalid H.264 packet");
+            synchronized (queueLock) {
+                droppedCount.incrementAndGet();
+                decodeFailedCount.incrementAndGet();
+                discontinuity = true;
+                queueLock.notify();
+            }
+            return;
         }
-        enqueue(data);
+        synchronized (queueLock) {
+            if (!running) return;
+            byte[] sequence = access.sps(), picture = access.pps();
+            if (sequence != null) sps = sequence;
+            if (picture != null) pps = picture;
+            if (pending.size() >= QUEUE_CAPACITY || queuedBytes + data.length > MAX_AVC_BYTES) {
+                droppedCount.addAndGet(pending.size());
+                pending.clear();
+                queuedBytes = 0;
+                discontinuity = true;
+            }
+            queuedBytes += data.length;
+            pending.offer(new Packet(data, access, sps, pps, discontinuity, arrival));
+            discontinuity = false;
+            queueLock.notify();
+        }
     }
 
     /**
@@ -187,22 +265,22 @@ public final class DecoderPump implements FrameSink, AutoCloseable {
     @Override
     public void onH265Frame(byte[] data, boolean keyframe) {
         markSerial();
-        codec = "h265";
         enqueueH265(data, keyframe);
     }
 
     /**
      * h265 专用入队：参考链保护。IDR 清积压插队头；P 帧在 resync 期间直接跳过；
-     * 队满丢帧时全队作废 + 置位 resync + 催 IDR（对比 h264 路径保持 v1.0.3
-     * drop-oldest 原样——scrcpy 周期性 IDR 自愈，且无逐帧催帧通道）。
+     * 队满丢帧时全队作废 + 置位 resync + 催 IDR。
      */
     private void enqueueH265(byte[] data, boolean keyframe) {
         synchronized (queueLock) {
+            if (!running || data == null) return;
             if (keyframe) {
                 // IDR 重建参考链：断链 P 帧全部作废，IDR 插队头立即解码
                 pending.clear();
+                queuedBytes = 0;
                 resyncH265 = false;
-                pending.offer(data);
+                pending.offer(new Packet(data, null, null, null, false, sequence.incrementAndGet()));
                 queueLock.notify();
                 return;
             }
@@ -212,6 +290,7 @@ public final class DecoderPump implements FrameSink, AutoCloseable {
             }
             if (pending.size() >= QUEUE_CAPACITY) {
                 pending.clear();
+                queuedBytes = 0;
                 resyncH265 = true;
                 droppedCount.incrementAndGet();
                 Runnable r = keyframeRequester;
@@ -225,7 +304,7 @@ public final class DecoderPump implements FrameSink, AutoCloseable {
                 queueLock.notify();
                 return;
             }
-            pending.offer(data);
+            pending.offer(new Packet(data, null, null, null, false, sequence.incrementAndGet()));
             queueLock.notify();
         }
     }
@@ -279,18 +358,6 @@ public final class DecoderPump implements FrameSink, AutoCloseable {
         return new VideoFrame(nw, nh, java.nio.IntBuffer.wrap(dst), f.ptsMicros(), f.sequence());
     }
 
-    /** 入队（有界丢最旧），H.264/H.265 共用。 */
-    private void enqueue(byte[] data) {
-        synchronized (queueLock) {
-            if (pending.size() >= QUEUE_CAPACITY) {
-                pending.poll();
-                droppedCount.incrementAndGet();
-            }
-            pending.offer(data);
-            queueLock.notify();
-        }
-    }
-
     /**
      * JPEG 帧路径（go-ios Instruments screenshot 实时 MJPEG）。
      * 走 ImageIO 解码成 ARGB → VideoFrame，直接更新 latest（不走 H.264 泵队列）。
@@ -298,6 +365,7 @@ public final class DecoderPump implements FrameSink, AutoCloseable {
     @Override
     public void onJpegFrame(byte[] data) {
         markSerial();
+        long arrival = sequence.incrementAndGet();
         consumedCount.incrementAndGet();
         try {
             BufferedImage img = ImageIO.read(new ByteArrayInputStream(data));
@@ -310,14 +378,15 @@ public final class DecoderPump implements FrameSink, AutoCloseable {
                     ? new BufferedImage(img.getWidth(), img.getHeight(), BufferedImage.TYPE_INT_ARGB)
                     : img;
             if (argb != img) {
-                argb.getGraphics().drawImage(img, 0, 0, null);
+                var graphics = argb.createGraphics();
+                try { graphics.drawImage(img, 0, 0, null); }
+                finally { graphics.dispose(); }
             }
             int[] pixels = ((DataBufferInt) argb.getRaster().getDataBuffer()).getData();
             VideoFrame f = new VideoFrame(argb.getWidth(), argb.getHeight(),
                     java.nio.IntBuffer.wrap(pixels), System.nanoTime() / 1000L,
-                    sequence.incrementAndGet());
-            latest.set(f);
-            decodedCount.incrementAndGet();
+                    arrival);
+            publish(f);
         } catch (IOException e) {
             decodeFailedCount.incrementAndGet();
             if (running) {
@@ -354,83 +423,73 @@ public final class DecoderPump implements FrameSink, AutoCloseable {
         if (serial != null) {
             org.slf4j.MDC.put("serial", serial);
         }
+        try {
+            decodeLoop();
+        } finally {
+            avc.reset();
+            closeDecoder();
+        }
+    }
+
+    private void decodeLoop() {
         while (running) {
-            byte[] chunk = takeChunk();
+            Packet chunk = takeChunk();
             if (chunk == null) {
                 break;
             }
             try {
+                consumedCount.incrementAndGet();
                 pumpOne(chunk);
             } catch (RuntimeException e) {
                 // 单条消息处理异常不得杀掉泵线程（泵死 = 队列无人消费 =
                 // 全部丢帧画面僵死，2026-12 stripParams 越界崩溃教训）
                 decodeFailedCount.incrementAndGet();
-                log.warn("pump chunk processing failed: {}", e.toString());
+                if (chunk.avc != null) {
+                    DiagnosticRegistry.record(serial, Type.DECODE_FAILURE, e.getClass().getSimpleName());
+                    avc.lostReference();
+                }
+                if (decodeFailedCount.get() == 1) log.warn("Video decode failed: {}", e.toString());
             }
         }
     }
 
-    private void pumpOne(byte[] chunk) {
-        boolean h265 = "h265".equals(codec);
-        if (decoder == null && decoderH265 == null) {
-            if (h265) {
-                // H.265：从首条消息提取 VPS/SPS/PPS 建 extradata（参数集+IDR 合体消息整条照喂）
-                byte[] params = H265Decoder.extractParams(chunk);
-                if (params == null) {
-                    return; // 无参数集的 VCL 解不了，等带参数集的消息
-                }
-                createDecoderH265(params);
-            } else if (paramSets != null) {
-                createDecoder(paramSets);
-            } else {
-                return;
+    private void pumpOne(Packet packet) {
+        byte[] chunk = packet.bytes;
+        if (packet.avc != null) {
+            VideoFrame frame = avc.accept(chunk, packet.avc, packet.sps, packet.pps, packet.lost, outputSizeHint);
+            if (frame == null && packet.avc.hasPicture()) droppedCount.incrementAndGet();
+            if (frame != null) {
+                publish(new VideoFrame(frame.width(), frame.height(), frame.pixels(),
+                        frame.ptsMicros(), packet.arrival));
             }
+            return;
         }
-            if (h265) {
-                // 参数集变化（旋转/分辨率）时重建解码器：提取并比对
-                byte[] params = H265Decoder.extractParams(chunk);
-                if (params != null && !java.util.Arrays.equals(params, decoderParams)) {
-                    log.info("h265 param sets changed ({} -> {} bytes), recreating decoder",
-                            decoderParams == null ? 0 : decoderParams.length, params.length);
-                    DiagnosticRegistry.record(serial, Type.PARAM_SETS_CHANGED,
-                            "H.265 参数集变化，重建解码器");
-                    closeDecoder();
-                    createDecoderH265(params);
-                }
-                // 带内参数集剥除：extradata 已注入，再喂触发多线程传播竞态 → 花屏
-                byte[] vcl = H265Decoder.stripParams(chunk);
-                if (vcl == null) {
-                    return; // 纯参数集包，无需解码
-                }
-                VideoFrame f = tryDecodeH265(vcl);
-                if (f != null) {
-                    decodedCount.incrementAndGet();
-                    VideoFrame oriented = rotateFrame(f, rotation);
-                    latest.set(new VideoFrame(oriented.width(), oriented.height(), oriented.pixels(),
-                            oriented.ptsMicros(), sequence.incrementAndGet()));
-                }
-            } else {
-                if (H264Decoder.isParameterSets(chunk)) {
-                    // 参数集变化（典型：旋转改分辨率）时旧参数解新帧会花屏——
-                    // 必须以新参数集重建解码器；相同则是重复包，直接跳过
-                    if (!java.util.Arrays.equals(chunk, decoderParams)) {
-                        log.info("param sets changed ({} -> {} bytes), recreating decoder",
-                                decoderParams == null ? 0 : decoderParams.length, chunk.length);
-                        DiagnosticRegistry.record(serial, Type.PARAM_SETS_CHANGED,
-                                "参数集变化（" + (decoderParams == null ? 0 : decoderParams.length)
-                                        + " -> " + chunk.length + " 字节），重建解码器");
-                        closeDecoder();
-                        createDecoder(chunk);
-                    }
-                    return;
-                }
-                VideoFrame f = tryDecode(chunk);
-                if (f != null) {
-                    decodedCount.incrementAndGet();
-                    latest.set(new VideoFrame(f.width(), f.height(), f.pixels(), f.ptsMicros(),
-                            sequence.incrementAndGet()));
-                }
-            }
+        if (decoderH265 == null) {
+            byte[] config = H265Decoder.extractParams(chunk);
+            if (config == null) return;
+            createDecoderH265(config);
+        }
+        // 参数集变化（旋转/分辨率）时重建解码器：提取并比对
+        byte[] params = H265Decoder.extractParams(chunk);
+        if (params != null && !java.util.Arrays.equals(params, decoderParams)) {
+            log.info("h265 param sets changed ({} -> {} bytes), recreating decoder",
+                    decoderParams == null ? 0 : decoderParams.length, params.length);
+            DiagnosticRegistry.record(serial, Type.PARAM_SETS_CHANGED,
+                    "H.265 参数集变化，重建解码器");
+            closeDecoder();
+            createDecoderH265(params);
+        }
+        // 带内参数集剥除：extradata 已注入，再喂触发多线程传播竞态 → 花屏
+        byte[] vcl = H265Decoder.stripParams(chunk);
+        if (vcl == null) {
+            return; // 纯参数集包，无需解码
+        }
+        VideoFrame f = tryDecodeH265(vcl);
+        if (f != null) {
+            VideoFrame oriented = rotateFrame(f, rotation);
+            publish(new VideoFrame(oriented.width(), oriented.height(), oriented.pixels(),
+                    oriented.ptsMicros(), packet.arrival));
+        }
     }
 
     private void createDecoderH265(byte[] params) {
@@ -459,43 +518,31 @@ public final class DecoderPump implements FrameSink, AutoCloseable {
         }
     }
 
-    private void createDecoder(byte[] params) {
-        decoder = new H264Decoder(params);
-        decoderParams = params;
-        log.info("decoder created with param sets ({} bytes)", params.length);
-        DiagnosticRegistry.record(serial, Type.DECODER_CREATED,
-                "解码器创建（参数集 " + params.length + " 字节）");
-    }
-
-    private VideoFrame tryDecode(byte[] chunk) {
-        try {
-            int[] hint = outputSizeHint;
-            return hint != null && hint.length == 2 && hint[0] > 0 && hint[1] > 0
-                    ? decoder.decode(chunk, hint[0], hint[1])
-                    : decoder.decode(chunk);
-        } catch (RuntimeException e) {
-            decodeFailedCount.incrementAndGet();
-            log.warn("decode failed: {}", e.toString());
-            DiagnosticRegistry.record(serial, Type.DECODE_FAILURE, e.toString());
-            return null;
-        }
-    }
-
-    private byte[] takeChunk() {
-        synchronized (queueLock) {
-            while (running && pending.isEmpty()) {
-                try {
-                    queueLock.wait();
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    return null;
+    private Packet takeChunk() {
+        while (running) {
+            synchronized (queueLock) {
+                if (!running) return null;
+                Packet result = pending.poll();
+                if (result != null) {
+                    if (result.avc != null) queuedBytes -= result.bytes.length;
+                    return result;
                 }
+                if (!discontinuity) {
+                    try { queueLock.wait(); }
+                    catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return null;
+                    }
+                    continue;
+                }
+                discontinuity = false;
             }
-            return pending.poll();
+            avc.lostReference();
         }
+        return null;
     }
 
-    /** 最新解码帧（可能为 null）；引用不可变，可安全跨线程持有。 */
+    /** Metadata snapshot. Use withLatestFrame when reading pixels. */
     public VideoFrame latestFrame() {
         return latest.get();
     }
@@ -523,37 +570,38 @@ public final class DecoderPump implements FrameSink, AutoCloseable {
     }
 
     public void stop() {
-        running = false;
         synchronized (queueLock) {
+            running = false;
+            sps = pps = null;
             pending.clear();
+            queuedBytes = 0;
             queueLock.notifyAll();
         }
     }
 
     /** 断流重连：停泵 → 等线程退出 → 释放旧解码器 → 以全新解码器重启。 */
-    public void restart() {
+    public synchronized void restart() {
         stop();
         joinPumpThread();
-        // 旧帧的 IntBuffer 视图指向旧解码器环形缓冲：重连后渲染线程绝不能再看到它
-        // （旧解码器内存随时被 GC 回收，渲染旧视图 = 花屏/use-after-free 闪退）
-        latest.set(null);
-        // 计数器按代清零：状态栏与看门狗（首帧判定）都以本代为准
+        requireFreshFrame();
         decodedCount.set(0);
         droppedCount.set(0);
-        closeDecoder();
+        consumedCount.set(0);
+        decodeFailedCount.set(0);
         start();
     }
 
-    @Override
-    public void close() {
+    @Override public synchronized void close() {
+        frameAvailable = null;
         stop();
         joinPumpThread();
         latest.set(null);
-        closeDecoder();
+        // A delayed native call retains its context until the worker exits.
+        if (pumpThread == null || !pumpThread.isAlive()) avc.close();
     }
 
     private void joinPumpThread() {
-        if (pumpThread != null) {
+        if (pumpThread != null && pumpThread != Thread.currentThread()) {
             try {
                 pumpThread.join(2000);
             } catch (InterruptedException e) {
@@ -563,10 +611,6 @@ public final class DecoderPump implements FrameSink, AutoCloseable {
     }
 
     private void closeDecoder() {
-        if (decoder != null) {
-            decoder.close();
-            decoder = null;
-        }
         if (decoderH265 != null) {
             decoderH265.close();
             decoderH265 = null;

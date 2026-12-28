@@ -2,13 +2,14 @@
 """Run the installed Codex stdio service and check its tools and status. No file or album listing."""
 import json
 from pathlib import Path
+import plistlib
 import signal
 import sys
 import subprocess
 
 TOOLS = {"pura_status", "pura_window", "pura_gallery", "pura_files", "pura_receive", "pura_send",
          "pura_create_folder", "pura_move", "pura_delete", "pura_export"}
-ACTIVITY_FIELDS = ("connectedAt", "mirrorTrigger", "firstFrameAt", "decodedFrames",
+ACTIVITY_FIELDS = ("connectedAt", "mirrorTrigger", "firstFrameAt", "decodedFrames", "videoBackend", "droppedFrames",
                    "connectionScanFinishedAt", "syncTrigger", "syncStartedAt", "syncFinishedAt")
 
 
@@ -46,6 +47,10 @@ def verify(exe, show_activity=False):
     try:
         result = rpc(proc, 1, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
                                            "clientInfo": {"name": "ScreenMoorCheck", "version": "1"}})
+        with (exe.parent.parent / "Info.plist").open("rb") as info:
+            version = plistlib.load(info)["CFBundleShortVersionString"]
+        if result["serverInfo"]["version"] != version:
+            raise RuntimeError("ScreenMoor and MCP versions do not match")
         rpc(proc, 0, "notifications/initialized", {})
         tools = rpc(proc, 2, "tools/list", {})["tools"]
         if {tool["name"] for tool in tools} != TOOLS:
@@ -59,8 +64,8 @@ def verify(exe, show_activity=False):
         if status.get("isError"):
             raise RuntimeError("pura_status failed")
         data = json.loads(status["content"][0]["text"])
-        print(result["protocolVersion"], len(tools), "tools", data["usbCount"], "USB",
-              data["model"], data["mirror"], data["photos"])
+        print("ScreenMoor", version, result["protocolVersion"], len(tools), "tools", data["usbCount"], "USB",
+              data["mirror"], data["photos"])
         if show_activity:
             # Report the current attachment only. A connection or a manual sync
             # alone does not prove automatic video output or an attachment scan.

@@ -21,6 +21,14 @@ ROOT = Path(__file__).resolve().parent.parent
 TARGET = ROOT / "target"
 REQUIRED = {
     "CONTRIBUTING.md", ".github/workflows/screenmoor-checks.yml",
+    "scripts/test-stage-screenmoor-java.py", "scripts/stage-screenmoor-java.py", "src/main/swift/MirrorVideo.swift",
+    "src/main/java/com/uniscrcpy/adapter/harmony/ComponentCache.java",
+    "src/test/java/com/uniscrcpy/adapter/harmony/ComponentCacheTest.java",
+    "src/main/java/com/uniscrcpy/core/decode/AvcAccessUnit.java",
+    "src/main/java/com/uniscrcpy/core/decode/AvcPlayback.java",
+    "src/main/java/com/uniscrcpy/core/decode/MacVideo.java",
+    "src/test/java/com/uniscrcpy/core/decode/AvcAccessUnitTest.java",
+    "src/test/java/com/uniscrcpy/core/decode/MacVideoTest.java",
     "scripts/workspace-sources.sh", "scripts/test-source-export.py",
     "scripts/build-puralink.sh", "scripts/install-puralink.sh", "scripts/puralink-watch-test.sh",
     ".gitignore", "README.md", "README.en.md", "LICENSE", "THIRD-PARTY-NOTICES.md", "pom.xml",

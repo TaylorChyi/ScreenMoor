@@ -1,8 +1,10 @@
 # THIRD-PARTY NOTICES — 第三方组件声明
 
-## ScreenMoor 1.3.3 的变更说明
+## ScreenMoor 2.0.0-dev.1 的变更说明
 
 本项目从 [taxiao213/uniscrcpy](https://github.com/taxiao213/uniscrcpy/tree/850da232bde10332403071f3490d6f0f25acb160) 派生，沿用上游 Apache-2.0 代码。ScreenMoor 新增 macOS SwiftUI 工作台、IOKit 接入检测、PhotoKit 原件导入、文件浏览和 MCP，修改投屏窗口、会话清理、鸿蒙适配层、构建与版本读取。Mac 应用的启动入口为 ScreenMoor，设备连接与视频渲染沿用 Java 和 JavaFX。
+
+2.0 开发版新增 Swift 视频模块，通过 VideoToolbox 解码 H.264，使用基于 Metal 的 Core Image 处理缩放和色彩。窗口显示仍使用 JavaFX，软件解码回退仍使用 FFmpeg。本次还修改了视频接收、渲染调度、重连、隐私遮挡、设备组件缓存和打包流程。以下原始声明继续保留。
 
 本地构建使用的华为组件为 HDC（mac-arm64，含 libusb）与 hosScrcpy **1.0.20-beta**，需使用者另行提供。公开源码候选包排除这些组件和本地打包产物。下文为上游原有说明，所列 1.0.15-beta 是原文版本信息。另见 [MCP Java SDK](https://github.com/modelcontextprotocol/java-sdk) 2.2.1 与 [Monocle](https://github.com/TestFX/Monocle) 21.0.2（仅用于离屏测试），各依赖遵循各自的许可。
 

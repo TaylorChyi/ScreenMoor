@@ -1,3 +1,4 @@
+// Modified by ScreenMoor to release native frame and packet storage on session teardown.
 package com.uniscrcpy.core.decode;
 
 import org.bytedeco.ffmpeg.avcodec.AVCodec;
@@ -25,11 +26,13 @@ import static org.bytedeco.ffmpeg.global.avcodec.avcodec_receive_frame;
 import static org.bytedeco.ffmpeg.global.avcodec.avcodec_send_packet;
 import static org.bytedeco.ffmpeg.global.avcodec.av_new_packet;
 import static org.bytedeco.ffmpeg.global.avcodec.av_packet_alloc;
+import static org.bytedeco.ffmpeg.global.avcodec.av_packet_free;
 import static org.bytedeco.ffmpeg.global.avcodec.av_packet_unref;
 import static org.bytedeco.ffmpeg.global.avutil.AVERROR_EAGAIN;
 import static org.bytedeco.ffmpeg.global.avutil.AVERROR_EOF;
 import static org.bytedeco.ffmpeg.global.avutil.AV_NOPTS_VALUE;
 import static org.bytedeco.ffmpeg.global.avutil.av_frame_alloc;
+import static org.bytedeco.ffmpeg.global.avutil.av_frame_free;
 import static org.bytedeco.ffmpeg.global.avutil.av_frame_unref;
 import static org.bytedeco.ffmpeg.global.avutil.av_free;
 import static org.bytedeco.ffmpeg.global.avutil.av_mallocz;
@@ -133,10 +136,15 @@ public final class H265Decoder implements AutoCloseable {
             ctx.extradata_size(annexBParams.length);
         }
         if (avcodec_open2(ctx, codec, (AVDictionary) null) < 0) {
+            avcodec_free_context(ctx);
             throw new IllegalStateException("avcodec_open2 失败 (HEVC)");
         }
         packet = av_packet_alloc();
         frame = av_frame_alloc();
+        if (frame == null || packet == null) {
+            close();
+            throw new IllegalStateException("Unable to allocate decoder buffers");
+        }
         log.debug("avcodec h265 decoder opened, extradata={}",
                 annexBParams == null ? 0 : annexBParams.length);
     }
@@ -431,6 +439,8 @@ public final class H265Decoder implements AutoCloseable {
         viewRing = null;
         dstDataRing = null;
         dstLinesizeRing = null;
+        if (packet != null) av_packet_free(packet);
+        if (frame != null) av_frame_free(frame);
         if (ctx != null) {
             avcodec_free_context(ctx);
         }

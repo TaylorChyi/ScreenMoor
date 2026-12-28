@@ -43,7 +43,7 @@ public final class PhoneMcp {
             }
         };
         var transport = new StdioServerTransportProvider(JSON, input, System.out);
-        var server = McpServer.sync(transport).serverInfo("screenmoor", "1.3.4")
+        var server = McpServer.sync(transport).serverInfo("screenmoor", com.uniscrcpy.util.AppVersion.VERSION)
                 .capabilities(ServerCapabilities.builder().tools(false).build())
                 .requestTimeout(Duration.ofMinutes(12))
                 .tools(

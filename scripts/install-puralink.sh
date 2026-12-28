@@ -19,16 +19,18 @@ if ! command -v mvn >/dev/null; then
 fi
 case "${1:-install}" in
   check)
+    python3 scripts/test-stage-screenmoor-java.py
     /bin/bash scripts/puralink-watch-test.sh
     /usr/bin/xcrun swiftc -typecheck src/main/swift/PuraPhotos.swift src/main/swift/SizeIndex.swift
     mkdir -p target
     /usr/bin/xcrun swiftc src/main/swift/MirrorDock.swift src/test/swift/MirrorDockTest.swift -o target/check-mirror-dock
     target/check-mirror-dock
+    /usr/bin/xcrun swiftc -O -emit-library "$mirror_video_source" -o target/libMirrorVideo.dylib
     /usr/bin/xcrun swiftc src/main/swift/SizeIndex.swift src/test/swift/SizeIndexTest.swift -o target/check-size-index
     target/check-size-index
     /usr/bin/xcrun swiftc -D DESKTOP -Xlinker -needed_framework -Xlinker AVKit -D DESKTOP_TEST "${workspace_sources[@]}" "${workspace_tests[@]}" -o target/check-desktop
     target/check-desktop
-    mvn -B -ntp -Pscreenmoor-headless test
+    mvn -B -ntp -Pscreenmoor-headless -Dscreenmoor.video.testLibrary="$PWD/target/libMirrorVideo.dylib" test
     exit 0 ;;
   install) ;;
   *) exit 2 ;;

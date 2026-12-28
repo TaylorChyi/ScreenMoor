@@ -1,3 +1,4 @@
+// Modified by ScreenMoor to verify and install versioned device components.
 package com.uniscrcpy.adapter.harmony;
 
 import com.uniscrcpy.util.Platform;
@@ -6,17 +7,13 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
-import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 /**
- * hdc 定位：只使用内置资源（四平台二进制随包分发），首次运行提取到
- * ~/.uniscrcpy/tools/&lt;platform&gt;/ 并释放 libusb 动态库。
- * 不扫描环境变量或 PATH——对外部环境零依赖，行为全平台一致。
+ * hdc 定位。只使用随应用提供的 hdc 与 libusb，并核对版本化缓存中的内容。
  *
  * @Author: taxiao
  * WeChat：他晓
@@ -32,9 +29,9 @@ public final class HdcLocator {
     private HdcLocator() {
     }
 
-    public static Path locate() {
+    public static synchronized Path locate() {
         Path hit = cached;
-        if (hit != null) {
+        if (hit != null && hit.startsWith(Platform.userHomeDir().resolve("tools")) && Files.isExecutable(hit)) {
             return hit;
         }
         hit = extractBundled();
@@ -45,37 +42,24 @@ public final class HdcLocator {
         return hit;
     }
 
-    /** 从 classpath 资源提取 hdc + libusb 到 ~/.uniscrcpy/tools/&lt;platform&gt;/。 */
+    /** 将 hdc 与匹配的 libusb 作为一组安装，避免另一个进程读到半写入的组件。 */
     static Path extractBundled() {
         String platformDir = Platform.platformDir();
-        Path targetDir = Platform.userHomeDir().resolve("tools").resolve(platformDir);
-        Path hdc = targetDir.resolve(Platform.hdcExecutableName());
-        if (Files.isExecutable(hdc) && verify(hdc)) {
-            log.info("hdc already extracted: {}", hdc);
-            return hdc;
-        }
+        String executable = Platform.hdcExecutableName();
+        String library = Platform.libusbLibraryName();
         try {
-            Files.createDirectories(targetDir);
-            copyResource("/hdc/" + platformDir + "/" + Platform.hdcExecutableName(), hdc);
-            String libusb = Platform.libusbLibraryName();
-            copyResource("/hdc/" + platformDir + "/" + libusb, targetDir.resolve(libusb));
-            if (!Platform.isWindows()) {
-                ProcessRunner.run(List.of("chmod", "+x", hdc.toString()), 10, TimeUnit.SECONDS);
-            }
-            log.info("hdc extracted to {}", hdc);
+            Path hdc = ComponentCache.install(Platform.userHomeDir().resolve("tools"), "hdc-" + platformDir,
+                    List.of(new ComponentCache.Part(executable,
+                                    () -> HdcLocator.class.getResourceAsStream("/hdc/" + platformDir + "/" + executable), true),
+                            new ComponentCache.Part(library,
+                                    () -> HdcLocator.class.getResourceAsStream("/hdc/" + platformDir + "/" + library), false)),
+                    executable);
+            if (!verify(hdc)) throw new IOException("hdc cannot run from cache");
+            log.info("hdc component ready: {}", hdc);
             return hdc;
         } catch (IOException e) {
-            log.warn("extract bundled hdc failed", e);
+            log.warn("bundled hdc unavailable: {}", e.toString());
             return null;
-        }
-    }
-
-    private static void copyResource(String resource, Path target) throws IOException {
-        try (InputStream in = HdcLocator.class.getResourceAsStream(resource)) {
-            if (in == null) {
-                throw new IOException("resource not found: " + resource);
-            }
-            Files.copy(in, target, StandardCopyOption.REPLACE_EXISTING);
         }
     }
 
