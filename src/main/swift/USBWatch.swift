@@ -1,4 +1,6 @@
+#if !BACKEND
 import AppKit
+#endif
 import Foundation
 import IOKit
 
@@ -16,8 +18,77 @@ enum USBFileMode {
     }
 }
 
+/// A read-only physical HDC snapshot shared by the desktop watcher and Foundation backend.
+/// An empty set means no matching phone; nil means IOKit could not provide a reliable snapshot.
+enum BackendUSB {
+    private static func value(_ entry: io_service_t, _ key: String) -> Any? {
+        IORegistryEntryCreateCFProperty(entry, key as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue()
+    }
+
+    private static func hasHDCInterface(_ device: io_service_t) -> Bool? {
+        var iterator: io_iterator_t = 0
+        guard IORegistryEntryGetChildIterator(device, kIOServicePlane, &iterator) == KERN_SUCCESS else { return nil }
+        defer { IOObjectRelease(iterator) }
+        var found = false
+        while case let child = IOIteratorNext(iterator), child != 0 {
+            defer { IOObjectRelease(child) }
+            guard IOObjectConformsTo(child, "IOUSBHostInterface") != 0 else { continue }
+            if (value(child, "bInterfaceClass") as? NSNumber)?.intValue == 255,
+               (value(child, "bInterfaceSubClass") as? NSNumber)?.intValue == 80,
+               (value(child, "bInterfaceProtocol") as? NSNumber)?.intValue == 1 {
+                found = true
+            }
+        }
+        return IOIteratorIsValid(iterator) != 0 ? found : nil
+    }
+
+    private static func fileMode(of device: io_service_t) -> USBFileMode {
+        var iterator: io_iterator_t = 0
+        guard IORegistryEntryGetChildIterator(device, kIOServicePlane, &iterator) == KERN_SUCCESS else { return .unknown }
+        defer { IOObjectRelease(iterator) }
+        var names: [String] = []
+        while case let child = IOIteratorNext(iterator), child != 0 {
+            defer { IOObjectRelease(child) }
+            guard IOObjectConformsTo(child, "IOUSBHostInterface") != 0 else { continue }
+            var name = [CChar](repeating: 0, count: 128)
+            guard IORegistryEntryGetName(child, &name) == KERN_SUCCESS else { return .unknown }
+            let end = name.firstIndex(of: 0) ?? name.endIndex
+            names.append(String(decoding: name[..<end].map { UInt8(bitPattern: $0) }, as: UTF8.self))
+        }
+        return IOIteratorIsValid(iterator) != 0 ? .identify(names) : .unknown
+    }
+
+    static func physicalSessions() -> Set<UInt64>? { snapshot()?.sessions }
+
+    static func snapshot(readMode: Bool = false) -> (sessions: Set<UInt64>, mode: USBFileMode)? {
+        var iterator: io_iterator_t = 0
+        guard IOServiceGetMatchingServices(kIOMainPortDefault,
+                    IOServiceMatching("IOUSBHostDevice"), &iterator) == KERN_SUCCESS else { return nil }
+        defer { IOObjectRelease(iterator) }
+        var result: Set<UInt64> = []
+        var mode = USBFileMode.unknown
+        while case let item = IOIteratorNext(iterator), item != 0 {
+            defer { IOObjectRelease(item) }
+            guard (value(item, "idVendor") as? NSNumber)?.intValue == 4817 else { continue }
+            guard let hdc = hasHDCInterface(item) else { return nil }
+            guard hdc else { continue }
+            if readMode { mode = fileMode(of: item) }
+            if let session = value(item, "sessionID") as? NSNumber {
+                result.insert(session.uint64Value)
+            } else {
+                var registryID: UInt64 = 0
+                guard IORegistryEntryGetRegistryEntryID(item, &registryID) == KERN_SUCCESS else { return nil }
+                result.insert(registryID)
+            }
+        }
+        guard IOIteratorIsValid(iterator) != 0 else { return nil }
+        return (result, result.count == 1 ? mode : .unknown)
+    }
+}
+
 // The desktop and background worker share this event source. It retains only current
 // IOKit session numbers, never a USB serial, device content, or a prior connection.
+#if !BACKEND
 @MainActor
 final class USBEvents {
     private var notificationPort: IONotificationPortRef?
@@ -35,64 +106,8 @@ final class USBEvents {
         for iterator in iterators { IOObjectRelease(iterator) }
     }
 
-    private static func value(_ entry: io_service_t, _ key: String) -> Any? {
-        IORegistryEntryCreateCFProperty(entry, key as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue()
-    }
-
-    private static func hasHDCInterface(_ device: io_service_t) -> Bool {
-        var iterator: io_iterator_t = 0
-        guard IORegistryEntryGetChildIterator(device, kIOServicePlane, &iterator) == KERN_SUCCESS else { return false }
-        defer { IOObjectRelease(iterator) }
-        var found = false
-        while case let child = IOIteratorNext(iterator), child != 0 {
-            defer { IOObjectRelease(child) }
-            guard IOObjectConformsTo(child, "IOUSBHostInterface") != 0 else { continue }
-            if (value(child, "bInterfaceClass") as? NSNumber)?.intValue == 255,
-               (value(child, "bInterfaceSubClass") as? NSNumber)?.intValue == 80,
-               (value(child, "bInterfaceProtocol") as? NSNumber)?.intValue == 1 {
-                found = true
-            }
-        }
-        return found && IOIteratorIsValid(iterator) != 0
-    }
-
-    private static func fileMode(of device: io_service_t) -> USBFileMode {
-        var iterator: io_iterator_t = 0
-        guard IORegistryEntryGetChildIterator(device, kIOServicePlane, &iterator) == KERN_SUCCESS else { return .unknown }
-        defer { IOObjectRelease(iterator) }
-        var names: [String] = []
-        while case let child = IOIteratorNext(iterator), child != 0 {
-            defer { IOObjectRelease(child) }
-            guard IOObjectConformsTo(child, "IOUSBHostInterface") != 0 else { continue }
-            var name = [CChar](repeating: 0, count: 128)
-            guard IORegistryEntryGetName(child, &name) == KERN_SUCCESS else { return .unknown }
-            names.append(String(cString: name))
-        }
-        return IOIteratorIsValid(iterator) != 0 ? .identify(names) : .unknown
-    }
-
     private static func snapshot(readMode: Bool = false) -> (sessions: Set<UInt64>, mode: USBFileMode) {
-        var iterator: io_iterator_t = 0
-        guard IOServiceGetMatchingServices(kIOMainPortDefault,
-                    IOServiceMatching("IOUSBHostDevice"), &iterator) == KERN_SUCCESS else { return ([], .unknown) }
-        defer { IOObjectRelease(iterator) }
-        var result: Set<UInt64> = []
-        var mode = USBFileMode.unknown
-        while case let item = IOIteratorNext(iterator), item != 0 {
-            defer { IOObjectRelease(item) }
-            guard (value(item, "idVendor") as? NSNumber)?.intValue == 4817 else { continue }
-            guard hasHDCInterface(item) else { continue }
-            if readMode { mode = fileMode(of: item) }
-            if let session = value(item, "sessionID") as? NSNumber {
-                result.insert(session.uint64Value)
-            } else {
-                var registryID: UInt64 = 0
-                if IORegistryEntryGetRegistryEntryID(item, &registryID) == KERN_SUCCESS {
-                    result.insert(registryID)
-                }
-            }
-        }
-        return (result, result.count == 1 ? mode : .unknown)
+        BackendUSB.snapshot(readMode: readMode) ?? ([], .unknown)
     }
 
     private func refresh(force: Bool = false) {
@@ -284,4 +299,5 @@ private enum Main {
         exit(watch.start())
     }
 }
+#endif
 #endif

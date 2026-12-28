@@ -9,22 +9,16 @@ export JAVA_HOME="${PURALINK_JAVA_HOME:-$local_jdk}"
 [[ -x "$JAVA_HOME/bin/javac" ]] || { echo '请设置 JAVA_HOME 指向 JDK 26' >&2; exit 2; }
 "$JAVA_HOME/bin/javac" -version
 export PATH="$JAVA_HOME/bin:/opt/homebrew/bin:$PATH"
-if ! command -v mvn >/dev/null; then
-    # Also support Maven wrapper installations near the configured repository.
-    cache="$(/usr/bin/xmllint --xpath 'string(//*[local-name()="localRepository"])' "$HOME/.m2/settings.xml" 2>/dev/null || true)"
-    for maven in "${cache%/*}"/wrapper/dists/apache-maven-3.9.*-bin/*/apache-maven-*/bin/mvn; do
-        if [[ -x "$maven" ]]; then export PATH="${maven%/*}:$PATH"; break; fi
-    done
-    command -v mvn >/dev/null || { echo '请安装 Maven 3.9 并将 mvn 加入 PATH' >&2; exit 2; }
-fi
 case "${1:-install}" in
   check)
-    python3 scripts/test-stage-screenmoor-java.py
-    /bin/bash scripts/puralink-watch-test.sh
-    /usr/bin/xcrun swiftc -typecheck src/main/swift/PuraPhotos.swift src/main/swift/SizeIndex.swift
     mkdir -p target
-    /usr/bin/xcrun swiftc src/main/swift/MirrorDock.swift src/test/swift/MirrorDockTest.swift -o target/check-mirror-dock
-    target/check-mirror-dock
+    /bin/bash scripts/build-mirror-sdk.sh check
+    /bin/bash scripts/puralink-watch-test.sh
+    /usr/bin/xcrun swiftc -swift-version 6 -D PHOTOS_PROTOCOL_TEST src/main/swift/PuraPhotos.swift src/main/swift/SizeIndex.swift -o target/check-photo-manifest
+    [[ "$(printf '%s\n' '[{"name":"sample.jpg","size":3}]' | target/check-photo-manifest)" == "manifest 1 1 false" ]]
+    [[ "$(printf '%s\n' '{"manifest":"begin"}' '{"manifest":"chunk","items":[{"name":"sample.jpg","size":3}]}' '{"manifest":"end"}' | target/check-photo-manifest)" == "manifest 1 1 false" ]]
+    [[ "$(printf '%s\n' '{"manifest":"begin"}' '{"manifest":"end"}' | target/check-photo-manifest)" == "manifest 0 0 true" ]]
+    [[ "$(printf '%s\n' '{"manifest":"begin"}' '{"manifest":"chunk","items":[]}' | target/check-photo-manifest)" == "invalid" ]]
     check_native_mirror() {
         local name="$1"
         shift
@@ -38,12 +32,12 @@ case "${1:-install}" in
     check_native_mirror Window "${mirror_views[@]}"
     check_native_mirror Video src/main/swift/NativeMirror{Video,Playout}.swift
     check_native_mirror Session -D SESSION_TEST "${mirror_sources[@]}" src/test/swift/NativeMirrorVideoTest.swift
-    /usr/bin/xcrun swiftc -O -emit-library "$mirror_video_source" -o target/libMirrorVideo.dylib
+    xcrun swiftc -swift-version 6 -D BACKEND -D BACKEND_TEST -D BACKEND_SUITE -parse-as-library -whole-module-optimization "${backend_sources[@]}" "${backend_tests[@]}" -o target/check-backend
+    target/check-backend
     /usr/bin/xcrun swiftc src/main/swift/SizeIndex.swift src/test/swift/SizeIndexTest.swift -o target/check-size-index
     target/check-size-index
     /usr/bin/xcrun swiftc -D DESKTOP -Xlinker -needed_framework -Xlinker AVKit -D DESKTOP_TEST "${workspace_sources[@]}" "${workspace_tests[@]}" -o target/check-desktop
     target/check-desktop
-    mvn -B -ntp -Pscreenmoor-headless -Dscreenmoor.video.testLibrary="$PWD/target/libMirrorVideo.dylib" test
     exit 0 ;;
   install) ;;
   *) exit 2 ;;

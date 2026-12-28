@@ -30,7 +30,7 @@ jobs:
         run: |
           cd "$RUNNER_TEMP"/ScreenMoor/ScreenMoor-source-*
           xcrun --sdk macosx --show-sdk-version
-          mvn -version
+          jlink --version
           python3 scripts/workspace-demo.py zh
           python3 scripts/workspace-demo.py en
           scripts/install-puralink.sh check

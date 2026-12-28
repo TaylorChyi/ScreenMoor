@@ -98,8 +98,8 @@ extension Promo {
                 display(screen,x:532,y:20,width:216,time:t,typing:true)
                 let pull=step(t,0.22,0.32)-step(t,3.52,0.38)
                 if pull>0 {
-                    detail(screen,CGRect(x:24,y:565,width:362,height:60),x:376,y:282+145*(1-pull),width:513,
-                           canvas:CGSize(width:410,height:710),radius:14)
+                    detail(screen,CGRect(x:42,y:534,width:326,height:54),x:376,y:282+145*(1-pull),width:513,
+                           canvas:CGSize(width:410,height:660),radius:14)
                     cue(486,324,1.49)
                 }
             } else {
@@ -151,8 +151,8 @@ extension Promo {
                           from:.zero,operation:.sourceOver,fraction:step(u,0,0.22),respectFlipped:true,hints:nil)
                 cue(727,259,3.45,color:.white)
             } else if scene==2 {
-                detail(about,CGRect(x:12,y:611,width:386,height:34),x:354,y:322+(1-step(u,0,0.3))*72,width:540,
-                       canvas:CGSize(width:410,height:710),radius:12)
+                detail(about,CGRect(x:38,y:598,width:334,height:30),x:354,y:322+(1-step(u,0,0.3))*72,width:540,
+                       canvas:CGSize(width:410,height:660),radius:12)
             }
         }
         context.flushGraphics()

@@ -7,7 +7,7 @@
 - **投屏中断授权**　定位问题、修改、测试或更新 ScreenMoor 时，已获长期授权直接结束本应用的投屏。无需预查投屏状态、等待投屏结束或再次征求确认。优先调用 `pura_window` 的 `stop`，必要时可提权强制结束投屏。检查和构建通过后直接原位更新、静默重启并验证。仍须保护文件传输、照片导入、未保存工作和其他应用。
 - Use `origin/main` at [TaylorChyi/ScreenMoor](https://github.com/TaylorChyi/ScreenMoor) for development. Treat `taxiao213/uniscrcpy` as read-only. The original checkout includes local files and vendor binaries. Keep its Git history separate from this source repository. 日常提交和推送使用自有仓库，上游仅供参考。原开发历史、真机资料和厂商组件仅留在本机。
 - This is an independent open source Mac app derived from taxiao213/uniscrcpy [revision 850da23](https://github.com/taxiao213/uniscrcpy/tree/850da232bde10332403071f3490d6f0f25acb160). Keep `LICENSE` and `THIRD-PARTY-NOTICES.md` with distributions. 本项目独立维护，保留上游许可和第三方声明。
-- The SwiftUI workspace and IOKit watcher coordinate the AppKit mirror. Swift handles input, HDC commands, privacy checks and video playback. Java hosts the vendor SDK, file services, photo scans and MCP. PhotoKit writes to the macOS System Photo Library. 主要入口见 `src/main/swift/NativeMirror*.swift`、`src/main/java/com/uniscrcpy/pura/`、`scripts/`。
+- Swift handles workspace and mirror sessions, HDC, MTP, gallery indexing, PhotoKit and stdio MCP. Only the capture SDK needs a separate JVM. 主要入口见 `src/main/swift/Backend*.swift`、`src/main/swift/NativeMirror*.swift`、`src/sdk/ScreenMoorSDK.java`、`scripts/`。
 - Keep changes within the requested scope. Preserve user media, import receipts, unrelated working files and staged changes. Do not publish bundled Huawei components. 修改前核对仓库状态、相关源码和脚本，只提交自己验证的文件。
 - Distinguish source review, isolated tests, a successful build, local installation, the first USB frame, a new Photos import and user acceptance. A finished scan is not proof of a new import. 源码、测试、构建、真机和用户验收分别报告。
 - A connected phone can expose private filenames, media metadata and selected originals. Use one authorized USB target and keep private identifiers and contents out of logs. 真机和照片检查应遵守用户授权范围。
@@ -17,38 +17,34 @@
 
 ## 1　准备环境 / Prerequisites
 
-当前构建目标为 Apple Silicon、macOS 27。使用 Xcode 27 的 macOS SDK 和 Swift 编译器、JDK 26（含 jpackage）、Maven 3.9 和 Python 3。在源码根目录运行命令。首次编译需要下载 Maven 依赖。
+当前构建目标为 Apple Silicon、macOS 27。使用 Xcode 27 的 macOS SDK 和 Swift 编译器、完整 JDK 26（含 jdeps 和 jlink）和 Python 3。在源码根目录运行命令。
 
-Use an Apple Silicon Mac running macOS 27, the Xcode 27 macOS SDK and Swift toolchain, a full JDK 26, Maven 3.9 and Python 3. Run commands from the source root. The first build resolves Maven dependencies.
+Use an Apple Silicon Mac running macOS 27, the Xcode 27 macOS SDK and Swift toolchain, a full JDK 26 with jdeps and jlink, and Python 3. Run commands from the source root.
 
 ```sh
 export JAVA_HOME="$(/usr/libexec/java_home -v 26)"
 export PATH="$JAVA_HOME/bin:$PATH"
 xcrun --sdk macosx --show-sdk-version
 java -version
-mvn -version
+jlink --version
 scripts/install-puralink.sh check
 ```
 
-`check` 检查 USB 监听器、Swift 模型和 Java 代码。JavaFX 测试通过 Monocle 离屏运行。未提供华为组件时仍可运行检查。这一步不安装应用，也不能证明真机连接成功。
+`check` 离屏验证 Swift 工作台、投屏、USB 监听、设备通信、文件与图库、照片同步、MCP 和独立的投屏 SDK 桥。使用合成设备和临时目录，无需厂商组件。不会安装应用，也不能证明真机连接或照片导入成功。
 
-The checks cover the USB watcher, Swift models and Java tests. JavaFX runs headlessly via Monocle. Checks can run before the Huawei components are present. They do not install the app or verify a physical connection.
+The checks run offscreen using simulated devices and temporary directories. They test the workspace, USB watcher, mirror, Swift services and isolated SDK bridge without requiring Huawei binaries or installing the app. Test physical connections and Photos imports separately.
 
-### 2.0 原生迁移 / Native migration
+### 2.0 原生服务 / Native services
 
-默认投屏使用 `NativeMirrorVideo.swift` 解码 H.264，使用基于 Metal 的 Core Image 缩放和转换色彩。连接后查看 `pura_status` 的 `activity.videoBackend` 和 `activity.droppedFrames`。AppKit 窗口优先使用 VideoToolbox 硬解（`videotoolbox-hardware`），硬解不可用时改用 VideoToolbox 软解（`videotoolbox-software`）。旧版 JavaFX 窗口通过 `MacVideo.java` 和 `MirrorVideo.swift` 接入硬解，保留 FFmpeg 回退。运行 `python3 scripts/test-stage-screenmoor-java.py` 可检查打包所用的 Java 源码和资源范围。
+`ScreenMoorCore --desktop` 通过私有管道与工作台通信。USB 事件来自 IOKit，HDC 负责设备命令，MTP 只读取匹配手机的公共文件。`--mcp` 直接启动 Swift 标准输入输出服务。图库扫描与导入分开，沿用原有导入回执和系统图库配置。只有投屏采集需要启动 `--mirror-sdk` 子进程，通过独立的 JDK 桥调用厂商 JAR。原 JavaFX 启动开关已退役。
 
-The default AppKit mirror uses VideoToolbox for H.264 decoding and Metal-backed Core Image for scaling and colour conversion. Check `activity.videoBackend` and `activity.droppedFrames` during a live mirror. VideoToolbox reports `videotoolbox-hardware` or `videotoolbox-software`. The legacy JavaFX mirror retains its own hardware bridge and FFmpeg fallback. Run `python3 scripts/test-stage-screenmoor-java.py` to check which Java sources and resources enter the app.
+`ScreenMoorCore` runs the workspace service and MCP in Swift. It handles device selection, file and gallery requests, session state and the existing import receipts. The AppKit mirror uses VideoToolbox for H.264 decoding and Metal-backed Core Image for scaling and colour conversion. Inspect `activity.mirrorEngine`, `videoBackend`, `decodedFrames` and `droppedFrames` during a live mirror. VideoToolbox supports hardware and software decoding. Only the SDK subprocess uses the bundled Java runtime.
 
-移除旧实现前，逐项复验 USB 自动接入和重连、锁屏和隐私保护、横竖屏和小窗、键鼠与剪贴板、截图和拖放、文件与图库、照片导入和去重、双语与主题、MCP。移除上游提及前，逐项核对源码、测试、资源、构建输入和安装包的来源，继续保留仍适用的许可和第三方声明。
+构建时 `scripts/check-backend-package.py` 核对原生可执行文件、运行时边界、许可、设备组件和 SDK 管道。现有演示素材包含旧版窗口，重新渲染时使用 AppKit。核实源码、测试、资源、构建输入和安装包的来源后再考虑调整署名，保留适用的许可和第三方声明。
 
-Before retiring each existing implementation, verify connection and recovery, privacy covers, rotation and mini mode, input and clipboard, screenshots and drag and drop, file and gallery operations, Photos imports and duplicate handling, both languages and themes, and MCP. Keep upstream attribution until the provenance review covers source, tests, resources, build inputs and the installed app. Retain all applicable licence notices.
+The package audit checks native executables, device components, notices and the SDK pipe. Existing demo media include the earlier mirror. The renderer now uses AppKit. Keep upstream attribution pending a provenance review covering source, tests, resources, build inputs and the installed app. Preserve applicable licence notices.
 
-### 原生投屏 / Native mirroring
-
-安装版默认由 `ScreenMoorMirror` 运行 AppKit 窗口和会话，使用 VideoToolbox 解码 H.264。工作台通过私有管道传递主题、语言、拖放和状态。Swift 调用 HDC，另以 `ScreenMoorCore --mirror-sdk` 运行厂商 JAR。检查连接时，查看 `pura_status` 的 `activity.mirrorEngine`、`videoBackend` 和 `decodedFrames`。旧版 JavaFX 仍可通过启动前设置 `SCREENMOOR_MIRROR_ENGINE=legacy` 使用。现有演示素材展示旧版投屏窗口。
-
-The packaged AppKit helper reports `mirrorEngine=appkit`. A separate Java process runs the vendor JAR. The JavaFX fallback is selected by `SCREENMOOR_MIRROR_ENGINE=legacy` or when running from source without a helper. Existing demo media show the legacy mirror. Keep the original attribution while that code remains.
+逐项复验 USB 自动接入和重连、锁屏和隐私保护、横竖屏和小窗、键鼠与剪贴板、截图和拖放、文件与图库、照片导入和去重、双语与主题、MCP。分别记录离屏测试和真机结果。
 
 `check` also runs Swift 6 AppKit tests offscreen and starts a test helper in `--probe` mode with synthetic HDC and video. This mode skips window presentation, input and clipboard changes. It exercises the private pipe, protection, recovery, frame counters and shutdown on EOF. Never record private phone frames, text or identifiers in test fixtures.
 
@@ -193,9 +189,9 @@ Use a folder relative to the phone’s public `Docs` directory, or an empty stri
 
 ## 6　复现演示 / Reproduce the demo
 
-准备好前文的构建环境和支持 libx264、prores_ks 的 FFmpeg，运行 `scripts/render-media.sh`。脚本离屏渲染 SwiftUI 工作台和 JavaFX 投屏控件，使用示例手机画面和数据。工作台侧栏左下角可切换中英文和主题。脚本不读取用户桌面、手机或照片图库。
+准备好前文的构建环境和支持 libx264、prores_ks 的 FFmpeg，运行 `scripts/render-media.sh`。脚本离屏渲染 SwiftUI 工作台和 AppKit 投屏控件，使用示例手机画面和数据。工作台侧栏左下角可切换中英文和主题。脚本不读取用户桌面、手机或照片图库。
 
-With the build tools above and FFmpeg including libx264 and prores_ks, run `scripts/render-media.sh`. It renders the SwiftUI workspace and JavaFX mirror offscreen with sample data. Use the lower-left sidebar controls to change the language and theme. The script does not capture your desktop, phone or photo library.
+With the build tools above and FFmpeg including libx264 and prores_ks, run `scripts/render-media.sh`. It renders the SwiftUI workspace and AppKit mirror offscreen with sample data. Use the lower-left sidebar controls to change the language and theme. The script does not capture your desktop, phone or photo library.
 
 - **中英文演示 / Chinese and English demos**　`docs/media/` 包含截图、12 秒概览和每种语言各六段分章 GIF。两版无声视频分别为 `marketing/ScreenMoor-X.mp4` 和 `marketing/ScreenMoor-X-en.mp4`。只修改合成时可加 `--compose-only` 复用上次的离屏画面。
   Stills, overview GIFs and six chapter GIFs per language go to `docs/media/`. The 12-second silent videos go to `marketing/`. Use `--compose-only` to reuse the last captures after changing the composition.

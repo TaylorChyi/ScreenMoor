@@ -16,6 +16,6 @@
 
 - ScreenMoor uses the active display on conventional and foldable Huawei phones, including tri-folds. Physical testing covers Pura X. Other form factors have simulated tests. Requires one authorised HDC phone over USB. ADB-only phones are outside scope.
 - Source distribution only. Huawei HDC and hosScrcpy are separate requirements. ScreenMoor is independent of Huawei, Apple and the upstream author.
-- SwiftUI and AppKit workspace, IOKit watcher, JavaFX mirror, PhotoKit import into the macOS System Photo Library. No propagated deletions. No calendar, reminder or note synchronization.
+- SwiftUI and AppKit workspace, IOKit watcher, AppKit mirror, Swift device and MCP services, PhotoKit import into the macOS System Photo Library. No propagated deletions. No calendar, reminder or note synchronization.
 - Optional stdio MCP tools are pura_status, pura_window, pura_gallery, pura_export, pura_files, pura_receive, pura_send, pura_create_folder, pura_move and pura_delete. No arbitrary shell, device unlock or frame streaming to the client.
 - Screenshots and video use rendered application views with sample data. They do not measure connection speed or demonstrate model compatibility.

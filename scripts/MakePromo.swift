@@ -60,19 +60,29 @@ enum Promo {
     }
     static let galleryArea = CGRect(x:222,y:47,width:829,height:286)
 
-    // Animate only the anonymous phone content. Controls are rendered by JavaFX.
+    // Animate only the anonymous phone content. Controls come from the offscreen AppKit capture.
     static func display(_ source:NSImage, x:CGFloat, y:CGFloat, width:CGFloat, time:CGFloat,
                         landscape:Bool = false, typing:Bool = false) {
         draw(source,x,y,width,radius:16)
         if source === connecting { return }
         let k=width/(landscape ? 660 : 410)
         let side:CGFloat=landscape ? 386 : 410
-        let box=CGRect(x:x+(landscape ? 47 : 0)*k, y:y+(landscape ? 1 : (typing ? 110 : 125))*k,
+        let box=CGRect(x:x+(landscape ? 137 : 0)*k, y:y+(landscape ? 8 : 115)*k,
                        width:side*k,height:side*k)
         // Clear just the square occupied by the sample photo, keeping the toolbar and time.
         NSColor.white.setFill()
         box.insetBy(dx:2,dy:0).fill()
         USBCat.render(in:box,seconds:time)
+        if landscape {
+            // The native toolbar floats over the sample image's top edge.
+            // Restore its actual captured pixels after animating the picture.
+            let bar=CGRect(x:142,y:32,width:376,height:47)
+            let s=source.size.width/660
+            let from=CGRect(x:bar.minX*s,y:source.size.height-bar.maxY*s,
+                            width:bar.width*s,height:bar.height*s)
+            source.draw(in:CGRect(x:x+bar.minX*k,y:y+bar.minY*k,width:bar.width*k,height:bar.height*k),
+                        from:from,operation:.sourceOver,fraction:1,respectFlipped:true,hints:nil)
+        }
     }
     static func wordmark(_ x: CGFloat, _ y: CGFloat) {
         logo.draw(in: NSRect(x:x, y:y, width:53, height:53), from:.zero, operation:.sourceOver, fraction:1, respectFlipped:true, hints:nil)

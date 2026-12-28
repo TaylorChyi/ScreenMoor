@@ -17,15 +17,17 @@ spec.loader.exec_module(export)
 class SourceExportTest(unittest.TestCase):
     def test_boundaries(self):
         for path in [
-            "src/main/java/com/uniscrcpy/ui/MirrorShotPreview.java",
-            "src/test/java/com/uniscrcpy/ui/MirrorFileDropTest.java",
+            "src/sdk/ScreenMoorSDK.java", "src/test/sdk/ScreenMoorSDKTest.java",
+            "src/main/swift/BackendMCP.swift", "src/test/swift/BackendFilesTest.swift",
+            "scripts/MirrorCapture.swift", "scripts/check-backend-package.py",
             "src/main/swift/TransferQueue.swift",
             "scripts/workspace-sources.sh",
         ]:
             self.assertTrue(export.allowed(path), path)
         for path in [
             "src/main/resources/hdc/mac-arm64/hdc", "src/main/resources/lib/phone.jar",
-            "src/main/java/com/uniscrcpy/ui/Other.java", "src/main/swift/../secret.swift",
+            "src/sdk/Other.java", "scripts/MirrorCapture.java", "pom.xml",
+            "src/main/java/com/uniscrcpy/pura/PhoneMcp.java", "src/main/swift/../secret.swift",
             ".github/workflows/build.yml", ".env", "target/file", "docs/media/private.jpg",
         ]:
             self.assertFalse(export.allowed(path), path)

@@ -21,28 +21,23 @@ ROOT = Path(__file__).resolve().parent.parent
 TARGET = ROOT / "target"
 REQUIRED = {
     "CONTRIBUTING.md", ".github/workflows/screenmoor-checks.yml",
-    "scripts/test-stage-screenmoor-java.py", "scripts/stage-screenmoor-java.py", "src/main/swift/MirrorVideo.swift",
-    "src/main/java/com/uniscrcpy/adapter/harmony/ComponentCache.java",
-    "src/main/java/com/uniscrcpy/adapter/harmony/MirrorSdk.java",
-    "src/main/java/com/uniscrcpy/pura/NativeMirrorHost.java",
-    "src/test/java/com/uniscrcpy/adapter/harmony/MirrorSdkTest.java",
-    "src/test/java/com/uniscrcpy/pura/NativeMirrorHostTest.java",
+    "src/sdk/ScreenMoorSDK.java", "src/test/sdk/ScreenMoorSDKTest.java",
+    "scripts/build-mirror-sdk.sh", "scripts/check-backend-package.py",
+    *(f"src/main/swift/Backend{part}.swift" for part in
+      ("Core", "Types", "Channel", "Workspace", "Jobs", "Mirror", "Socket", "MCP",
+       "Device", "Metrics", "Files", "Transfers", "MTP", "Gallery", "Photos")),
+    *(f"src/test/swift/Backend{part}Test.swift" for part in
+      ("Device", "Metrics", "MTP", "Files", "Photos", "MCP", "Workspace")),
     *(f"src/main/swift/NativeMirror{part}.swift" for part in
       ("App", "Session", "Device", "Input", "Gestures", "Overlay", "Window", "Playout", "Video")),
     *(f"src/test/swift/NativeMirror{part}Test.swift" for part in
       ("Session", "Device", "Input", "Gestures", "Overlay", "Window", "Video")),
-    "src/test/java/com/uniscrcpy/adapter/harmony/ComponentCacheTest.java",
-    "src/main/java/com/uniscrcpy/core/decode/AvcAccessUnit.java",
-    "src/main/java/com/uniscrcpy/core/decode/AvcPlayback.java",
-    "src/main/java/com/uniscrcpy/core/decode/MacVideo.java",
-    "src/test/java/com/uniscrcpy/core/decode/AvcAccessUnitTest.java",
-    "src/test/java/com/uniscrcpy/core/decode/MacVideoTest.java",
     "scripts/workspace-sources.sh", "scripts/test-source-export.py",
     "scripts/build-puralink.sh", "scripts/install-puralink.sh", "scripts/puralink-watch-test.sh",
-    ".gitignore", "README.md", "README.en.md", "LICENSE", "THIRD-PARTY-NOTICES.md", "pom.xml",
-    "llms.txt", "AGENTS.md", "docs/BUILD.md", "src/main/resources/icon.png", "src/main/resources/pura-log.xml",
-    "src/main/resources/css/screenmoor-mirror.css", "src/main/swift/ScreenMoorMark.swift",
-    "scripts/WorkspaceCapture.swift", "scripts/MirrorCapture.java", "scripts/MakePromo.swift",
+    ".gitignore", "README.md", "README.en.md", "LICENSE", "THIRD-PARTY-NOTICES.md",
+    "llms.txt", "AGENTS.md", "docs/BUILD.md",
+    "src/main/swift/ScreenMoorMark.swift",
+    "scripts/WorkspaceCapture.swift", "scripts/MirrorCapture.swift", "scripts/MakePromo.swift",
     "scripts/render-media.sh", "scripts/export-screenmoor-source.py", "scripts/capture-workspace.sh",
     "scripts/workspace-demo.py", "scripts/DemoChapters.swift", "scripts/USBCat.swift", "scripts/RoundDemo.java",
 }
@@ -54,20 +49,10 @@ MEDIA.update(f"nav-{key}-{lang}.svg" for key in ("mirror", "photos", "files", "l
 SCRIPTS = {
     "build-puralink.sh", "check-puralink-mcp.py", "install-puralink-watch.sh",
     "install-puralink.sh", "puralink-watch-test.sh", "puralink-watch.sh",
-    "screenmoor-icon.swift", "WorkspaceCapture.swift", "MirrorCapture.java", "RoundDemo.java",
+    "screenmoor-icon.swift", "WorkspaceCapture.swift", "MirrorCapture.swift", "RoundDemo.java",
     "MakePromo.swift", "render-media.sh", "export-screenmoor-source.py", "capture-workspace.sh", "workspace-demo.py", "DemoChapters.swift", "USBCat.swift",
 }
-JAVA_PACKAGES = ("adapter", "core", "device", "diag", "pura", "ui", "util")
-TEST_PACKAGES = ("adapter", "core", "device", "diag", "pura", "ui", "util")
 TEXT_EXTENSIONS = {".java", ".swift", ".xml", ".properties", ".md", ".svg", ".txt", ".py", ".sh", ".css", ".yml"}
-UI_SOURCES = {"MirrorFileDrop.java", "MirrorShotPreview.java", "MirrorWindowPlacement.java",
-              "MirrorMiniOverlay.java", "MirrorTransferConflict.java", "MirrorWindowMotion.java",
-              "AboutDialog.java", "MirrorWindow.java", "ScreenMoorMirror.java",
-              "SideToolbar.java", "ToolIcons.java", "UiLog.java", "UiStyles.java"}
-FIXTURE_TESTS = {"RenderSchedulerTest.java", "H264DecoderTest.java",
-                 "DecoderPumpRestartTest.java", "DecoderPumpParamSetsTest.java",
-                 "DecoderPumpLiveTest.java", "DecoderPumpResolutionChangeTest.java",
-                 "BatchDirectOpsTest.java", "HdcLocatorTest.java", "HosScrcpyLocatorTest.java"}
 PRIVATE_PATTERNS = {
     "absolute workstation path": re.compile(rb"/(?:Users|Volumes|private/var)/[A-Za-z0-9_. -]+"),
     "device serial": re.compile(rb"\b7EQ[A-Za-z0-9]{8,}\b"),
@@ -89,33 +74,6 @@ def allowed(path: str) -> bool:
         return path.split("/")[-1] in SCRIPTS and path.count("/") == 1
     if path.startswith("src/main/swift/") or path.startswith("src/test/swift/"):
         return path.endswith(".swift") and path.count("/") == 3
-    if path.startswith("src/main/java/com/uniscrcpy/"):
-        parts = path.split("/")
-        if parts[5] not in JAVA_PACKAGES or not path.endswith(".java"):
-            return False
-        if parts[5] == "adapter":
-            return parts[6] == "harmony" or (len(parts) == 7 and parts[6] not in
-                                             {"AdapterRegistry.java", "BatchDirectOps.java"})
-        if parts[5] == "ui":
-            return len(parts) == 7 and parts[6] in UI_SOURCES
-        return True
-    if path.startswith("src/test/java/com/uniscrcpy/"):
-        parts = path.split("/")
-        if parts[5] not in TEST_PACKAGES or not path.endswith(".java") or parts[-1] in FIXTURE_TESTS:
-            return False
-        if parts[5] == "adapter":
-            return parts[6] == "harmony" or len(parts) == 7
-        if parts[5] == "ui":
-            return len(parts) == 7 and (parts[6] in {
-                "ScreenMoorMirrorTest.java", "MirrorFileDropTest.java", "MirrorTransferInteractionTest.java"
-            } or parts[6].startswith(("MirrorWindow", "SideToolbar")))
-        return True
-    if path.startswith("src/main/resources/"):
-        return path in {"src/main/resources/icon.png", "src/main/resources/pura-log.xml",
-                        "src/main/resources/app.properties", "src/main/resources/logback.xml"} or (
-            path.startswith("src/main/resources/i18n/") and path.endswith(".properties")
-        ) or path in {"src/main/resources/css/unified-theme.css",
-                     "src/main/resources/css/screenmoor-mirror.css"}
     return False
 
 
@@ -144,7 +102,7 @@ def entries(revision: str) -> dict[str, tuple[str, int, int]]:
 def audit(name: str, data: bytes) -> list[str]:
     if name.endswith(".png") or name.endswith(".gif"):
         return []  # Listed product media require separate visual review before publication.
-    if Path(name).suffix not in TEXT_EXTENSIONS and name not in {"pom.xml", "LICENSE", ".gitignore"}:
+    if Path(name).suffix not in TEXT_EXTENSIONS and name not in {"LICENSE", ".gitignore"}:
         return ["unexpected extension"]
     try:
         data.decode("utf-8")

@@ -767,7 +767,11 @@ enum DesktopTest {
         again.session = 2
         m.receive(try JSONEncoder().encode(again))
         precondition(m.status == again && !m.status.inSession && m.waitingForOverview)
-        let image = try DesktopModel.thumbnail(URL(fileURLWithPath: "src/main/resources/icon.png"), edge: 41)
+        let artwork = ScreenMoorMark.image(pixels: 512, surface: .app)
+        let encoded = NSBitmapImageRep(cgImage: artwork).representation(using: .png, properties: [:])!
+        let sample = directory.appendingPathComponent("screenmoor-preview.png")
+        try encoded.write(to: sample)
+        let image = try DesktopModel.thumbnail(sample, edge: 41)
         precondition(max(image.width,image.height) <= 41)
         try checkFileListing()
         try await checkFileActions(in: directory)
@@ -789,7 +793,7 @@ enum DesktopTest {
         }
         await checkPreviews()
         try await checkMoviePaging()
-        try await checkImportedPreviews()
+        try await checkImportedPreviews(encoded)
         precondition(m.shutdown {} == true)
         print("ScreenMoor desktop, USB attachment, session isolation and ImageIO: PASS")
     }
@@ -878,8 +882,7 @@ enum DesktopTest {
         }
     }
 
-    @MainActor private static func checkImportedPreviews() async throws {
-        let data = try Data(contentsOf: URL(fileURLWithPath: "src/main/resources/icon.png"))
+    @MainActor private static func checkImportedPreviews(_ data: Data) async throws {
         let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
         let model = DesktopModel()
         let album = SampleAlbum(data)

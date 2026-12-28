@@ -2,8 +2,13 @@
 import Foundation
 import Photos
 import CryptoKit
+import Darwin
 
 struct Candidate: Decodable { let name: String; let size: Int }
+private struct ManifestMessage: Decodable {
+    let manifest: String
+    let items: [Candidate]?
+}
 struct Work: Decodable {
     let path: String
     let video: Bool
@@ -12,9 +17,59 @@ struct Work: Decodable {
 func reply(_ text: String) {
     FileHandle.standardOutput.write(Data((text + "\n").utf8))
 }
-func read<T: Decodable>(_ type: T.Type) -> T? {
-    guard let input = readLine() else { return nil }
+/// One bounded line at a time. The legacy first manifest may be larger than a streamed chunk.
+private final class InputLines {
+    private var pending = Data()
+
+    func readLine(maxBytes: Int) -> String? {
+        while true {
+            if let newline = pending.firstIndex(of: 10) {
+                guard newline <= maxBytes else { return nil }
+                let line = pending.prefix(upTo: newline)
+                pending.removeSubrange(...newline)
+                return String(data: line, encoding: .utf8)
+            }
+            guard pending.count <= maxBytes else { return nil }
+            var chunk = [UInt8](repeating: 0, count: 16 * 1024)
+            let count = Darwin.read(STDIN_FILENO, &chunk, chunk.count)
+            if count < 0 { if errno == EINTR { continue }; return nil }
+            if count == 0 { return nil }
+            pending.append(contentsOf: chunk.prefix(count))
+        }
+    }
+}
+
+private func read<T: Decodable>(_ type: T.Type, from inputLines: InputLines) -> T? {
+    guard let input = inputLines.readLine(maxBytes: 4 * 1024 * 1024) else { return nil }
     return try? JSONDecoder().decode(type, from: Data(input.utf8))
+}
+
+private func manifest(from inputLines: InputLines) -> (sizes: Set<Int>, names: Set<String>, empty: Bool)? {
+    let decoder = JSONDecoder()
+    guard let first = inputLines.readLine(maxBytes: 64 * 1024 * 1024) else { return nil }
+    if let legacy = try? decoder.decode([Candidate].self, from: Data(first.utf8)) {
+        return (Set(legacy.map(\.size)), Set(legacy.map(\.name)), legacy.isEmpty)
+    }
+    guard let start = try? decoder.decode(ManifestMessage.self, from: Data(first.utf8)),
+          start.manifest == "begin", start.items == nil else { return nil }
+    var sizes = Set<Int>()
+    var names = Set<String>()
+    var bytes = 0
+    var count = 0
+    while let line = inputLines.readLine(maxBytes: 4 * 1024 * 1024),
+          let message = try? decoder.decode(ManifestMessage.self, from: Data(line.utf8)) {
+        if message.manifest == "end", message.items == nil { return (sizes, names, count == 0) }
+        guard message.manifest == "chunk", let items = message.items,
+              !items.isEmpty, items.count <= 4096, count <= 1_000_000 - items.count else { return nil }
+        for item in items {
+            guard item.size > 0, !item.name.isEmpty, item.name.utf8.count <= 1024 else { return nil }
+            sizes.insert(item.size)
+            if names.insert(item.name).inserted { bytes += item.name.utf8.count }
+            guard bytes <= 64 * 1024 * 1024 else { return nil }
+        }
+        count += items.count
+    }
+    return nil
 }
 
 // Compare only local original resources. No iCloud downloads, no export of library data.
@@ -66,8 +121,13 @@ final class Library {
     }
 
     init(_ files: [Candidate]) {
-        album = Library.collection()
+        self.album = Library.collection()
         collect(sizes: Set(files.map { $0.size }), names: Set(files.map { $0.name }), progress: true)
+    }
+
+    init(sizes: Set<Int>, names: Set<String>) {
+        album = Library.collection()
+        collect(sizes: sizes, names: names, progress: true)
     }
 
     private func collect(sizes: Set<Int>, names: Set<String>, progress: Bool) {
@@ -171,10 +231,11 @@ final class Library {
 }
 
 func run() {
-    guard let manifest = read([Candidate].self) else { return }
+    let inputLines = InputLines()
+    guard let list = manifest(from: inputLines) else { return }
     if PHPhotoLibrary.authorizationStatus(for: .readWrite) == .notDetermined {
         reply("undetermined")
-        guard read(Bool.self) == true else { return }
+        guard read(Bool.self, from: inputLines) == true else { return }
         reply("authorizing")
         let answer = DispatchSemaphore(value: 0)
         PHPhotoLibrary.requestAuthorization(for: .readWrite) { _ in answer.signal() }
@@ -183,18 +244,27 @@ func run() {
         reply("determined")
     }
     guard PHPhotoLibrary.authorizationStatus(for: .readWrite) == .authorized else { reply("denied"); return }
-    if manifest.isEmpty { reply(Library.counts()); return }
+    if list.empty { reply(Library.counts()); return }
     reply("indexing")
-    let library = Library(manifest)
+    let library = Library(sizes: list.sizes, names: list.names)
     reply("ready")
-    while let item = read(Work.self) {
+    while let item = read(Work.self, from: inputLines) {
         autoreleasepool { reply(item.path.isEmpty ? Library.counts() : library.receive(item)) }
     }
 }
 @main
 struct PuraPhotos {
     static func main() {
+#if PHOTOS_PROTOCOL_TEST
+        // Isolated parser check. This build never asks PhotoKit for a library or permission.
+        if let list = manifest(from: InputLines()) {
+            reply("manifest \(list.sizes.count) \(list.names.count) \(list.empty)")
+        } else {
+            reply("invalid")
+        }
+#else
         DispatchQueue.global(qos: .utility).async { run(); exit(0) }
         dispatchMain()
+#endif
     }
 }

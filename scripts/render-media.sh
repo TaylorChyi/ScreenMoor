@@ -26,18 +26,13 @@ target/make-promo --cat-gif | "${ff[@]}" "${raw[@]}" -video_size 640x640 -framer
 if [[ "${1:-}" == "--cat-only" ]]; then exit 0; fi
 
 if [[ "${1:-}" != "--compose-only" ]]; then
-    : "${JAVA_HOME:?Set JAVA_HOME to JDK 26}"
-    export PATH="$JAVA_HOME/bin:$PATH"
-    mvn -B -ntp -Pscreenmoor-headless test-compile dependency:build-classpath \
-        -Dmdep.outputFile=target/capture-classpath -DincludeScope=test
     xcrun swiftc src/main/swift/ScreenMoorMark.swift scripts/screenmoor-icon.swift -o target/screenmoor-icon
     target/screenmoor-icon target/ScreenMoor.iconset target/classes/brand
     scripts/capture-workspace.sh
-    classpath="target/classes:target/preview:$(cat target/capture-classpath)"
-    javac -proc:none -cp "$classpath" -d target/preview scripts/MirrorCapture.java
-    java -Dglass.platform=Monocle -Dmonocle.platform=Headless -Djava.awt.headless=true \
-        -Dglass.taskbarApplication=false -Dprism.order=sw -Dprism.lcdtext=false \
-        --enable-native-access=ALL-UNNAMED -cp "$classpath" com.uniscrcpy.ui.MirrorCapture
+    xcrun swiftc -O -swift-version 6 -strict-concurrency=complete \
+        src/main/swift/NativeMirror{Input,Overlay,Window,Gestures}.swift \
+        scripts/MirrorCapture.swift -o target/preview/mirror-capture
+    target/preview/mirror-capture
 fi
 for lang in zh en; do
     suffix=""; code=zho
