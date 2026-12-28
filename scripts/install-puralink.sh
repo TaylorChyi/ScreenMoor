@@ -25,6 +25,19 @@ case "${1:-install}" in
     mkdir -p target
     /usr/bin/xcrun swiftc src/main/swift/MirrorDock.swift src/test/swift/MirrorDockTest.swift -o target/check-mirror-dock
     target/check-mirror-dock
+    check_native_mirror() {
+        local name="$1"
+        shift
+        xcrun swiftc -swift-version 6 -whole-module-optimization -parse-as-library -D MIRROR_TEST "$@" "src/test/swift/NativeMirror${name}Test.swift" -o "target/check-mirror-$name"
+        "target/check-mirror-$name"
+    }
+    check_native_mirror Device src/main/swift/NativeMirrorDevice.swift
+    check_native_mirror Input src/main/swift/NativeMirrorInput.swift
+    check_native_mirror Gestures src/main/swift/NativeMirror{Input,Gestures}.swift
+    check_native_mirror Overlay src/main/swift/NativeMirrorOverlay.swift
+    check_native_mirror Window "${mirror_views[@]}"
+    check_native_mirror Video src/main/swift/NativeMirror{Video,Playout}.swift
+    check_native_mirror Session -D SESSION_TEST "${mirror_sources[@]}" src/test/swift/NativeMirrorVideoTest.swift
     /usr/bin/xcrun swiftc -O -emit-library "$mirror_video_source" -o target/libMirrorVideo.dylib
     /usr/bin/xcrun swiftc src/main/swift/SizeIndex.swift src/test/swift/SizeIndexTest.swift -o target/check-size-index
     target/check-size-index

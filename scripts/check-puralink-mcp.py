@@ -9,7 +9,7 @@ import subprocess
 
 TOOLS = {"pura_status", "pura_window", "pura_gallery", "pura_files", "pura_receive", "pura_send",
          "pura_create_folder", "pura_move", "pura_delete", "pura_export"}
-ACTIVITY_FIELDS = ("connectedAt", "mirrorTrigger", "firstFrameAt", "decodedFrames", "videoBackend", "droppedFrames",
+ACTIVITY_FIELDS = ("connectedAt", "mirrorTrigger", "firstFrameAt", "decodedFrames", "mirrorEngine", "videoBackend", "droppedFrames",
                    "connectionScanFinishedAt", "syncTrigger", "syncStartedAt", "syncFinishedAt")
 
 

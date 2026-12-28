@@ -7,7 +7,7 @@
 
     <groupId>com.uniscrcpy</groupId>
     <artifactId>uniscrcpy</artifactId>
-    <version>2.0.0-dev.1</version>
+    <version>2.0.0-dev.2</version>
     <packaging>jar</packaging>
 
     <name>ScreenMoor</name>

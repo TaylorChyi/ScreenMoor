@@ -23,6 +23,14 @@ REQUIRED = {
     "CONTRIBUTING.md", ".github/workflows/screenmoor-checks.yml",
     "scripts/test-stage-screenmoor-java.py", "scripts/stage-screenmoor-java.py", "src/main/swift/MirrorVideo.swift",
     "src/main/java/com/uniscrcpy/adapter/harmony/ComponentCache.java",
+    "src/main/java/com/uniscrcpy/adapter/harmony/MirrorSdk.java",
+    "src/main/java/com/uniscrcpy/pura/NativeMirrorHost.java",
+    "src/test/java/com/uniscrcpy/adapter/harmony/MirrorSdkTest.java",
+    "src/test/java/com/uniscrcpy/pura/NativeMirrorHostTest.java",
+    *(f"src/main/swift/NativeMirror{part}.swift" for part in
+      ("App", "Session", "Device", "Input", "Gestures", "Overlay", "Window", "Playout", "Video")),
+    *(f"src/test/swift/NativeMirror{part}Test.swift" for part in
+      ("Session", "Device", "Input", "Gestures", "Overlay", "Window", "Video")),
     "src/test/java/com/uniscrcpy/adapter/harmony/ComponentCacheTest.java",
     "src/main/java/com/uniscrcpy/core/decode/AvcAccessUnit.java",
     "src/main/java/com/uniscrcpy/core/decode/AvcPlayback.java",

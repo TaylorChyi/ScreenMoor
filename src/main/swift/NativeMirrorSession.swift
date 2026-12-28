@@ -1,0 +1,510 @@
+import AppKit
+import ImageIO
+import UniformTypeIdentifiers
+
+/// A capture attempt is valid only until the next privacy transition, retry or disconnect.
+/// Keep this policy independent of the AppKit run loop so synthetic clocks can exercise it.
+struct MirrorLifecycle {
+    enum Decision: Equatable { case wait, start, cover(String), keyframe, restart, fail }
+    private(set) var capturing = false
+    private(set) var failures = 0
+    private var deadline = 0.0
+    private var requested = false
+    private var nextAttempt = 0.0
+
+    mutating func check(_ privacy: NativeMirrorDevice.PrivacyState, at now: Double) -> Decision {
+        if privacy != .ready {
+            capturing = false
+            failures = 0
+            nextAttempt = 0
+            switch privacy {
+            case .locked: return .cover("locked")
+            case .protected: return .cover("protected")
+            default: return .cover("unknown")
+            }
+        }
+        guard failures <= 2, now >= nextAttempt else { return .wait }
+        if !capturing {
+            capturing = true
+            requested = false
+            deadline = now + 10
+            return .start
+        }
+        guard now >= deadline else { return .wait }
+        if !requested {
+            requested = true
+            deadline = now + 6
+            return .keyframe
+        }
+        return interrupted(at: now)
+    }
+
+    mutating func frame(at now: Double) {
+        guard capturing else { return }
+        requested = false
+        // The phone may emit no frames for a static page. Ask for a keyframe before reconnecting.
+        deadline = now + 12
+        failures = 0
+    }
+
+    mutating func interrupted(at now: Double) -> Decision {
+        guard capturing else { return .wait }
+        capturing = false
+        failures += 1
+        nextAttempt = now + Double(failures * 2)
+        return failures > 2 ? .fail : .restart
+    }
+}
+
+// Frame pixels can be downscaled. Only a matching physical panel can supply touch coordinates.
+struct MirrorPanel {
+    typealias Size = NativeMirrorDevice.Size
+    private(set) var frame: Size?
+    private(set) var pixels: Size?
+    private(set) var revision = 0
+
+    mutating func change(to next: Size) {
+        revision += 1
+        frame = next
+        pixels = pixels.flatMap { oriented($0) }
+    }
+
+    mutating func accept(_ size: Size?, for token: Int) {
+        guard token == revision, let size, let mapped = oriented(size) else { return }
+        pixels = mapped
+    }
+
+    private func oriented(_ size: Size) -> Size? {
+        guard let frame, size.aligns(with: frame) else { return nil }
+        let short = min(size.width, size.height), long = max(size.width, size.height)
+        return frame.width > frame.height ? Size(width: long, height: short) : Size(width: short, height: long)
+    }
+}
+
+@MainActor
+final class NativeMirrorSession {
+    typealias Device = NativeMirrorDevice
+    private let device: Device
+    private let probe: Bool
+    private let capture = DispatchQueue(label: "mirror.capture", qos: .userInitiated)
+    private let monitor = DispatchQueue(label: "mirror.privacy", qos: .userInitiated)
+    private let touches = OperationQueue()
+    private let keys = OperationQueue()
+    private let gestures = NativeMirrorGestures()
+    private let window: NativeMirrorWindow
+    private let emit: ([String: Any]) -> Void
+    private var checking = false
+    private var closed = false
+    private var tick: Timer?
+    private var generation = 0
+    private var playback: NativeMirrorPlayout?
+    private var life = MirrorLifecycle()
+    private var state = ""
+    private var opened = false
+    private var wantsFocus: Bool
+    private var panel = MirrorPanel()
+    private var openingSize: Device.Size?
+    private let displayQueries = DispatchQueue(label: "mirror.display", qos: .userInitiated)
+    private var lastTouch: (Int, Int)?
+    private var geometryTask: DispatchWorkItem?
+    private var lastStats = 0.0
+    private var decodedAtLastSample = 0
+    private var lastConfirmed = 0.0
+    private var pendingText: (@MainActor @Sendable (Bool) -> Void)?
+    private var lastUSBCheck = -Double.infinity
+    private var lastClipboard: String?
+    private var clipboardBusy = false
+    private var currentFrame: CGImage?
+    private var takingShot = false
+    private var counts = (decoded: 0, dropped: 0)
+    private var now: Double { ProcessInfo.processInfo.systemUptime }
+    var onClose: (() -> Void)?
+
+    init(device: Device, dark: Bool, english: Bool, automatic: Bool, probe: Bool,
+         emit: @escaping ([String: Any]) -> Void) {
+        self.device = device
+        self.probe = probe
+        self.emit = emit
+        wantsFocus = !automatic
+        window = NativeMirrorWindow(dark: dark, english: english, persistPlacement: !probe)
+        touches.maxConcurrentOperationCount = 1
+        touches.qualityOfService = .userInteractive
+        keys.maxConcurrentOperationCount = 1
+        keys.qualityOfService = .userInitiated
+        window.onClose = { [weak self] in self?.onClose?() }
+        window.onAction = { [weak self] in self?.action($0) }
+        window.onSendText = { [weak self] text, result in
+            guard let self, !self.probe, !self.closed, self.state == "streaming",
+                  self.pendingText == nil, let pixels = self.panel.pixels, self.keys.operationCount < 48
+            else { result(false); return }
+            self.pendingText = result
+            let (x, y) = self.lastTouch ?? (pixels.width / 2, pixels.height / 2)
+            let ticket = self.generation
+            self.keys.addOperation { [device = self.device, weak self] in
+                let success = (try? device.inputText(text, x: x, y: y)) != nil
+                DispatchQueue.main.async {
+                    guard let self, self.generation == ticket else { return }
+                    let reply = self.pendingText
+                    self.pendingText = nil
+                    reply?(success)
+                }
+            }
+        }
+        window.surface.onInput = { [weak self] in self?.input($0) }
+        window.overlay.onDrop = { [weak self] files, gallery in
+            guard let self, !self.closed, files.count <= 4096 else { return }
+            self.emit(["event": "drop", "paths": files.map { $0.path }, "gallery": gallery])
+        }
+        window.overlay.onConflictDecision = { [weak self] token, choice, all in
+            self?.emit(["event": "choice", "token": token, "choice": choice, "all": all])
+        }
+        gestures.onTouch = { [weak self] op, x, y in self?.touch(op, x, y) }
+    }
+
+    func start() {
+        guard !closed, tick == nil else { return }
+        check()
+        let timer = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.check() }
+        }
+        timer.tolerance = 0.15
+        tick = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    func focus() {
+        guard !closed, !probe else { return }
+        if state == "failed" { life = MirrorLifecycle(); check() }
+        if opened {
+            NSApp.activate()
+            window.focus()
+        } else { wantsFocus = true }
+    }
+
+    func command(_ command: MirrorCommand) {
+        guard !closed else { return }
+        switch command.op {
+        case "theme": if let dark = command.dark { window.setDark(dark) }
+        case "language": if let english = command.english { window.setEnglish(english) }
+        case "focus": focus()
+        case "feedback": if let text = command.text { window.overlay.showFeedback(text) }
+        case "conflict":
+            if let token = command.token, let name = command.name {
+                window.overlay.showConflict(token: token, name: name, multiple: command.multiple == true)
+            }
+        case "clear": if let token = command.token { window.overlay.clearConflict(token: token) }
+        default: break
+        }
+    }
+
+    func close(_ finished: @escaping @MainActor () -> Void) {
+        guard !closed else { return }
+        closed = true
+        tick?.invalidate()
+        tick = nil
+        onClose = nil
+        releaseStream()
+        window.close()
+        capture.async { DispatchQueue.main.async { finished() } }
+    }
+
+    private func check() {
+        guard !closed else { return }
+        // A stuck HDC query must not leave old privacy permission in effect indefinitely.
+        if checking {
+            if life.capturing && now - lastConfirmed >= 3.5 {
+                apply(life.check(.unknown, at: now))
+            }
+            return
+        }
+        checking = true
+        let ticket = generation
+        let verify = now - lastUSBCheck > 10
+        monitor.async { [device, weak self] in
+            let privacy: Device.PrivacyState
+            do {
+                if verify { try device.verifySingleUSB() }
+                privacy = try device.privacyState()
+            } catch { privacy = .unknown }
+            DispatchQueue.main.async {
+                guard let self, !self.closed else { return }
+                self.checking = false
+                guard self.generation == ticket else { return }
+                if privacy == .ready { self.lastConfirmed = self.now }
+                if verify && privacy != .unknown { self.lastUSBCheck = self.now }
+                let decision = self.life.check(privacy, at: self.now)
+                self.apply(decision)
+                if self.state == "streaming" {
+                    self.checkClipboard()
+                    self.updateRate()
+                }
+            }
+        }
+    }
+
+    private func updateRate() {
+        let elapsed = now - lastStats
+        guard elapsed >= 1 else { return }
+        let rate = Int((Double(counts.decoded - decodedAtLastSample) / elapsed).rounded())
+        window.setStatistics(fps: rate, decoded: counts.decoded, dropped: counts.dropped)
+        decodedAtLastSample = counts.decoded
+        lastStats = now
+    }
+
+    private func transition(_ next: String) {
+        guard next != state else { return }
+        state = next
+        window.setState(next == "unknown" ? "waiting" : next)
+        window.setControlEnabled(next == "streaming")
+        emit(["event": "state", "state": next])
+    }
+
+    private func apply(_ decision: MirrorLifecycle.Decision) {
+        switch decision {
+        case .wait: break
+        case .start: beginStream()
+        case .cover(let reason):
+            if playback != nil { releaseStream() }
+            transition(reason)
+        case .keyframe:
+            capture.async { [device] in try? device.requestKeyframe() }
+            if state != "streaming" { transition("no_video") }
+        case .restart, .fail:
+            releaseStream()
+            transition(decision == .restart ? "no_video" : "failed")
+        }
+    }
+
+    private func beginStream() {
+        if !opened && !probe {
+            opened = true
+            NSApp.setActivationPolicy(.regular)
+            window.show()
+            if wantsFocus { focus() }
+        }
+        transition("connecting")
+        let ticket = generation
+        let base = counts
+        let player = NativeMirrorPlayout(onFrame: { [weak self] image, backend, decoded, dropped in
+            guard let self, !self.closed, self.generation == ticket else { return }
+            self.life.frame(at: self.now)
+            self.counts = (base.decoded + decoded, base.dropped + dropped)
+            if self.state != "streaming" || self.now - self.lastStats >= 1 {
+                if self.state == "streaming" { self.updateRate() }
+                else {
+                    self.lastStats = self.now
+                    self.decodedAtLastSample = self.counts.decoded
+                }
+                self.emit(["event": "stats", "backend": backend,
+                           "decoded": self.counts.decoded, "dropped": self.counts.dropped])
+            }
+            self.transition("streaming")
+            self.geometry(width: image.width, height: image.height)
+            self.currentFrame = image
+            self.window.present(image)
+        }, onKeyframe: { [device] in try? device.requestKeyframe() })
+        playback = player
+        let failed: @Sendable () -> Void = { [weak self] in
+            DispatchQueue.main.async {
+                guard let self, !self.closed, self.generation == ticket else { return }
+                let decision = self.life.interrupted(at: self.now)
+                self.apply(decision)
+            }
+        }
+        capture.async { [device, weak self] in
+            do {
+                let panel = try? device.displaySize()
+                guard DispatchQueue.main.sync(execute: {
+                    guard let self, self.generation == ticket, !self.closed else { return false }
+                    self.openingSize = panel
+                    return true
+                }) else { return }
+                try device.startVideo(panel: panel, onPacket: { player.push($0) }, onReady: {
+                    try? device.requestKeyframe()
+                }, onError: { _ in failed() })
+            } catch { failed() }
+        }
+    }
+
+    private func releaseStream() {
+        generation += 1
+        geometryTask?.cancel()
+        gestures.cancel()
+        playback?.close()
+        playback = nil
+        geometryTask = nil
+        panel = MirrorPanel()
+        openingSize = nil
+        lastTouch = nil
+        lastClipboard = nil
+        currentFrame = nil
+        window.surface.discardFrame()
+        let reply = pendingText
+        pendingText = nil
+        reply?(false)
+        keys.cancelAllOperations()
+        touches.cancelAllOperations()
+        device.cancelCommands()
+        capture.async { [device] in device.stopVideo() }
+    }
+
+    // Dynamic encoder resolution is not the touch space, especially while a foldable is opening.
+    private func geometry(width: Int, height: Int) {
+        let frame = Device.Size(width: width, height: height)
+        guard frame != panel.frame else { return }
+        let initial = panel.frame == nil
+        gestures.cancel()
+        lastTouch = nil
+        panel.change(to: frame)
+        geometryTask?.cancel()
+        if initial {
+            panel.accept(openingSize, for: panel.revision)
+            openingSize = nil
+            if panel.pixels != nil { return }
+        }
+        refreshPanel(after: initial ? 0 : 0.45, retry: true)
+    }
+
+    private func refreshPanel(after delay: TimeInterval, retry: Bool) {
+        let ticket = generation, revision = panel.revision
+        let item = DispatchWorkItem { @Sendable [device, weak self] in
+            let size = try? device.displaySize()
+            DispatchQueue.main.async {
+                guard let self, !self.closed, self.generation == ticket, self.panel.revision == revision else { return }
+                self.geometryTask = nil
+                let old = self.panel.pixels
+                self.panel.accept(size, for: revision)
+                if old != self.panel.pixels {
+                    self.gestures.cancel()
+                    self.lastTouch = nil
+                }
+                if retry && self.panel.pixels == nil { self.refreshPanel(after: 0.45, retry: false) }
+            }
+        }
+        geometryTask = item
+        displayQueries.asyncAfter(deadline: .now() + delay, execute: item)
+    }
+
+    private func touch(_ name: String, _ x: Int, _ y: Int) {
+        guard !closed, !probe, state == "streaming", let op = Device.TouchOp(rawValue: name) else { return }
+        if op == .down { lastTouch = (x, y) }
+        if op == .move && touches.operationCount >= 3 { return }
+        guard touches.operationCount < 32 || op == .up else { return }
+        touches.addOperation { [device] in try? device.sendTouch(op: op, x: x, y: y) }
+    }
+
+    private func input(_ event: MirrorInput) {
+        guard !closed, !probe, state == "streaming", panel.frame != nil else { return }
+        if case .key(let name) = event {
+            if let key = Self.keysByName[name] { enqueue { try $0.sendKey(key) } }
+            return
+        }
+        guard let pixels = panel.pixels else {
+            // New input can recover a static screen after both reads failed. Never replay this event.
+            if geometryTask == nil { refreshPanel(after: 0.45, retry: false) }
+            return
+        }
+        let (width, height) = (pixels.width, pixels.height)
+        let (x, y) = lastTouch ?? (width / 2, height / 2)
+        switch event {
+        case .touch, .scroll, .wheel: gestures.handle(event, width: width, height: height)
+        case .key: break
+        case .text(let text): enqueue { try $0.inputText(text, x: x, y: y) }
+        case .paste(let text): enqueue { try $0.paste(text, x: x, y: y) }
+        }
+    }
+
+    private static let keysByName: [String: Device.Key] = [
+        "volumeUp": .volumeUp, "volumeDown": .volumeDown, "power": .power,
+        "home": .home, "back": .back, "recent": .recent, "copy": .copy, "cut": .cut,
+        "up": .up, "down": .down, "left": .left, "right": .right, "escape": .escape,
+        "enter": .enter, "backspace": .backspace, "tab": .tab
+    ]
+
+    private func enqueue(_ work: @escaping @Sendable (Device) throws -> Void) {
+        guard keys.operationCount < 48 else { feedback("输入繁忙，请稍后再试", "Input busy. Try again shortly."); return }
+        let ticket = generation
+        keys.addOperation { [device, weak self] in
+            do { try work(device) }
+            catch {
+                DispatchQueue.main.async {
+                    guard let self, self.generation == ticket else { return }
+                    self.feedback("手机未接受此操作", "The phone could not complete this action.")
+                }
+            }
+        }
+    }
+
+    private func feedback(_ zh: String, _ en: String) {
+        window.overlay.showFeedback(window.isEnglish ? en : zh)
+    }
+
+    private func action(_ name: String) {
+        guard !closed, !probe, state == "streaming" else { return }
+        switch name {
+        case "screenshot": screenshot()
+        case "horizontal", "vertical":
+            enqueue { try $0.setOrientation(name == "horizontal" ? .horizontal : .vertical) }
+        case "paste":
+            if let text = NSPasteboard.general.string(forType: .string), !text.isEmpty { input(.paste(text)) }
+            else { feedback("剪贴板里没有文本", "No text on the clipboard.") }
+        default: input(.key(name))
+        }
+    }
+
+    private func checkClipboard() {
+        guard !probe, !clipboardBusy else { return }
+        clipboardBusy = true
+        let ticket = generation
+        DispatchQueue.global(qos: .utility).async { [device, weak self] in
+            let text = try? device.readClipboard()
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.clipboardBusy = false
+                guard self.generation == ticket, let text, text != self.lastClipboard else { return }
+                defer { self.lastClipboard = text }
+                guard self.lastClipboard != nil, !text.isEmpty else { return }
+                let board = NSPasteboard.general
+                board.clearContents()
+                board.setString(text, forType: .string)
+            }
+        }
+    }
+
+    private func screenshot() {
+        guard !takingShot, let image = currentFrame else { return }
+        takingShot = true
+        let ticket = generation
+        DispatchQueue.global(qos: .userInitiated).async { [device, weak self] in
+            let url: URL?
+            if (try? device.privacyState()) == .ready,
+               let pictures = FileManager.default.urls(for: .picturesDirectory, in: .userDomainMask).first {
+                url = try? Self.saveShot(image, in: pictures.appendingPathComponent("uniscrcpy", isDirectory: true))
+            } else { url = nil }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.takingShot = false
+                guard self.generation == ticket, self.state == "streaming" else { return }
+                if let url { self.window.overlay.showScreenshot(url) }
+                else { self.feedback("未能截取手机画面", "Could not take a screenshot.") }
+            }
+        }
+    }
+
+    // Preserve the user's PNG beyond the thumbnail lifetime. Never put a phone identifier in its name.
+    nonisolated static func saveShot(_ image: CGImage, in directory: URL) throws -> URL {
+        let fm = FileManager.default
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let data = NSMutableData()
+        guard let encoder = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil)
+        else { throw Device.Failure.invalidResponse }
+        CGImageDestinationAddImage(encoder, image, nil)
+        guard CGImageDestinationFinalize(encoder), data.length > 0 else { throw Device.Failure.invalidResponse }
+        let space = try directory.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity
+        if let space, space < data.length + 1024 * 1024 { throw Device.Failure.resourceLimit }
+        let stamp = Int64(Date().timeIntervalSince1970 * 1000)
+        let url = directory.appendingPathComponent("screenshot-\(stamp)-\(UUID().uuidString.prefix(8)).png")
+        try (data as Data).write(to: url, options: .withoutOverwriting)
+        return url
+    }
+}

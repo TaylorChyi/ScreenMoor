@@ -2,7 +2,6 @@ package com.uniscrcpy.pura;
 
 import com.uniscrcpy.adapter.harmony.*;
 import com.uniscrcpy.adapter.harmony.PhoneGallery.Asset;
-import javafx.application.Platform;
 import tools.jackson.databind.json.JsonMapper;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
@@ -68,7 +67,15 @@ final class DesktopBridge {
     private final ExecutorService tasks = Executors.newSingleThreadExecutor(Thread.ofVirtual().factory());
     private final ExecutorService documents = Executors.newFixedThreadPool(2, Thread.ofVirtual().factory());
     private final ExecutorService images = Executors.newFixedThreadPool(3,Thread.ofVirtual().factory());
-    private final ExecutorService output = Executors.newSingleThreadExecutor(Thread.ofVirtual().factory());
+    // Keep messages ordered and back-pressure producers when the desktop stops reading.
+    private final ExecutorService output = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS,
+            new ArrayBlockingQueue<>(128), Thread.ofVirtual().factory(), (message, writer) -> {
+                try {
+                    while (!writer.isShutdown() && !writer.getQueue().offer(message, 250, TimeUnit.MILLISECONDS)) {
+                        // shutdownNow must also release producers blocked behind a full pipe.
+                    }
+                } catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+            });
     private static final class TransferControl {
         private Thread worker;
         private boolean cancelled;
@@ -98,7 +105,7 @@ final class DesktopBridge {
 
     // PhotoSync already lists the public gallery on attachment. Offer that
     // completed scan once to the browser, without waiting for the import.
-    // Access this slot only from the JavaFX command loop.
+    // Access this slot only from the workspace loop.
     record Gallery(List<Media> items, boolean recheck) {}
     record Scan(long session, long time, List<Asset> items) {
         boolean needsRefresh(long now) { return now - time >= TimeUnit.SECONDS.toNanos(8); }
@@ -131,11 +138,11 @@ final class DesktopBridge {
             try (var reader = new BufferedReader(new InputStreamReader(System.in,StandardCharsets.UTF_8))) {
                 for (String line; (line = reader.readLine()) != null;) {
                     var command = JSON.readValue(line,Request.class);
-                    Platform.runLater(() -> handle.accept(command));
+                    Workspace.dispatch(() -> handle.accept(command));
                 }
             } catch (Exception ignored) {
                 // A lost host must never leave a phone session or an import running.
-            } finally { Platform.runLater(Platform::exit); }
+            } finally { Workspace.dispatch(Workspace::exit); }
         });
     }
     void send(Object value) {
@@ -162,7 +169,7 @@ final class DesktopBridge {
         TransferControl control = cancellable ? new TransferControl() : null;
         if (control != null && activeTransfers.putIfAbsent(q.id(), control) != null) {
             fail(q,"传输编号重复");
-            Platform.runLater(done);
+            Workspace.dispatch(done);
             return;
         }
         worker.submit(() -> {
@@ -190,8 +197,8 @@ final class DesktopBridge {
                     control.finish();
                     activeTransfers.remove(q.id(), control);
                 }
-                // Release the transfer on the FX queue before the next request can arrive.
-                Platform.runLater(done);
+                // Release the transfer on the workspace queue before the next request can arrive.
+                Workspace.dispatch(done);
             }
             send(reply);
         });

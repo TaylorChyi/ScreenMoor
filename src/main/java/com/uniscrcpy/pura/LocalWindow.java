@@ -53,10 +53,10 @@ final class LocalWindow implements AutoCloseable {
             int op = Channels.newInputStream(peer).read();
             if (op < 0 || op >= Action.values().length) return;
             var response = new CompletableFuture<String>();
-            javafx.application.Platform.runLater(() -> response.complete(handler.apply(Action.values()[op])));
+            Workspace.dispatch(() -> response.complete(handler.apply(Action.values()[op])));
             Channels.newOutputStream(peer).write(response.get(5, TimeUnit.SECONDS).getBytes(StandardCharsets.UTF_8));
         } catch (Exception ignored) {
-            // A departing desktop client may disconnect before the FX thread runs.
+            // A departing desktop client may disconnect before the workspace loop runs.
         }
     }
 

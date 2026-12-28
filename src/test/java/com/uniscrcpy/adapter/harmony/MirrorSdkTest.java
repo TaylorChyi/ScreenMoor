@@ -1,0 +1,181 @@
+package com.uniscrcpy.adapter.harmony;
+
+import javax.tools.ToolProvider;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.jar.JarEntry;
+import java.util.jar.JarOutputStream;
+
+/** Standalone protocol test that compiles a tiny device SDK fixture in target/. */
+public final class MirrorSdkTest {
+    private MirrorSdkTest() { }
+
+    private record Record(int type, byte[] payload) { }
+
+    public static void main(String[] args) throws Exception {
+        Path root = Path.of("target").toAbsolutePath().normalize();
+        Files.createDirectories(root);
+        Path temp = Files.createTempDirectory(root, "mirror-sdk-test.");
+        try {
+            Path jar = fakeSdk(temp);
+            Path hdc = temp.resolve("hdc");
+            Files.writeString(hdc, "fixture");
+            if (!hdc.toFile().setExecutable(true)) throw new IOException("test connector is not executable");
+            String open = "{\"op\":\"open\",\"serial\":\"TEST12345\",\"hdc\":\"" + hdc + "\"}\n";
+            String commands = open
+                    + "{\"op\":\"down\",\"x\":12,\"y\":34}\n"
+                    + "{\"op\":\"move\",\"x\":13,\"y\":35}\n"
+                    + "{\"op\":\"up\",\"x\":14,\"y\":36}\n"
+                    + "{\"op\":\"keyframe\"}\n"
+                    + "{\"op\":\"horizontal\"}\n"
+                    + "{\"op\":\"vertical\"}\n"
+                    + "{\"op\":\"close\"}\n";
+            System.clearProperty("mirror.test.log");
+            List<Record> success = run(commands, jar);
+            expect(success.size() == 2, "ready and AVC records");
+            expect(success.get(0).type == 2 && success.get(0).payload.length == 0,
+                    "ready record framing");
+            expect(success.get(1).type == 1 && java.util.Arrays.equals(success.get(1).payload,
+                    new byte[]{0, 0, 0, 1, 0x67}), "AVC record framing");
+            String log = System.getProperty("mirror.test.log", "");
+            expect(log.contains("scale:1;") && log.contains("start;") && log.contains("down:12,34;") &&
+                    log.contains("move:13,35;") && log.contains("up:14,36;") &&
+                    log.contains("keyframe;") && log.contains("horizontal;") &&
+                    log.contains("vertical;") && log.contains("stop;"), "device API calls");
+            System.clearProperty("mirror.test.log");
+            run(open.replace("}\n", ",\"scale\":3}\n"), jar);
+            expect(System.getProperty("mirror.test.log", "").contains("scale:3;"),
+                    "explicit video scale");
+            expect(error(run(open.replace("}\n", ",\"scale\":0}\n"), jar)),
+                    "video scale lower bound");
+            expect(error(run(open.replace("}\n", ",\"scale\":9}\n"), jar)),
+                    "video scale upper bound");
+            expect(error(run(open.replace("}\n", ",\"scale\":\"2\"}\n"), jar)),
+                    "video scale integer type");
+            expect(error(run("{\"op\":\"move\",\"x\":1,\"y\":1}\n", jar)),
+                    "first command validation");
+            expect(error(run(open + "{\"op\":\"down\",\"x\":-1,\"y\":1}\n", jar)),
+                    "coordinate validation");
+            expect(error(run(open + "{\"op\":\"down\",\"x\":1,\"x\":2,\"y\":1}\n", jar)),
+                    "duplicate JSON field validation");
+            expect(error(run("{\"op\":\"open\",\"serial\":\"TEST12345\",\"hdc\":\"/missing\"}\n", jar)),
+                    "connector validation");
+            expect(error(run("{\"op\":\"close\"}\n", jar)), "first close validation");
+            expect(error(run(" ".repeat(4097) + "\n", jar)), "bounded command input");
+            System.clearProperty("mirror.test.log");
+            run(open, jar);
+            expect(System.getProperty("mirror.test.log", "").contains("stop;"),
+                    "end of input stops the SDK");
+            String errorOpen = open.replace("TEST12345", "ERROR12345");
+            expect(error(run(errorOpen, jar)), "SDK callback error record");
+            System.out.println("MirrorSdk protocol tests passed");
+        } finally {
+            try (var entries = Files.walk(temp)) {
+                for (Path file : entries.sorted(Comparator.reverseOrder()).toList()) Files.delete(file);
+            }
+        }
+    }
+
+    private static boolean error(List<Record> records) {
+        return !records.isEmpty() && records.get(records.size() - 1).type == 3 &&
+                records.get(records.size() - 1).payload.length == 0;
+    }
+
+    private static List<Record> run(String commands, Path jar) throws Exception {
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        MirrorSdk.run(new ByteArrayInputStream(commands.getBytes(java.nio.charset.StandardCharsets.UTF_8)),
+                output, jar);
+        List<Record> records = new ArrayList<>();
+        try (DataInputStream data = new DataInputStream(new ByteArrayInputStream(output.toByteArray()))) {
+            while (data.available() > 0) {
+                int type = data.readUnsignedByte();
+                int length = data.readInt();
+                expect(length >= 0 && length <= 8 * 1024 * 1024, "record size");
+                byte[] payload = data.readNBytes(length);
+                expect(payload.length == length, "complete record");
+                records.add(new Record(type, payload));
+            }
+        }
+        return records;
+    }
+
+    private static void expect(boolean condition, String detail) {
+        if (!condition) throw new AssertionError(detail);
+    }
+
+    private static Path fakeSdk(Path root) throws Exception {
+        Path sources = root.resolve("api");
+        Path compiled = root.resolve("classes");
+        Files.createDirectories(sources);
+        Files.createDirectories(compiled);
+        Files.writeString(sources.resolve("HosRemoteConfig.java"), """
+                package com.huawei.hosscrcpy.api;
+                public class HosRemoteConfig {
+                    public final String serial;
+                    public HosRemoteConfig(String serial) { this.serial = serial; }
+                    public void setHdcPath(String path) { }
+                    public void setFrameRate(int value) { }
+                    public void setBitRate(int value) { }
+                    public void setIFrameInterval(int value) { }
+                    public void setScale(int value) {
+                        System.setProperty("mirror.test.log", System.getProperty("mirror.test.log", "") + "scale:" + value + ";");
+                    }
+                }
+                """);
+        Files.writeString(sources.resolve("ScreenCapCallback.java"), """
+                package com.huawei.hosscrcpy.api;
+                public interface ScreenCapCallback {
+                    void onData(java.nio.ByteBuffer bytes);
+                    void onReady();
+                    void onException(Throwable error);
+                }
+                """);
+        Files.writeString(sources.resolve("HosRemoteDevice.java"), """
+                package com.huawei.hosscrcpy.api;
+                public class HosRemoteDevice {
+                    private final HosRemoteConfig config;
+                    private static void log(String text) {
+                        System.setProperty("mirror.test.log", System.getProperty("mirror.test.log", "") + text + ";");
+                    }
+                    public HosRemoteDevice(HosRemoteConfig config) { this.config = config; }
+                    public void startCaptureScreen(ScreenCapCallback callback) {
+                        log("start");
+                        if (config.serial.startsWith("ERROR")) { callback.onException(new Exception()); return; }
+                        callback.onReady();
+                        callback.onData(java.nio.ByteBuffer.wrap(new byte[]{0, 0, 0, 1, 0x67}));
+                    }
+                    public void stopCaptureScreen() { log("stop"); }
+                    public void onTouchDown(int x, int y) { log("down:" + x + "," + y); }
+                    public void onTouchMove(int x, int y) { log("move:" + x + "," + y); }
+                    public void onTouchUp(int x, int y) { log("up:" + x + "," + y); }
+                    public void requestIDRFrame() { log("keyframe"); }
+                    public void setRotationHorizontal() { log("horizontal"); }
+                    public void setRotationVertical() { log("vertical"); }
+                }
+                """);
+        var compiler = ToolProvider.getSystemJavaCompiler();
+        if (compiler == null) throw new IOException("JDK compiler unavailable");
+        int result = compiler.run(null, null, null, "-d", compiled.toString(),
+                sources.resolve("HosRemoteConfig.java").toString(),
+                sources.resolve("ScreenCapCallback.java").toString(),
+                sources.resolve("HosRemoteDevice.java").toString());
+        expect(result == 0, "SDK fixture compile");
+        Path jar = root.resolve("sdk.jar");
+        try (JarOutputStream output = new JarOutputStream(Files.newOutputStream(jar));
+             var paths = Files.walk(compiled)) {
+            for (Path file : paths.filter(Files::isRegularFile).toList()) {
+                output.putNextEntry(new JarEntry(compiled.relativize(file).toString()));
+                output.write(Files.readAllBytes(file));
+                output.closeEntry();
+            }
+        }
+        return jar;
+    }
+}

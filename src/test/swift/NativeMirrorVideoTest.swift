@@ -1,0 +1,111 @@
+import Foundation
+
+#if !SESSION_TEST
+@main
+#endif
+struct NativeMirrorVideoTest {
+    // Original synthetic libx264 baseline pictures: 160×96 and 96×160, red over blue.
+    // These bytes encode no phone capture, user file, or upstream test asset.
+    static let landscape = nal("6742c00bda0a36c044000003000400000300f23c50aa80")
+    static let portrait = nal("6742c00bda1856c044000003000400000300f23c50aa80")
+    static let pps = nal("68ce0fc8")
+    static let wide = nal("6588843a118a000218f1c00040f63800087949c9c9c9c9c9c9c9c9d75d75d75d75d75d75d75d75d75d75cd8a00021471c000453a3800088fdadadadadadadadadad75d75d75d75d75d75d75d75d75d75e0")
+    static let tall = nal("6588843a118a000218f1c00040f63800087949c9c9c9c9d75d75d75d75d75d75d75d75d75d75d75d75cd8a00021471c000453a3800088fdadadadadad75d75d75d75d75d75d75d75d75d75d75d75e0")
+    static let delta = nal("419a202e81ec")
+
+    static func nal(_ hex: String) -> Data { Data([0, 0, 0, 1]) + Data(hex: hex) }
+
+    @MainActor static func main() throws {
+        let decoder = NativeMirrorDecoder()
+        func expectKeyframe(_ data: Data) {
+            do { _ = try decoder.decode(data); fatalError("expected IDR gate") }
+            catch NativeMirrorError.needsKeyframe { }
+            catch { fatalError("wrong error: \(error)") }
+        }
+        expectKeyframe(delta)
+        let firstConfig = try decoder.decode(landscape)
+        let secondConfig = try decoder.decode(pps)
+        precondition(firstConfig == nil && secondConfig == nil)
+        let image = try decoder.decode(wide)
+        precondition(image?.width == 160 && image?.height == 96)
+        let next = try decoder.decode(delta)
+        precondition(next?.width == 160 && next?.height == 96)
+        decoder.reset()
+        expectKeyframe(delta)
+        let recovered = try decoder.decode(wide)
+        precondition(recovered?.width == 160)
+        let newConfig = try decoder.decode(portrait + pps)
+        precondition(newConfig == nil)
+        let rotated = try decoder.decode(tall)
+        precondition(rotated?.width == 96 && rotated?.height == 160)
+        for invalid in [Data(), Data([1, 2, 3]), Data([0, 0, 1]), Data([0, 0, 1, 0x80])] {
+            do { _ = try decoder.decode(invalid); fatalError("accepted malformed Annex B") }
+            catch NativeMirrorError.invalidPacket { }
+            catch { fatalError("wrong error: \(error)") }
+        }
+        testPlayout()
+        print("NativeMirrorVideoTest PASS: true VT decode, reset, 160×96→96×160, bounded playout")
+    }
+
+    @MainActor static func testPlayout() {
+        var frames: [(Int, Int, Int, Int)] = []
+        let requests = Counter()
+        weak var released: NativeMirrorPlayout?
+        do {
+        let pump = NativeMirrorPlayout(onFrame: { image, _, decoded, dropped in
+            precondition(Thread.isMainThread)
+            frames.append((image.width, image.height, decoded, dropped))
+        }, onKeyframe: {
+            requests.increment()
+        })
+        pump.push(delta)
+        pump.push(landscape)
+        pump.push(pps)
+        pump.push(wide)
+        awaitUntil { frames.contains { $0.0 == 160 && $0.1 == 96 } }
+        pump.push(portrait)
+        pump.push(pps)
+        for _ in 0..<500 { pump.push(delta) }
+        pump.push(tall)
+        awaitUntil { frames.contains { $0.0 == 96 && $0.1 == 160 } }
+        precondition(frames.last!.3 > 0)
+        precondition(requests.value > 0)
+        pump.close()
+        let before = frames.count
+        pump.push(wide)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        precondition(frames.count == before)
+        released = pump
+        }
+        awaitUntil { released == nil }
+    }
+
+    @MainActor static func awaitUntil(_ condition: () -> Bool) {
+        let limit = Date().addingTimeInterval(5)
+        while !condition() && Date() < limit {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.005))
+        }
+        precondition(condition(), "timed out waiting for VT output")
+    }
+}
+
+private final class Counter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    func increment() { lock.lock(); count += 1; lock.unlock() }
+    var value: Int { lock.lock(); defer { lock.unlock() }; return count }
+}
+
+private extension Data {
+    init(hex: String) {
+        precondition(hex.count.isMultiple(of: 2))
+        var bytes: [UInt8] = []
+        var index = hex.startIndex
+        while index < hex.endIndex {
+            let next = hex.index(index, offsetBy: 2)
+            bytes.append(UInt8(hex[index..<next], radix: 16)!)
+            index = next
+        }
+        self = Data(bytes)
+    }
+}

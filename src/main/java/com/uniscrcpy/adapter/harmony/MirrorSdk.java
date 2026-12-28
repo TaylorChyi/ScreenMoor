@@ -1,0 +1,306 @@
+package com.uniscrcpy.adapter.harmony;
+
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
+import java.io.DataOutputStream;
+import java.io.FileDescriptor;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.io.PrintStream;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
+import java.net.URL;
+import java.net.URLClassLoader;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.HashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/** A small, isolated protocol host for the device maker's mirror API. */
+public final class MirrorSdk {
+    private static final String API = "com.huawei.hosscrcpy.api.";
+    private static final String JAR_NAME = "hosScrcpy-1.0.20-beta.jar";
+    private static final int MAX_COMMAND = 4096;
+    private static final int MAX_VIDEO_PACKET = 8 * 1024 * 1024;
+
+    private final InputStream input;
+    private final DataOutputStream output;
+    private final Path jar;
+    private final AtomicBoolean failed = new AtomicBoolean();
+    private URLClassLoader loader;
+    private Object device;
+    private Method stop;
+    private boolean open;
+
+    private MirrorSdk(InputStream input, OutputStream output, Path jar) {
+        this.input = new BufferedInputStream(input);
+        this.output = new DataOutputStream(new BufferedOutputStream(output, 64 * 1024));
+        this.jar = jar;
+    }
+
+    /** Production entry point. The stdout file descriptor remains reserved for binary records. */
+    public static void serve() {
+        OutputStream protocol = new FileOutputStream(FileDescriptor.out);
+        System.setOut(new PrintStream(OutputStream.nullOutputStream()));
+        System.setErr(new PrintStream(OutputStream.nullOutputStream()));
+        Path component = null;
+        try {
+            Path home = Path.of(System.getProperty("user.home"), ".puralink", "tools");
+            component = ComponentCache.install(home, "hos-scrcpy",
+                    List.of(new ComponentCache.Part(JAR_NAME,
+                            () -> MirrorSdk.class.getResourceAsStream("/lib/" + JAR_NAME), false)), JAR_NAME);
+            run(System.in, protocol, component);
+        } catch (Throwable failure) {
+            try { writeRecord(protocol, 3, null); } catch (IOException ignored) { }
+        } finally {
+            if (component != null) {
+                try { ComponentCache.release(component); } catch (IOException ignored) { }
+            }
+        }
+    }
+
+    /** Testable protocol loop, independent of a phone and the application UI. */
+    static void run(InputStream input, OutputStream output, Path jar) throws IOException {
+        new MirrorSdk(input, output, jar).run();
+    }
+
+    private void run() throws IOException {
+        try {
+            while (!failed.get()) {
+                String line = readLine();
+                if (line == null) return;
+                Command command = Command.parse(line);
+                if (!open) {
+                    if (!command.op().equals("open")) throw new IOException("first command must open");
+                    open(command);
+                } else if (command.op().equals("close")) {
+                    return;
+                } else {
+                    control(command);
+                }
+            }
+        } catch (ReflectiveOperationException | RuntimeException error) {
+            error();
+        } catch (IOException error) {
+            error();
+        } finally {
+            close();
+        }
+    }
+
+    private String readLine() throws IOException {
+        byte[] data = new byte[MAX_COMMAND];
+        int count = 0;
+        int next;
+        while ((next = input.read()) != -1 && next != '\n') {
+            if (count == data.length) throw new IOException("command exceeds limit");
+            data[count++] = (byte) next;
+        }
+        if (next == -1 && count == 0) return null;
+        try {
+            return StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(data, 0, count)).toString();
+        } catch (CharacterCodingException invalid) {
+            throw new IOException("invalid command encoding", invalid);
+        }
+    }
+
+    private void open(Command command) throws IOException, ReflectiveOperationException {
+        String serial = command.serial();
+        String hdc = command.hdc();
+        if (serial == null || !serial.matches("[A-Za-z0-9_-]{8,128}") || hdc == null)
+            throw new IOException("invalid device identity");
+        Path hdcPath = Path.of(hdc);
+        if (!hdcPath.isAbsolute() || !Files.isRegularFile(hdcPath) || !Files.isExecutable(hdcPath))
+            throw new IOException("invalid device connector");
+        int scale = command.scale() == null ? 1 : command.scale();
+        if (scale < 1 || scale > 8) throw new IOException("invalid video scale");
+        if (!Files.isRegularFile(jar)) throw new IOException("device SDK unavailable");
+        loader = new URLClassLoader(new URL[]{jar.toUri().toURL()}, ClassLoader.getPlatformClassLoader());
+        Class<?> configClass = loader.loadClass(API + "HosRemoteConfig");
+        Object config = configClass.getConstructor(String.class).newInstance(serial);
+        configClass.getMethod("setHdcPath", String.class).invoke(config, hdcPath.toString());
+        configClass.getMethod("setFrameRate", int.class).invoke(config, 60);
+        configClass.getMethod("setBitRate", int.class).invoke(config, 30);
+        configClass.getMethod("setIFrameInterval", int.class).invoke(config, 2000);
+        configClass.getMethod("setScale", int.class).invoke(config, scale);
+        Class<?> deviceClass = loader.loadClass(API + "HosRemoteDevice");
+        device = deviceClass.getConstructor(configClass).newInstance(config);
+        stop = deviceClass.getMethod("stopCaptureScreen");
+        Class<?> callbackClass = loader.loadClass(API + "ScreenCapCallback");
+        Object callback = Proxy.newProxyInstance(loader, new Class<?>[]{callbackClass},
+                (proxy, method, arguments) -> {
+                    switch (method.getName()) {
+                        case "onData" -> video((ByteBuffer) arguments[0]);
+                        case "onReady" -> record(2, null);
+                        case "onException" -> error();
+                        default -> { }
+                    }
+                    return null;
+                });
+        deviceClass.getMethod("startCaptureScreen", callbackClass).invoke(device, callback);
+        open = true;
+    }
+
+    private void control(Command command) throws ReflectiveOperationException, IOException {
+        String op = command.op();
+        switch (op) {
+            case "down", "move", "up" -> {
+                if (command.x() == null || command.y() == null || command.x() < 0 || command.y() < 0 ||
+                        command.x() > 32767 || command.y() > 32767) throw new IOException("invalid coordinates");
+                String name = switch (op) {
+                    case "down" -> "onTouchDown";
+                    case "move" -> "onTouchMove";
+                    default -> "onTouchUp";
+                };
+                device.getClass().getMethod(name, int.class, int.class)
+                        .invoke(device, command.x(), command.y());
+            }
+            case "keyframe" -> device.getClass().getMethod("requestIDRFrame").invoke(device);
+            case "horizontal" -> device.getClass().getMethod("setRotationHorizontal").invoke(device);
+            case "vertical" -> device.getClass().getMethod("setRotationVertical").invoke(device);
+            default -> throw new IOException("unsupported command");
+        }
+    }
+
+    private void video(ByteBuffer encoded) {
+        if (encoded == null || encoded.remaining() < 1 || encoded.remaining() > MAX_VIDEO_PACKET) {
+            error();
+            return;
+        }
+        byte[] bytes = new byte[encoded.remaining()];
+        encoded.duplicate().get(bytes);
+        record(1, bytes);
+    }
+
+    private synchronized void record(int type, byte[] payload) {
+        if (failed.get() && type != 3) return;
+        try {
+            output.writeByte(type);
+            output.writeInt(payload == null ? 0 : payload.length);
+            if (payload != null) output.write(payload);
+            output.flush();
+        } catch (IOException unavailable) {
+            failed.set(true);
+            try { input.close(); } catch (IOException ignored) { }
+        }
+    }
+
+    private void error() {
+        if (failed.compareAndSet(false, true)) {
+            record(3, null);
+            try { input.close(); } catch (IOException ignored) { }
+        }
+    }
+
+    private static void writeRecord(OutputStream output, int type, byte[] payload) throws IOException {
+        DataOutputStream data = new DataOutputStream(output);
+        data.writeByte(type);
+        data.writeInt(payload == null ? 0 : payload.length);
+        if (payload != null) data.write(payload);
+        data.flush();
+    }
+
+    private void close() {
+        if (device != null && stop != null) {
+            try { stop.invoke(device); } catch (ReflectiveOperationException ignored) { }
+        }
+        if (loader != null) {
+            try { loader.close(); } catch (IOException ignored) { }
+        }
+    }
+
+    private record Command(String op, String serial, String hdc, Integer x, Integer y, Integer scale) {
+        static Command parse(String json) throws IOException {
+            Parser parser = new Parser(json);
+            Map<String, Object> fields = parser.object();
+            Object operation = fields.get("op");
+            if (!(operation instanceof String op)) throw new IOException("missing operation");
+            for (String name : fields.keySet())
+                if (!List.of("op", "serial", "hdc", "x", "y", "scale").contains(name))
+                    throw new IOException("unknown command field");
+            if (fields.get("serial") != null && !(fields.get("serial") instanceof String) ||
+                    fields.get("hdc") != null && !(fields.get("hdc") instanceof String) ||
+                    fields.get("x") != null && !(fields.get("x") instanceof Integer) ||
+                    fields.get("y") != null && !(fields.get("y") instanceof Integer) ||
+                    fields.get("scale") != null && !(fields.get("scale") instanceof Integer))
+                throw new IOException("wrong command field type");
+            return new Command(op, (String) fields.get("serial"), (String) fields.get("hdc"),
+                    (Integer) fields.get("x"), (Integer) fields.get("y"),
+                    (Integer) fields.get("scale"));
+        }
+    }
+
+    /** Strict bounded parser for flat JSON command objects. */
+    private static final class Parser {
+        private final String json;
+        private int at;
+        Parser(String json) { this.json = json; }
+        Map<String, Object> object() throws IOException {
+            Map<String, Object> result = new HashMap<>();
+            spaces(); take('{'); spaces();
+            if (peek('}')) { at++; return result; }
+            while (true) {
+                String key = string(); spaces(); take(':'); spaces();
+                Object value = peek('"') ? string() : number();
+                if (result.putIfAbsent(key, value) != null) throw new IOException("duplicate command field");
+                spaces();
+                if (peek('}')) { at++; break; }
+                take(','); spaces();
+            }
+            spaces();
+            if (at != json.length()) throw new IOException("trailing command data");
+            return result;
+        }
+        private int number() throws IOException {
+            int begin = at;
+            if (peek('-')) at++;
+            while (at < json.length() && Character.isDigit(json.charAt(at))) at++;
+            try { return Integer.parseInt(json.substring(begin, at)); }
+            catch (NumberFormatException invalid) { throw new IOException("invalid command number", invalid); }
+        }
+        private String string() throws IOException {
+            take('"');
+            StringBuilder value = new StringBuilder();
+            while (at < json.length()) {
+                char ch = json.charAt(at++);
+                if (ch == '"') return value.toString();
+                if (ch < 0x20) throw new IOException("invalid string character");
+                if (ch == '\\') {
+                    if (at == json.length()) throw new IOException("incomplete escape");
+                    ch = json.charAt(at++);
+                    ch = switch (ch) {
+                        case '"', '\\', '/' -> ch;
+                        case 'b' -> '\b'; case 'f' -> '\f'; case 'n' -> '\n';
+                        case 'r' -> '\r'; case 't' -> '\t';
+                        case 'u' -> unicode();
+                        default -> throw new IOException("invalid escape");
+                    };
+                }
+                value.append(ch);
+            }
+            throw new IOException("unfinished string");
+        }
+        private char unicode() throws IOException {
+            if (at + 4 > json.length()) throw new IOException("incomplete unicode escape");
+            try { return (char) Integer.parseInt(json.substring(at, at += 4), 16); }
+            catch (NumberFormatException invalid) { throw new IOException("invalid unicode escape", invalid); }
+        }
+        private void spaces() { while (at < json.length() && Character.isWhitespace(json.charAt(at))) at++; }
+        private boolean peek(char value) { return at < json.length() && json.charAt(at) == value; }
+        private void take(char value) throws IOException {
+            if (!peek(value)) throw new IOException("invalid command syntax");
+            at++;
+        }
+    }
+}

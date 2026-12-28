@@ -49,7 +49,7 @@ jpackage --type app-image --name ScreenMoor --app-version "${version%%-*}" --des
 app="$dest/ScreenMoor.app"
 plutil -replace CFBundleShortVersionString -string "$version" "$app/Contents/Info.plist"
 mkdir -p "$app/Contents/Helpers"
-# Give the private JavaFX process its own Launch Services identity while mirroring.
+# The AppKit helper owns the dark Dock icon. Java services run as private child processes.
 mirror="$app/Contents/Helpers/ScreenMoor Mirror.app"
 core="$mirror/Contents"
 mkdir -p "$core"/{MacOS,Resources,Frameworks}
@@ -57,7 +57,7 @@ mv "$app/Contents/"{app,runtime} "$core/"
 mv "$app/Contents/MacOS/ScreenMoor" "$core/MacOS/ScreenMoorCore"
 mv "$core/app/ScreenMoor.cfg" "$core/app/ScreenMoorCore.cfg"
 cp "$app/Contents/Info.plist" "$core/Info.plist"
-plutil -replace CFBundleExecutable -string ScreenMoorCore "$core/Info.plist"
+plutil -replace CFBundleExecutable -string ScreenMoorMirror "$core/Info.plist"
 plutil -replace CFBundleIdentifier -string com.taylorchyi.puralink.mirror "$core/Info.plist"
 plutil -replace CFBundleName -string "ScreenMoor Mirror" "$core/Info.plist"
 plutil -insert LSUIElement -bool true "$core/Info.plist"
@@ -67,6 +67,8 @@ xcrun swiftc -O -emit-library src/main/swift/MirrorDock.swift -o "$core/Framewor
 codesign --force --sign "$identity" "$core/Frameworks/libMirrorDock.dylib"
 xcrun swiftc -O -emit-library "$mirror_video_source" -o "$core/Frameworks/libMirrorVideo.dylib"
 codesign --force --sign "$identity" "$core/Frameworks/libMirrorVideo.dylib"
+xcrun swiftc -swift-version 6 -O -whole-module-optimization -parse-as-library "${mirror_sources[@]}" -o "$core/MacOS/ScreenMoorMirror"
+codesign --force --sign "$identity" --identifier com.taylorchyi.puralink.core "$core/MacOS/ScreenMoorCore"
 codesign --force --sign "$identity" "$mirror"
 xcrun swiftc -O -D DESKTOP -Xlinker -needed_framework -Xlinker AVKit "${workspace_sources[@]}" -o "$app/Contents/MacOS/ScreenMoor"
 xcrun swiftc -parse-as-library -O src/main/swift/USBWatch.swift -o "$app/Contents/Helpers/USBWatch"

@@ -50,6 +50,8 @@ EXCLUDED_CLASSES = (
 REQUIRED_JAR_ENTRIES = (
     "com/uniscrcpy/pura/PuraLink.class",
     "com/uniscrcpy/pura/Workspace.class",
+    "com/uniscrcpy/pura/NativeMirrorHost.class",
+    "com/uniscrcpy/adapter/harmony/MirrorSdk.class",
     "com/uniscrcpy/pura/DesktopBridge.class",
     "com/uniscrcpy/pura/PhoneMcp.class",
     "com/uniscrcpy/pura/PhotoSync.class",

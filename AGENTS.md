@@ -7,7 +7,7 @@
 - **投屏中断授权**　定位问题、修改、测试或更新 ScreenMoor 时，已获长期授权直接结束本应用的投屏。无需预查投屏状态、等待投屏结束或再次征求确认。优先调用 `pura_window` 的 `stop`，必要时可提权强制结束投屏。检查和构建通过后直接原位更新、静默重启并验证。仍须保护文件传输、照片导入、未保存工作和其他应用。
 - Use `origin/main` at [TaylorChyi/ScreenMoor](https://github.com/TaylorChyi/ScreenMoor) for development. Treat `taxiao213/uniscrcpy` as read-only. The original checkout includes local files and vendor binaries. Keep its Git history separate from this source repository. 日常提交和推送使用自有仓库，上游仅供参考。原开发历史、真机资料和厂商组件仅留在本机。
 - This is an independent open source Mac app derived from taxiao213/uniscrcpy [revision 850da23](https://github.com/taxiao213/uniscrcpy/tree/850da232bde10332403071f3490d6f0f25acb160). Keep `LICENSE` and `THIRD-PARTY-NOTICES.md` with distributions. 本项目独立维护，保留上游许可和第三方声明。
-- The native SwiftUI/AppKit workspace and IOKit watcher coordinate a JavaFX mirror and Java/HDC device backend. PhotoKit writes to the macOS System Photo Library. The stdio MCP server is in `PhoneMcp.java`. 主要入口见 `src/main/swift/`、`src/main/java/com/uniscrcpy/pura/`、`scripts/`。
+- The SwiftUI workspace and IOKit watcher coordinate the AppKit mirror. Swift handles input, HDC commands, privacy checks and video playback. Java hosts the vendor SDK, file services, photo scans and MCP. PhotoKit writes to the macOS System Photo Library. 主要入口见 `src/main/swift/NativeMirror*.swift`、`src/main/java/com/uniscrcpy/pura/`、`scripts/`。
 - Keep changes within the requested scope. Preserve user media, import receipts, unrelated working files and staged changes. Do not publish bundled Huawei components. 修改前核对仓库状态、相关源码和脚本，只提交自己验证的文件。
 - Distinguish source review, isolated tests, a successful build, local installation, the first USB frame, a new Photos import and user acceptance. A finished scan is not proof of a new import. 源码、测试、构建、真机和用户验收分别报告。
 - A connected phone can expose private filenames, media metadata and selected originals. Use one authorized USB target and keep private identifiers and contents out of logs. 真机和照片检查应遵守用户授权范围。
@@ -43,6 +43,14 @@ The 2.0 development build moves H.264 decoding to VideoToolbox and scaling and c
 后续替换窗口、输入、会话和设备层时，逐项复验 USB 自动接入和重连、锁屏和隐私保护、横竖屏和小窗、键鼠与剪贴板、截图和拖放、文件与图库、照片导入和去重、双语与主题、MCP。移除上游提及前，逐项核对源码、测试、资源、构建输入和安装包的来源，继续保留仍适用的许可和第三方声明。
 
 Before retiring each existing implementation, verify connection and recovery, privacy covers, rotation and mini mode, input and clipboard, screenshots and drag and drop, file and gallery operations, Photos imports and duplicate handling, both languages and themes, and MCP. Keep upstream attribution until the provenance review covers source, tests, resources, build inputs and the installed app. Retain all applicable licence notices.
+
+### 原生投屏 / Native mirroring
+
+安装版默认由 `ScreenMoorMirror` 运行 AppKit 窗口和会话，使用 VideoToolbox 解码 H.264。工作台通过私有管道传递主题、语言、拖放和状态。Swift 调用 HDC，另以 `ScreenMoorCore --mirror-sdk` 运行厂商 JAR。检查连接时，查看 `pura_status` 的 `activity.mirrorEngine`、`videoBackend` 和 `decodedFrames`。旧版 JavaFX 仍可通过启动前设置 `SCREENMOOR_MIRROR_ENGINE=legacy` 使用。现有演示素材展示旧版投屏窗口。
+
+The packaged AppKit helper reports `mirrorEngine=appkit`. A separate Java process runs the vendor JAR. The JavaFX fallback is selected by `SCREENMOOR_MIRROR_ENGINE=legacy` or when running from source without a helper. Existing demo media show the legacy mirror. Keep the original attribution while that code remains.
+
+`check` also runs Swift 6 AppKit tests offscreen and starts a test helper in `--probe` mode with synthetic HDC and video. This mode skips window presentation, input and clipboard changes. It exercises the private pipe, protection, recovery, frame counters and shutdown on EOF. Never record private phone frames, text or identifiers in test fixtures.
 
 ### 源码自检 / Source checks
 
