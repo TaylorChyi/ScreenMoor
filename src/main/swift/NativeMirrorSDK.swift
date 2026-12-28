@@ -15,10 +15,14 @@ final class NativeMirrorSDK: @unchecked Sendable {
     private var process: Process?
     private var input: Pipe?
     private var preparedOutput: Pipe?
+    private var portDirectory: URL?
+    typealias Cleanup = @Sendable ([String], TimeInterval) throws -> String
+    private let cleanup: Cleanup?
     private var stopping = false
     private var contact: (x: Int, y: Int)?
 
-    init(serial: String, hdc: URL, launcher: URL, cancelled: @escaping @Sendable () -> Bool) {
+    init(serial: String, hdc: URL, launcher: URL, cleanup: Cleanup? = nil, cancelled: @escaping @Sendable () -> Bool) {
+        self.cleanup = cleanup
         self.serial = serial
         self.hdc = hdc
         self.launcher = launcher
@@ -46,7 +50,25 @@ final class NativeMirrorSDK: @unchecked Sendable {
         child.standardInput = stdin
         child.standardOutput = stdout
         child.standardError = FileHandle.nullDevice
-        do { try child.run() } catch { lock.unlock(); throw Failure.videoUnavailable }
+        if cleanup != nil {
+            let directory = FileManager.default.temporaryDirectory
+                .appendingPathComponent("ScreenMoor-ports-" + UUID().uuidString, isDirectory: true)
+            do {
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
+                                                        attributes: [.posixPermissions: 0o700])
+            } catch { lock.unlock(); throw Failure.videoUnavailable }
+            portDirectory = directory
+            var env = ProcessInfo.processInfo.environment
+            env["SCREENMOOR_REAL_HDC"] = hdc.path
+            env["SCREENMOOR_PORT_DIR"] = directory.path
+            child.environment = env
+        }
+        do { try child.run() } catch {
+            if let portDirectory { try? FileManager.default.removeItem(at: portDirectory) }
+            portDirectory = nil
+            lock.unlock()
+            throw Failure.videoUnavailable
+        }
         let writeFD = stdin.fileHandleForWriting.fileDescriptor
         _ = fcntl(writeFD, F_SETNOSIGPIPE, 1)
         let flags = fcntl(writeFD, F_GETFL)
@@ -60,7 +82,7 @@ final class NativeMirrorSDK: @unchecked Sendable {
 
     typealias Preview = @Sendable (Data) -> Void
 
-    func open(scale: Int, onPreview: Preview? = nil, onPacket: @escaping @Sendable (Data) -> Void,
+    func open(scale: Int, liveImages: Bool = false, onPreview: Preview? = nil, onPacket: @escaping @Sendable (Data) -> Void,
               onReady: @escaping @Sendable () -> Void,
               onError: @escaping @Sendable (Failure) -> Void) throws {
         guard (1...8).contains(scale) else { throw Failure.invalidConfiguration }
@@ -73,7 +95,7 @@ final class NativeMirrorSDK: @unchecked Sendable {
         preparedOutput = nil
         lock.unlock()
         do {
-            var command: [String: Any] = ["op": "open", "serial": serial, "hdc": hdc.path, "scale": scale]
+            var command: [String: Any] = ["op": liveImages ? "images" : "open", "serial": serial, "hdc": hdc.path, "scale": scale]
             if onPreview != nil { command["preview"] = 1 }
             try send(command)
         } catch {
@@ -84,7 +106,7 @@ final class NativeMirrorSDK: @unchecked Sendable {
             // Only the reader closes this descriptor. A concurrent stop must
             // never let poll/read observe a descriptor reused by a new session.
             defer { try? stdout.fileHandleForReading.close() }
-            self?.receive(child, from: stdout.fileHandleForReading,
+            self?.receive(child, from: stdout.fileHandleForReading, liveImages: liveImages,
                           onPreview: onPreview, onPacket: onPacket, onReady: onReady, onError: onError)
         }
     }
@@ -136,11 +158,44 @@ final class NativeMirrorSDK: @unchecked Sendable {
 
         try? unusedOutput?.fileHandleForReading.close()
         Self.terminate(child)
+        if let portDirectory {
+            releasePorts(in: portDirectory)
+            self.portDirectory = nil
+        }
         lock.lock()
         if process === child { process = nil; input = nil }
         stopping = false
         lock.broadcast()
         lock.unlock()
+    }
+
+    private func releasePorts(in directory: URL) {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        guard let cleanup, let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path),
+              !names.isEmpty, let rules = try? cleanup(["fport", "ls"], 1) else { return }
+        // A successful add from this child AND a matching current forward are required.
+        let deadline = ProcessInfo.processInfo.systemUptime + 2
+        for (port, endpoint) in Self.ownedPorts(names, rules: rules, serial: serial).prefix(12) {
+            guard ProcessInfo.processInfo.systemUptime < deadline else { break }
+            _ = try? cleanup(["fport", "rm", "tcp:\(port)", endpoint], 0.6)
+        }
+    }
+
+    static func ownedPorts(_ names: [String], rules: String, serial: String) -> [(UInt16, String)] {
+        let markers = Set(names)
+        return rules.split(separator: "\n").compactMap { row in
+            let items = row.split(whereSeparator: \.isWhitespace)
+            guard items.count == 4, items[0] == serial, items[1].hasPrefix("tcp:"),
+                  items[3] == "[Forward]",
+                  let port = UInt16(items[1].dropFirst(4)), port > 0,
+                  items[1] == "tcp:\(port)" else { return nil }
+            switch items[2] {
+            case "localabstract:uitest_socket" where markers.contains(String(port)),
+                 "localabstract:scrcpy_grpc_socket" where markers.contains("video-\(port)"):
+                return (port, String(items[2]))
+            default: return nil
+            }
+        }
     }
 
     private func send(_ object: [String: Any]) throws {
@@ -177,7 +232,7 @@ final class NativeMirrorSDK: @unchecked Sendable {
         }
     }
 
-    private func receive(_ child: Process, from reader: FileHandle, onPreview: Preview?,
+    private func receive(_ child: Process, from reader: FileHandle, liveImages: Bool, onPreview: Preview?,
                          onPacket: @escaping @Sendable (Data) -> Void,
                          onReady: @escaping @Sendable () -> Void,
                          onError: @escaping @Sendable (Failure) -> Void) {
@@ -198,7 +253,11 @@ final class NativeMirrorSDK: @unchecked Sendable {
             }
             guard isActive(child) else { break }
             switch header[0] {
-            case 1 where length > 0:
+            case 5 where liveImages:
+                guard length <= 2 * 1024 * 1024, payload.starts(with: [0xff, 0xd8, 0xff]),
+                      payload.suffix(2).elementsEqual([0xff, 0xd9]) else { continue }
+                onPacket(payload)
+            case 1 where !liveImages && length > 0:
                 waitingForVideo = false
                 onPacket(payload)
             case 2 where length == 0: onReady()
@@ -259,5 +318,114 @@ final class NativeMirrorSDK: @unchecked Sendable {
         while child.isRunning && DispatchTime.now().uptimeNanoseconds < forced { usleep(10_000) }
         if child.isRunning { kill(child.processIdentifier, SIGKILL) }
         child.waitUntilExit()
+    }
+}
+
+/// A second SDK instance in the same JVM replaces the first one's forwarding
+/// rules. Keep the two runtimes isolated only until the encoder takes over.
+final class MirrorSDKStream: @unchecked Sendable {
+    typealias Failure = NativeMirrorDevice.Failure
+    private let cancelled: @Sendable () -> Bool
+    private let initial: NativeMirrorSDK
+    private let encoder: NativeMirrorSDK
+    private let gate = NSLock()
+    private var images = false
+    private var hasImage = false
+    private var hasVideo = false
+    private var lostEncoder = false
+    private var stopped = false
+    private var held: NativeMirrorSDK?
+    private var video: NativeMirrorSDK { images ? encoder : initial }
+
+    init(prepared: NativeMirrorSDK?, serial: String, hdc: URL, launcher: URL,
+         cleanup: @escaping NativeMirrorSDK.Cleanup, cancelled: @escaping @Sendable () -> Bool) {
+        self.cancelled = cancelled
+        initial = prepared ?? NativeMirrorSDK(serial: serial, hdc: hdc, launcher: launcher, cleanup: cleanup, cancelled: cancelled)
+        encoder = NativeMirrorSDK(serial: serial, hdc: hdc, launcher: launcher, cleanup: cleanup, cancelled: cancelled)
+    }
+
+    func open(scale: Int, onImages: NativeMirrorSDK.Preview?, verifyUpgrade: () throws -> Void,
+              onPacket: @escaping @Sendable (Data) -> Void,
+              onReady: @escaping @Sendable () -> Void,
+              onError: @escaping @Sendable (Failure) -> Void) throws {
+        images = onImages != nil
+        if let onImages {
+            // A full interactive stream is never delivered via the still-preview
+            // callback. It uses the bounded latest-image decoder and normal input gate.
+            let ready = DispatchSemaphore(value: 0)
+            let started: Void? = try? initial.open(scale: scale, liveImages: true, onPacket: { [weak self] data in
+                guard let self else { return }
+                self.gate.withLock {
+                    guard !self.stopped, !self.hasVideo else { return }
+                    if !self.hasImage { ready.signal() }
+                    self.hasImage = true
+                    onImages(data)
+                }
+            }, onReady: {}, onError: { [weak self] error in
+                guard let self else { return }
+                let report = self.gate.withLock {
+                    ready.signal()
+                    self.hasImage = false
+                    return !self.stopped && !self.hasVideo && self.lostEncoder
+                }
+                if report { onError(error) }
+            })
+            // Concurrent HDC setup can leave both SDK instances waiting for
+            // the same phone daemon. Give the first JVM priority on busy Macs.
+            if started != nil {
+                let until = ProcessInfo.processInfo.systemUptime + 3.5
+                while ready.wait(timeout: .now() + .milliseconds(50)) == .timedOut {
+                    if cancelled() { throw Failure.cancelled }
+                    if ProcessInfo.processInfo.systemUptime >= until { break }
+                }
+            }
+            try encoder.prepare()
+            try verifyUpgrade()
+        }
+        try video.open(scale: scale, onPacket: onPacket, onReady: onReady, onError: { [weak self] error in
+            guard let self else { return }
+            let report = self.gate.withLock {
+                self.lostEncoder = true
+                return !self.stopped && (self.hasVideo || !self.hasImage)
+            }
+            if report { onError(error) }
+        })
+    }
+
+    func confirmVideo() {
+        let retire = gate.withLock {
+            guard !stopped && !hasVideo else { return false }
+            hasVideo = true
+            return images && held !== initial
+        }
+        if retire { retireImages() }
+    }
+
+    private func retireImages() {
+        DispatchQueue.global(qos: .utility).async { [initial] in initial.stop() }
+    }
+
+    func touch(_ op: NativeMirrorDevice.TouchOp, x: Int, y: Int) throws {
+        let retire = try gate.withLock {
+            guard !stopped else { throw Failure.cancelled }
+            let target = held ?? (images && !hasVideo ? initial : video)
+            try target.touch(op, x: x, y: y)
+            held = op == .up ? nil : target
+            return images && hasVideo && target === initial && held == nil
+        }
+        if retire { retireImages() }
+    }
+
+    func requestKeyframe() throws { try video.requestKeyframe() }
+
+    func setOrientation(_ orientation: NativeMirrorDevice.Orientation) throws {
+        let target = gate.withLock { images && !hasVideo ? initial : video }
+        try target.setOrientation(orientation)
+    }
+
+    func stop() {
+        gate.withLock { stopped = true; held = nil }
+        initial.stop()
+        encoder.stop()
     }
 }

@@ -150,10 +150,17 @@ struct NativeMirrorVideoTest {
         })
         pump.push(delta)
         awaitUntil { requests.value > 0 }
+        let startup = image(width: 32, height: 24, type: .jpeg)
         pump.push(landscape)
         pump.push(pps)
+        // An incomplete encoder handshake leaves the early live feed usable.
+        for _ in 0..<50 { pump.pushStartupImage(startup) }
+        awaitUntil { frames.last?.0 == 32 }
         pump.push(wide)
         awaitUntil { frames.contains { $0.0 == 160 && $0.1 == 96 } }
+        pump.pushStartupImage(startup)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        precondition(frames.last?.0 == 160, "a late startup image cannot replace AVC")
         pump.push(portrait)
         pump.push(pps)
         for _ in 0..<500 { pump.push(delta) }

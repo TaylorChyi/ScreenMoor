@@ -4,6 +4,17 @@ import Foundation
 @main
 struct NativeMirrorSDKTest {
     static func main() throws {
+        let rules = """
+        DEMO12345 tcp:3000 localabstract:uitest_socket [Forward]
+        OTHER1234 tcp:3001 localabstract:uitest_socket [Forward]
+        DEMO12345 tcp:3002 localabstract:other [Forward]
+        DEMO12345 tcp:3003 localabstract:uitest_socket [Reverse]
+        DEMO12345 tcp:3004 localabstract:uitest_socket [Forward]
+        DEMO12345 tcp:3005 localabstract:scrcpy_grpc_socket [Forward]
+        DEMO12345 tcp:3006 localabstract:scrcpy_grpc_socket [Forward]
+        """
+        precondition(NativeMirrorSDK.ownedPorts(["3000", "3001", "3002", "3003", "03004", "-1", "video-3005", "3006"],
+            rules: rules, serial: "DEMO12345").map(\.0) == [3000, 3005])
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("screenmoor-sdk-test-" + UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)

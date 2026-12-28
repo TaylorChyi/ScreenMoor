@@ -48,7 +48,8 @@ final class NativeMirrorDevice: @unchecked Sendable {
     private var startup: Startup?
     private var openingDisplay: StartupPanel?
     private var transport: NativeMirrorTransport?
-    private var sdk: NativeMirrorSDK?
+    private var sdk: MirrorSDKStream?
+    private var keyChannel: MirrorKeyChannel?
     private var fallback: NativeMirrorFallback?
     private var snapshotLease: MirrorCaptureLease?
     private var control: NativeMirrorControl?
@@ -66,6 +67,7 @@ final class NativeMirrorDevice: @unchecked Sendable {
         commandGeneration &+= 1
         let active = Array(commands.values)
         commandLock.unlock()
+        lock.withLock { keyChannel }?.cancel()
         for process in active where process.isRunning { process.terminate() }
     }
 
@@ -89,9 +91,9 @@ final class NativeMirrorDevice: @unchecked Sendable {
     }
 
     private func run(_ arguments: [String], timeout: TimeInterval = 5, limit: Int = 256 * 1024,
-                     generation required: Int? = nil) throws -> Data {
+                     generation required: Int? = nil, releasingPort: Bool = false) throws -> Data {
         let expected = required ?? generation()
-        try checkGeneration(expected)
+        if !releasingPort { try checkGeneration(expected) }
         let process = Process()
         process.executableURL = hdc
         process.qualityOfService = .userInitiated
@@ -103,8 +105,8 @@ final class NativeMirrorDevice: @unchecked Sendable {
         var output = Data()
         do { try process.run() } catch { throw Failure.commandFailed }
         commandLock.lock()
-        commands[ObjectIdentifier(process)] = process
-        let wasCancelled = commandGeneration != expected
+        if !releasingPort { commands[ObjectIdentifier(process)] = process }
+        let wasCancelled = !releasingPort && commandGeneration != expected
         commandLock.unlock()
         if wasCancelled, process.isRunning { process.terminate() }
         defer {
@@ -125,7 +127,7 @@ final class NativeMirrorDevice: @unchecked Sendable {
         var bytes = [UInt8](repeating: 0, count: 65536)
         var eof = false
         while !eof || process.isRunning {
-            try checkGeneration(expected)
+            if !releasingPort { try checkGeneration(expected) }
             if Date() >= deadline {
                 if process.isRunning { process.terminate() }
                 let grace = Date().addingTimeInterval(0.5)
@@ -148,7 +150,7 @@ final class NativeMirrorDevice: @unchecked Sendable {
             } else { throw Failure.commandFailed }
         }
         process.waitUntilExit()
-        try checkGeneration(expected)
+        if !releasingPort { try checkGeneration(expected) }
         guard process.terminationStatus == 0 else { throw Failure.commandFailed }
         return output
     }
@@ -180,6 +182,16 @@ final class NativeMirrorDevice: @unchecked Sendable {
         return size
     }
 
+    private var releaseForward: NativeMirrorSDK.Cleanup {
+        { [weak self] args, timeout in
+            guard let self else { throw Failure.cancelled }
+            // Closing a window cancels input, but must not cancel an in-flight
+            // reclamation of the startup stream's forwarding rules.
+            let data = try self.run(["-t", self.serial] + args, timeout: timeout, releasingPort: true)
+            return String(decoding: data, as: UTF8.self)
+        }
+    }
+
     // The first SDK attempt already performs a complete USB and focus check.
     // Overlap local JVM initialisation and display discovery with the two WMS
     // queries. No serial or capture command enters the bridge at this point.
@@ -191,12 +203,12 @@ final class NativeMirrorDevice: @unchecked Sendable {
         let checked = ProcessInfo.processInfo.systemUptime
         if let resumed, resumed != .ready { return resumed }
         try checkGeneration(ticket)
+        guard let sdkURL else { try verifySingleUSB(); return try privacyState() }
+        let bridge = NativeMirrorSDK(serial: serial, hdc: hdc, launcher: sdkURL,
+            cleanup: releaseForward, cancelled: { [weak self] in self?.generation() != ticket })
+        try? bridge.prepare()
         try verifySingleUSB()
         let verifiedUSB = ProcessInfo.processInfo.systemUptime
-        guard let sdkURL else { return try privacyState() }
-        let bridge = NativeMirrorSDK(serial: serial, hdc: hdc, launcher: sdkURL,
-            cancelled: { [weak self] in self?.generation() != ticket })
-        try? bridge.prepare()
         let size = StartupPanel()
         DispatchQueue.global(qos: .userInitiated).async(group: size.group) { [self] in
             if generation() == ticket { size.value = try? displaySize() }
@@ -341,6 +353,9 @@ final class NativeMirrorDevice: @unchecked Sendable {
     }
 
     func sendKey(_ key: Key) throws {
+        let ticket = generation()
+        if let channel = lock.withLock({ keyChannel }), try channel.send(key) { return }
+        try checkGeneration(ticket)
         let command: String
         switch key {
         case .copy, .cut:
@@ -465,13 +480,15 @@ final class NativeMirrorDevice: @unchecked Sendable {
             } else {
                 try authoriseCapture()
             }
-            let bridge = prepared?.bridge ?? NativeMirrorSDK(serial: serial, hdc: hdc, launcher: launcher,
-                cancelled: { [weak self] in self?.generation() != ticket })
+            let bridge = MirrorSDKStream(prepared: prepared?.bridge, serial: serial, hdc: hdc,
+                launcher: launcher, cleanup: releaseForward, cancelled: { [weak self] in self?.generation() != ticket })
             // Publish before open so even an immediate ready callback can request an IDR.
-            lock.withLock { sdk = bridge }
+            let channel = singleFrame ? nil : MirrorKeyChannel(hdc: hdc, serial: serial)
+            lock.withLock { sdk = bridge; keyChannel = channel }
+            if let channel { DispatchQueue.global(qos: .userInitiated).async { channel.prepare() } }
             do {
-                try bridge.open(scale: panel?.encoderScale ?? 1, onPreview: onPreview,
-                    onPacket: onPacket, onReady: onReady,
+                try bridge.open(scale: panel?.encoderScale ?? 1, onImages: onPreview,
+                    verifyUpgrade: authoriseCapture, onPacket: onPacket, onReady: onReady,
                     onError: { [weak self, weak bridge] error in
                         guard let self, let bridge, self.generation() == ticket else { return }
                         let current = self.lock.withLock {
@@ -484,7 +501,8 @@ final class NativeMirrorDevice: @unchecked Sendable {
                 try checkGeneration(ticket)
                 return true
             } catch {
-                lock.withLock { sdk = nil }
+                lock.withLock { sdk = nil; keyChannel = nil }
+                channel?.stop()
                 bridge.stop()
                 try checkGeneration(ticket)
                 lock.withLock { sdkFailed = true }
@@ -566,6 +584,10 @@ final class NativeMirrorDevice: @unchecked Sendable {
         else { throw Failure.cancelled }
     }
 
+    func confirmVideo() {
+        lock.withLock { sdk }?.confirmVideo()
+    }
+
     func requestKeyframe() throws {
         let (link, bridge) = lock.withLock { (transport, sdk) }
         if let bridge { try bridge.requestKeyframe() }
@@ -608,7 +630,8 @@ final class NativeMirrorDevice: @unchecked Sendable {
         while stoppingVideo || opening { lock.wait() }
         stoppingVideo = true
         let link = transport, source = fallback, input = control, resource = snapshotLease, bridge = sdk
-        let unused = startup
+        let unused = startup, channel = keyChannel
+        keyChannel = nil
         startup = nil
         openingDisplay = nil
         sdk = nil
@@ -617,6 +640,7 @@ final class NativeMirrorDevice: @unchecked Sendable {
         fallback = nil
         control = nil
         lock.unlock()
+        channel?.stop()
         unused?.bridge.stop()
         input?.cancel()
         source?.stop()
@@ -627,5 +651,148 @@ final class NativeMirrorDevice: @unchecked Sendable {
         stoppingVideo = false
         lock.broadcast()
         lock.unlock()
+    }
+}
+
+/// One bounded, single-use interactive HDC shell for ordinary hardware keys.
+final class MirrorKeyChannel: @unchecked Sendable {
+    enum Failure: Error { case cancelled, timedOut, interrupted, rejected }
+
+    private let hdc: URL
+    private let serial: String
+    private let state = NSLock()
+    private let io = NSLock()
+    private var stopped = false
+    private var attempted = false
+    private var process: Process?
+    private var master: Int32 = -1
+
+    init(hdc: URL, serial: String) { self.hdc = hdc; self.serial = serial }
+
+    /// May be called once on a worker queue. A failed warm-up stays unavailable.
+    func prepare() {
+        io.lock(); defer { io.unlock() }
+        guard state.withLock({ !stopped && !attempted }) else { return }
+        state.withLock { attempted = true }
+        var peer: Int32 = -1
+        guard openpty(&master, &peer, nil, nil, nil) == 0 else { return }
+        var settings = termios()
+        if tcgetattr(peer, &settings) != 0 { close(peer); retire(); return }
+        cfmakeraw(&settings)
+        if tcsetattr(peer, TCSANOW, &settings) != 0 { close(peer); retire(); return }
+        let task = Process()
+        task.executableURL = hdc
+        task.arguments = ["-t", serial, "shell"]
+        let handle = FileHandle(fileDescriptor: peer, closeOnDealloc: false)
+        task.standardInput = handle; task.standardOutput = handle; task.standardError = handle
+        do { try task.run() } catch { close(peer); retire(); return }
+        process = task
+        close(peer)
+        do {
+            try awaitPrompt(timeout: 1.5)
+            try exchange("printf 'SM%s\\n' READY", marker: "SMREADY", timeout: 1.5)
+        }
+        catch { retire() }
+    }
+
+    /// False means no key command was written, so a caller may use its normal path.
+    /// Any error after a write is terminal and must never trigger a resend.
+    func send(_ key: NativeMirrorDevice.Key) throws -> Bool {
+        guard key != .copy && key != .cut else { return false }
+        io.lock(); defer { io.unlock() }
+        if state.withLock({ stopped }) { throw Failure.cancelled }
+        guard let process, process.isRunning, master >= 0 else { return false }
+        let token = UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        let command = "uinput -K -d \(key.rawValue) -u \(key.rawValue); s=$?; printf 'SM\(token):%s\\n' \"$s\""
+        do {
+            try exchange(command, marker: "SM\(token):0", timeout: 1.5)
+            return true
+        } catch {
+            retire()
+            throw error
+        }
+    }
+
+    /// Revocation is immediate even if an I/O poll is in progress.
+    func cancel() { state.withLock { stopped = true } }
+
+    /// Call on a worker queue after cancel(); waits briefly for the child to exit.
+    func stop() {
+        cancel()
+        io.lock(); retire(); io.unlock()
+    }
+
+    private func awaitPrompt(timeout: TimeInterval) throws {
+        let deadline = Date().addingTimeInterval(timeout)
+        var tail = [UInt8]()
+        while Date() < deadline {
+            if state.withLock({ stopped }) { throw Failure.cancelled }
+            var wait = pollfd(fd: master, events: Int16(POLLIN), revents: 0)
+            let ready = poll(&wait, 1, 50)
+            if ready < 0 { throw Failure.interrupted }
+            if ready == 0 { continue }
+            guard wait.revents & Int16(POLLIN) != 0 else { throw Failure.interrupted }
+            var buffer = [UInt8](repeating: 0, count: 256)
+            let count = read(master, &buffer, buffer.count)
+            guard count > 0 else { throw Failure.interrupted }
+            for byte in buffer.prefix(count) {
+                tail.append(byte)
+                if tail.count > 256 { tail.removeFirst(tail.count - 256) }
+                if (byte == 32) && (tail.suffix(2).elementsEqual([36, 32]) || tail.suffix(2).elementsEqual([35, 32])) { return }
+            }
+        }
+        throw Failure.timedOut
+    }
+
+    private func exchange(_ command: String, marker: String, timeout: TimeInterval) throws {
+        guard !state.withLock({ stopped }) else { throw Failure.cancelled }
+        let bytes = Array((command + "\n").utf8)
+        var sent = 0
+        while sent < bytes.count {
+            if state.withLock({ stopped }) { throw Failure.cancelled }
+            var wait = pollfd(fd: master, events: Int16(POLLOUT), revents: 0)
+            guard poll(&wait, 1, 50) > 0, wait.revents & Int16(POLLOUT) != 0 else { throw Failure.interrupted }
+            state.lock()
+            if stopped { state.unlock(); throw Failure.cancelled }
+            let count = bytes.withUnsafeBytes { raw in write(master, raw.baseAddress!.advanced(by: sent), bytes.count - sent) }
+            state.unlock()
+            guard count > 0 else { throw Failure.interrupted }
+            sent += count
+        }
+        let deadline = Date().addingTimeInterval(timeout)
+        var line = [UInt8]()
+        while Date() < deadline {
+            if state.withLock({ stopped }) { throw Failure.cancelled }
+            var wait = pollfd(fd: master, events: Int16(POLLIN), revents: 0)
+            let ready = poll(&wait, 1, 50)
+            if ready < 0 { throw Failure.interrupted }
+            if ready == 0 { continue }
+            guard wait.revents & Int16(POLLIN) != 0 else { throw Failure.interrupted }
+            var buffer = [UInt8](repeating: 0, count: 2048)
+            let count = read(master, &buffer, buffer.count)
+            guard count > 0 else { throw Failure.interrupted }
+            for byte in buffer.prefix(count) {
+                if byte == 10 {
+                    let value = String(decoding: line.filter { $0 != 13 }, as: UTF8.self)
+                    if value == marker { return }
+                    if value.hasPrefix("SM"), value.contains(":") { throw Failure.rejected }
+                    line.removeAll(keepingCapacity: true)
+                } else {
+                    line.append(byte)
+                    if line.count > 4096 { line.removeAll(keepingCapacity: true) }
+                }
+            }
+        }
+        throw Failure.timedOut
+    }
+
+    private func retire() {
+        if master >= 0 { close(master); master = -1 }
+        if let process {
+            if process.isRunning { process.terminate() }
+            let deadline = Date().addingTimeInterval(0.3)
+            while process.isRunning && Date() < deadline { usleep(10_000) }
+            self.process = nil
+        }
     }
 }

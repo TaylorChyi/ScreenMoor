@@ -31,7 +31,7 @@ struct MirrorLifecycle {
             requested = false
             // Cold SDK startup includes USB validation, the JVM and device negotiation.
             // The first frame switches back to the normal streaming watchdog.
-            deadline = now + (startingSDK ? 34 : 10)
+            deadline = now + (startingSDK ? 12 : 10)
             return .start
         }
         guard now >= deadline else { return .wait }
@@ -120,6 +120,7 @@ final class NativeMirrorSession {
     private let keys = OperationQueue()
     private var typing: MirrorTypingBatch?
     private var readyTicket: Int?
+    private var waitingForEncoder = false
     private let gestures = NativeMirrorGestures()
     private let window: NativeMirrorWindow
     private let emit: ([String: Any]) -> Void
@@ -163,7 +164,7 @@ final class NativeMirrorSession {
         touches.maxConcurrentOperationCount = 1
         touches.qualityOfService = .userInteractive
         keys.maxConcurrentOperationCount = 1
-        keys.qualityOfService = .userInitiated
+        keys.qualityOfService = .userInteractive
         window.onClose = { [weak self] in self?.onClose?() }
         window.onAction = { [weak self] in self?.action($0) }
         window.onSendText = { [weak self] text, result in
@@ -335,7 +336,13 @@ final class NativeMirrorSession {
             guard let self, !self.closed, self.generation == ticket else { return }
             self.life.frame(at: self.now)
             self.counts = (base.decoded + decoded, base.dropped + dropped)
-            if self.state != "streaming" || self.now - self.lastStats >= 1 {
+            let early = backend == "ImageIO-JPEG" && self.device.backendSuffix == "-SDK"
+            let upgraded = self.waitingForEncoder && !early
+            if !early && (upgraded || self.state != "streaming") {
+                self.device.confirmVideo()
+            }
+            self.waitingForEncoder = early
+            if self.state != "streaming" || upgraded || self.now - self.lastStats >= 1 {
                 if self.state == "streaming" { self.updateRate() }
                 else {
                     self.lastStats = self.now
@@ -372,15 +379,8 @@ final class NativeMirrorSession {
                     self.openingSize = panel
                     return true
                 }) else { return }
-                try device.startVideo(panel: panel, singleFrame: probe, onPreview: { [weak self] data in
-                    player.preview(data) { [weak self] image in
-                        guard let self, !self.closed, self.generation == ticket, self.state == "connecting",
-                              self.now - self.lastConfirmed < 3.5 else { return }
-                        self.window.presentPreview(image)
-                        // Keep live frame metrics and the input/clipboard gate
-                        // tied to the first decoded video frame.
-                        if probe { self.emit(["event": "preview"]) }
-                    }
+                try device.startVideo(panel: panel, singleFrame: probe, onPreview: { data in
+                    player.pushStartupImage(data)
                 }, onHeartbeat: { [weak self] in
                     DispatchQueue.main.async {
                         guard let self, self.generation == ticket, self.state == "streaming" else { return }
@@ -392,13 +392,13 @@ final class NativeMirrorSession {
                     guard device.backendSuffix == "-SDK" else { return }
                     DispatchQueue.main.async {
                         guard let self, self.readyTicket != ticket, self.generation == ticket,
-                              !self.closed, self.state == "connecting" else { return }
+                              !self.closed, self.state == "connecting" || self.waitingForEncoder else { return }
                         self.readyTicket = ticket
                         // Some devices acknowledge the encoder before it can
-                        // honour the first IDR request. Retry once, only while blank.
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+                        // honour the first IDR request. Retry once while awaiting AVC.
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
                             guard let self, !self.closed, self.generation == ticket,
-                                  self.state == "connecting" else { return }
+                                  self.state == "connecting" || self.waitingForEncoder else { return }
                             self.capture.async { try? device.requestKeyframe() }
                         }
                     }
@@ -419,6 +419,7 @@ final class NativeMirrorSession {
         gestures.cancel()
         playback?.close()
         playback = nil
+        waitingForEncoder = false
         geometryTask = nil
         panel = MirrorPanel()
         openingSize = nil
@@ -443,6 +444,12 @@ final class NativeMirrorSession {
         let frame = Device.Size(width: width, height: height)
         guard frame != panel.frame else { return }
         let initial = panel.frame == nil
+        if let old = panel.frame, let pixels = panel.pixels, pixels.aligns(with: frame),
+           (old.width > old.height) == (frame.width > frame.height) {
+            // A resolution-only handoff keeps the same physical coordinates.
+            panel.change(to: frame)
+            return
+        }
         gestures.cancel()
         lastTouch = nil
         panel.change(to: frame)

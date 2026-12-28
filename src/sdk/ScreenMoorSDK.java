@@ -42,6 +42,7 @@ public final class ScreenMoorSDK {
     private Method stopPreview;
     private volatile boolean previewStarted;
     private boolean previewFirst = true;
+    private boolean liveImages;
     private volatile boolean previewFailed;
     private boolean videoStarted;
     private int previewCount;
@@ -72,6 +73,9 @@ public final class ScreenMoorSDK {
             // blocking the command loop. Honour the parent's bounded SIGTERM
             // fallback too, using the same idempotent device cleanup as EOF.
             Runtime.getRuntime().addShutdownHook(new Thread(host::close, "screenmoor-sdk-exit"));
+            // Resolve local API metadata while the parent verifies USB and privacy.
+            // No SDK instance, serial or connection exists until the open request.
+            host.prepare();
             host.run();
         } catch (Throwable failure) {
             try { writeRecord(protocol, 3, null); } catch (IOException ignored) { }
@@ -92,7 +96,8 @@ public final class ScreenMoorSDK {
                 if (line == null) return;
                 Command command = Command.parse(line);
                 if (!open) {
-                    if (!command.op().equals("open")) throw new IOException("first command must open");
+                    liveImages = command.op().equals("images");
+                    if (!liveImages && !command.op().equals("open")) throw new IOException("first command must open");
                     open(command);
                 } else if (command.op().equals("close")) {
                     return;
@@ -128,6 +133,15 @@ public final class ScreenMoorSDK {
         }
     }
 
+    private void prepare() throws IOException, ReflectiveOperationException {
+        if (loader != null) return;
+        if (!Files.isRegularFile(jar)) throw new IOException("device SDK unavailable");
+        loader = new URLClassLoader(new URL[]{jar.toUri().toURL()}, ClassLoader.getPlatformClassLoader());
+        loader.loadClass(API + "HosRemoteConfig").getMethods();
+        loader.loadClass(API + "HosRemoteDevice").getMethods();
+        loader.loadClass(API + "ScreenCapCallback").getMethods();
+    }
+
     private void open(Command command) throws IOException, ReflectiveOperationException {
         String serial = command.serial();
         String hdc = command.hdc();
@@ -140,13 +154,12 @@ public final class ScreenMoorSDK {
         if (scale < 1 || scale > 8) throw new IOException("invalid video scale");
         int preview = command.preview() == null ? 0 : command.preview();
         if (preview != 0 && preview != 1) throw new IOException("invalid preview mode");
-        if (!Files.isRegularFile(jar)) throw new IOException("device SDK unavailable");
-        loader = new URLClassLoader(new URL[]{jar.toUri().toURL()}, ClassLoader.getPlatformClassLoader());
+        prepare();
         Class<?> configClass = loader.loadClass(API + "HosRemoteConfig");
         Class<?> deviceClass = loader.loadClass(API + "HosRemoteDevice");
         Class<?> callbackClass = loader.loadClass(API + "ScreenCapCallback");
         Method startPreview = null;
-        if (preview == 1) {
+        if (preview == 1 || liveImages) {
             try {
                 startPreview = deviceClass.getMethod("startImageScreenCapture", callbackClass);
                 stopPreview = deviceClass.getMethod("stopImageScreenCapture");
@@ -157,13 +170,14 @@ public final class ScreenMoorSDK {
             }
         }
         Object config = configClass.getConstructor(String.class).newInstance(serial);
-        configClass.getMethod("setHdcPath", String.class).invoke(config, hdcPath.toString());
+        configClass.getMethod("setHdcPath", String.class).invoke(config,
+                System.getProperty("screenmoor.sdk.connector", hdcPath.toString()));
         configClass.getMethod("setFrameRate", int.class).invoke(config, 60);
         configClass.getMethod("setBitRate", int.class).invoke(config, 30);
         configClass.getMethod("setIFrameInterval", int.class).invoke(config, 2000);
         configClass.getMethod("setScale", int.class).invoke(config, scale);
         if (startPreview != null) {
-            try { configClass.getMethod("setImageScaleSize", float.class).invoke(config, 0.35f); }
+            try { configClass.getMethod("setImageScaleSize", float.class).invoke(config, liveImages ? 0.5f : 0.35f); }
             catch (ReflectiveOperationException | RuntimeException unavailable) {
                 startPreview = null;
                 stopPreview = null;
@@ -176,7 +190,7 @@ public final class ScreenMoorSDK {
                     (proxy, method, arguments) -> {
                         switch (method.getName()) {
                             case "onData" -> preview((ByteBuffer) arguments[0]);
-                            case "onException" -> previewFailed = true;
+                            case "onException" -> { previewFailed = true; if (liveImages) error(); }
                             default -> { }
                         }
                         return null;
@@ -185,6 +199,11 @@ public final class ScreenMoorSDK {
             if (closed.get()) return;
             try { startPreview.invoke(device, imageCallback); }
             catch (ReflectiveOperationException | RuntimeException unavailable) { previewFailed = true; }
+        }
+        if (liveImages) {
+            if (!previewStarted || previewFailed) throw new IOException("image stream unavailable");
+            open = true;
+            return;
         }
         Object callback = Proxy.newProxyInstance(loader, new Class<?>[]{callbackClass},
                 (proxy, method, arguments) -> {
@@ -234,7 +253,7 @@ public final class ScreenMoorSDK {
             if (encoded != null && encoded.remaining() == 36) return;
         }
         if (previewFailed || videoStarted || closed.get() || failed.get() ||
-                previewCount >= 3 || encoded == null || encoded.remaining() < 5 ||
+                (!liveImages && previewCount >= 3) || encoded == null || encoded.remaining() < 5 ||
                 encoded.remaining() > MAX_PREVIEW_PACKET) return;
         ByteBuffer frame = encoded.duplicate();
         int start = frame.position(), end = frame.limit();
@@ -248,8 +267,8 @@ public final class ScreenMoorSDK {
                 (frame.get(end - 1) & 0xff) != 0xd9) return;
         byte[] bytes = new byte[frame.remaining()];
         frame.get(bytes);
-        previewCount++;
-        record(4, bytes);
+        if (!liveImages) previewCount++;
+        record(liveImages ? 5 : 4, bytes);
     }
 
     private synchronized void video(ByteBuffer encoded) {
@@ -309,7 +328,11 @@ public final class ScreenMoorSDK {
                 if (stopImage != null) {
                     try { stopImage.invoke(currentDevice); } catch (Throwable ignored) { }
                 }
-                try { stopCapture.invoke(currentDevice); } catch (Throwable ignored) { }
+                // The vendor's global video stop also shuts down other encoders on this
+                // device. The temporary image-only session owns no video encoder.
+                if (!liveImages) {
+                    try { stopCapture.invoke(currentDevice); } catch (Throwable ignored) { }
+                }
             }, "screenmoor-sdk-stop");
             stopper.setDaemon(true);
             stopper.start();

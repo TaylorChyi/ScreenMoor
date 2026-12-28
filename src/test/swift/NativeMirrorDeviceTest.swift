@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 @main
 struct NativeMirrorDeviceTest {
     static func main() throws {
+        try testKeyChannel()
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("screenmoor-native-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -277,6 +278,64 @@ struct NativeMirrorDeviceTest {
         try testSDKSelection(hdc: hdc, capture: capture, missing: missing)
         try testRecovery()
         print("NativeMirrorDevice synthetic HDC, TCP, snapshot fallback and interrupted capture cleanup PASS")
+    }
+
+    private static func testKeyChannel() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("mirror-key-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fake = root.appendingPathComponent("hdc")
+        let log = root.appendingPathComponent("keys")
+        try """
+        #!/usr/bin/env python3
+        import os,sys,time
+        log=os.environ.get('MIRROR_KEY_TEST_LOG')
+        sys.stdout.write('$ ');sys.stdout.flush()
+        for line in sys.stdin:
+            sys.stdout.write(line+'\\r\\n');sys.stdout.flush()
+            if line.startswith("printf 'SM%s"):
+                sys.stdout.write('SMREADY\\r\\n');sys.stdout.flush()
+            elif line.startswith('uinput -K '):
+                with open(log,'a') as f:f.write(line.split(';')[0]+'\\n')
+                marker=line.split('SM')[1].split(':')[0]
+                if os.environ.get('MIRROR_KEY_TEST_HANG')=='1':time.sleep(3)
+                else:sys.stdout.write('SM'+marker+':0\\r\\n');sys.stdout.flush()
+        """.write(to: fake, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fake.path)
+        setenv("MIRROR_KEY_TEST_LOG", log.path, 1)
+        let channel = MirrorKeyChannel(hdc: fake, serial: "synthetic")
+        channel.prepare()
+        let homeSent = try channel.send(.home)
+        let backSent = try channel.send(.back)
+        let copySent = try channel.send(.copy)
+        precondition(homeSent && backSent && !copySent)
+        let lines = try String(contentsOf: log, encoding: .utf8)
+        precondition(lines == "uinput -K -d 1 -u 1\nuinput -K -d 2 -u 2\n")
+        channel.stop()
+        do { _ = try channel.send(.home); preconditionFailure("stopped key channel sent") }
+        catch MirrorKeyChannel.Failure.cancelled {}
+        let unavailable = MirrorKeyChannel(hdc: root.appendingPathComponent("missing"), serial: "synthetic")
+        unavailable.prepare()
+        let sentWithoutShell = try unavailable.send(.home)
+        precondition(!sentWithoutShell)
+        unavailable.stop()
+        setenv("MIRROR_KEY_TEST_HANG", "1", 1)
+        defer { unsetenv("MIRROR_KEY_TEST_HANG") }
+        let hanging = MirrorKeyChannel(hdc: fake, serial: "synthetic")
+        hanging.prepare()
+        let finished = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            do { _ = try hanging.send(.home); preconditionFailure("hung command succeeded") }
+            catch { finished.signal() }
+        }
+        let deadline = Date().addingTimeInterval(1)
+        while Date() < deadline {
+            if (try? String(contentsOf: log, encoding: .utf8).components(separatedBy: "uinput -K -d 1").count) == 3 { break }
+            usleep(10_000)
+        }
+        hanging.cancel()
+        precondition(finished.wait(timeout: .now() + 1) == .success)
+        hanging.stop()
     }
 
     private static func testSDKSelection(hdc: URL, capture: URL, missing: URL) throws {

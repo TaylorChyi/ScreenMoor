@@ -25,6 +25,8 @@ final class NativeMirrorPlayout: @unchecked Sendable {
     private let onFrame: @MainActor (CGImage, String, Int, Int) -> Void
     private let onKeyframe: () -> Void
     private var packets: [Packet] = []
+    private var startupImage: Packet?
+    private var decodedVideo = false
     private var queuedBytes = 0
     private var sps: Data?
     private var pps: Data?
@@ -65,6 +67,18 @@ final class NativeMirrorPlayout: @unchecked Sendable {
 
     private var awaitingStream: Bool {
         lock.withLock { !closed && format == nil }
+    }
+
+    // Keep one independently decodable image until an AVC picture really
+    // decodes. A parameter set or a broken IDR must not freeze the live view.
+    func pushStartupImage(_ data: Data) {
+        guard data.count <= 2 * 1024 * 1024, Self.imageFormat(data) == .jpeg else { return }
+        lock.withLock {
+            guard !closed, !decodedVideo else { return }
+            if startupImage != nil { droppedCount += 1 }
+            startupImage = Packet(data: data, unit: nil, sps: nil, pps: nil, keyframe: true, format: .jpeg)
+            scheduleLocked()
+        }
     }
 
     func push(_ data: Data) {
@@ -176,6 +190,7 @@ final class NativeMirrorPlayout: @unchecked Sendable {
     func close() {
         lock.lock()
         closed = true
+        startupImage = nil
         packets.removeAll(keepingCapacity: false)
         queuedBytes = 0
         latest = nil
@@ -198,16 +213,23 @@ final class NativeMirrorPlayout: @unchecked Sendable {
             if closed { running = false; lock.unlock(); return }
             let needsRequest = requestNeeded
             requestNeeded = false
-            if packets.isEmpty {
+            let packet: Packet
+            let reset: Bool
+            if !packets.isEmpty {
+                packet = packets.removeFirst()
+                queuedBytes -= packet.data.count
+                reset = resetNeeded
+                resetNeeded = false
+            } else if let image = startupImage {
+                packet = image
+                startupImage = nil
+                reset = false
+            } else {
                 running = false
                 lock.unlock()
                 if needsRequest { requestKeyframe() }
                 return
             }
-            let packet = packets.removeFirst()
-            queuedBytes -= packet.data.count
-            let reset = resetNeeded
-            resetNeeded = false
             let packetGeneration = generation
             let newerPending = !packets.isEmpty
             lock.unlock()
@@ -236,6 +258,10 @@ final class NativeMirrorPlayout: @unchecked Sendable {
                 }
                 lock.lock()
                 if !closed && packetGeneration == generation {
+                    if packet.format == .h264 {
+                        decodedVideo = true
+                        startupImage = nil
+                    }
                     decodedCount += 1
                     if latest != nil { droppedCount += 1 }
                     latest = Presentation(image: image, backend: backend,

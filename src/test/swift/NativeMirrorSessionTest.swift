@@ -42,11 +42,11 @@ struct NativeMirrorSessionTest {
         precondition(panel.pixels == .init(width: 3184, height: 2232))
         var cold = MirrorLifecycle()
         precondition(cold.check(.ready, at: 0, startingSDK: true) == .start)
-        precondition(cold.check(.ready, at: 27) == .wait)
-        precondition(cold.check(.protected, at: 28) == .cover("protected"))
+        precondition(cold.check(.ready, at: 11) == .wait)
+        precondition(cold.check(.protected, at: 12) == .cover("protected"))
         precondition(cold.check(.ready, at: 29, startingSDK: true) == .start)
-        precondition(cold.check(.ready, at: 63) == .keyframe)
-        precondition(cold.check(.ready, at: 69) == .restart)
+        precondition(cold.check(.ready, at: 41) == .keyframe)
+        precondition(cold.check(.ready, at: 47) == .restart)
         precondition(cold.check(.ready, at: 71, startingSDK: true) == .start)
         cold.frame(at: 72)
         precondition(cold.check(.ready, at: 84) == .keyframe)
@@ -133,11 +133,16 @@ struct NativeMirrorSessionTest {
             first=sys.stdin.readline()
             if not first: sys.exit(0)
             config=json.loads(first)
-            assert config['op']=='open' and config['preview']==1
+            if config['op']=='images':
+                image=(root/'frame.jpg').read_bytes()
+                sys.stdout.buffer.write(struct.pack('>BI',5,len(image))+image)
+                sys.stdout.buffer.flush()
+                for line in sys.stdin:
+                    if json.loads(line)['op']=='close': break
+                sys.exit(0)
+            assert config['op']=='open' and 'preview' not in config
             with open(root/'lifetime','a') as log: log.write('open\\n')
             frame=(root/'synthetic.h264').read_bytes()
-            preview=(root/'frame.jpg').read_bytes()
-            sys.stdout.buffer.write(struct.pack('>BI',4,len(preview))+preview)
             # The encoder is announced before it will accept an IDR.
             sys.stdout.buffer.write(struct.pack('>BI',2,0))
             sys.stdout.buffer.flush()
@@ -231,10 +236,10 @@ struct NativeMirrorSessionTest {
         let fd = output.fileHandleForReading.fileDescriptor
         var line = Data()
         var states: [String] = []
-        var previews = 0
+        var upgrades = 0
         var decoded: [Int] = []
         let deadline = Date().addingTimeInterval(30)
-        while Date() < deadline, child.isRunning, states.filter({ $0 == "streaming" }).count < 2 {
+        while Date() < deadline, child.isRunning, (usingSDK ? upgrades < 2 : states.filter({ $0 == "streaming" }).count < 2) {
             var descriptor = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
             guard poll(&descriptor, 1, 100) > 0 else { continue }
             var byte: UInt8 = 0
@@ -244,17 +249,27 @@ struct NativeMirrorSessionTest {
             line.removeAll()
             if event["event"] as? String == "preview" {
                 precondition(states.last == "connecting" && event["decoded"] == nil)
-                previews += 1
+                preconditionFailure("a live stream must not be reported as a still preview")
             }
             if let frames = event["decoded"] as? Int {
                 let backend = event["backend"] as? String ?? ""
+                if usingSDK && backend == "ImageIO-JPEG-SDK" {
+                    precondition(states.last == "connecting")
+                    decoded.append(frames)
+                    continue
+                }
+                if usingSDK {
+                    precondition(states.last == "streaming")
+                    upgrades += 1
+                    try Data("true".utf8).write(to: covered, options: .atomic)
+                }
                 precondition(usingSDK ? backend.hasPrefix("videotoolbox-") && backend.hasSuffix("-SDK")
                                       : backend == "ImageIO-JPEG", "Unexpected video path: \(backend)")
                 decoded.append(frames)
             }
             if let state = event["state"] as? String {
                 states.append(state)
-                if state == "protected" || state == "streaming" {
+                if state == "protected" || (!usingSDK && state == "streaming") {
                     try Data((state == "protected" ? "false" : "true").utf8).write(to: covered, options: .atomic)
                 }
             }
@@ -264,8 +279,8 @@ struct NativeMirrorSessionTest {
         while child.isRunning && Date() < until { usleep(20_000) }
         precondition(!child.isRunning && child.terminationStatus == 0, "mirror must exit on EOF")
         precondition(states == ["protected","connecting","streaming","protected","connecting","streaming"], "states: \(states)")
-        precondition(previews == (usingSDK ? 2 : 0))
-        precondition(decoded == [1,2], "frame counts must survive a protected interval")
+        precondition(upgrades == (usingSDK ? 2 : 0))
+        precondition(decoded == (usingSDK ? [1,2,3,4] : [1,2]), "frame counts must survive a protected interval")
         let log = try String(contentsOf: root.appendingPathComponent("lifetime"), encoding: .utf8)
         precondition(log == "open\nclose\nopen\nclose\n", "no overlapping camera or device sessions")
         print("Native helper, \(usingSDK ? "SDK" : "UiTest"), privacy, first frame, reconnect and EOF cleanup passed")

@@ -89,7 +89,16 @@ public final class ScreenMoorSDKTest {
                     "preview callback error leaves video running");
             expect(run(imageOpen.replace("TEST12345", "PREVIEWTHROW12345"), jar).size() == 2,
                     "preview start failure leaves video running");
+            String live = open.replace("\"open\"", "\"images\"");
+            System.clearProperty("mirror.test.log");
+            List<Record> early = run(live + "{\"op\":\"down\",\"x\":22,\"y\":43}\n", jar);
+            expect(early.size() == 4 && early.stream().allMatch(packet -> packet.type == 5),
+                    "interactive JPEG path is independent of the three still previews");
+            String earlyLog = System.getProperty("mirror.test.log");
+            expect(earlyLog.contains("imageScale:0.5;previewStart;down:22,43;up:22,43;previewStop;") &&
+                    !earlyLog.contains(";start;") && !earlyLog.contains(";stop;"), "live images have their own controls and cleanup");
             Path withoutImageApi = fakeSdk(temp.resolve("no-image-api"), false);
+            expect(error(run(live, withoutImageApi)), "image-only mode fails closed without its API");
             expect(run(imageOpen, withoutImageApi).size() == 2,
                     "missing image capture API leaves video running");
             expect(error(run("{\"op\":\"move\",\"x\":1,\"y\":1}\n", jar)),
