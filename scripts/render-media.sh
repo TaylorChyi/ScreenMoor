@@ -33,6 +33,21 @@ if [[ "${1:-}" != "--compose-only" ]]; then
         src/main/swift/NativeMirror{Input,Overlay,Window,Gestures}.swift \
         scripts/MirrorCapture.swift -o target/preview/mirror-capture
     target/preview/mirror-capture
+    # The captured scene is file-private in HelpPlayer. Compile the real
+    # source and the demo entry point as one temporary Swift file.
+    source scripts/workspace-sources.sh
+    cat src/main/swift/HelpPlayer.swift scripts/HelpCapture.swift > target/preview/help-capture-source.swift
+    help_support=()
+    for item in "${workspace_support[@]}"; do
+        if [[ "$item" != src/main/swift/HelpPlayer.swift ]]; then help_support+=("$item"); fi
+    done
+    xcrun swiftc -D DESKTOP -Xlinker -needed_framework -Xlinker AVKit -parse-as-library -whole-module-optimization -Onone \
+        target/workspace-demo/zh/{DesktopModel,WorkspaceView,PhoneBrowser,FileTable,DemoData}.swift \
+        "${help_support[@]}" target/preview/help-capture-source.swift -o target/preview/help-capture
+    for lang in zh en; do
+        target/preview/help-capture "$lang" | "${ff[@]}" "${raw[@]}" -video_size 960x442 -framerate 10 -i - \
+            -filter_complex "$palette" -loop 0 "docs/media/demo-help-$lang.gif"
+    done
 fi
 for lang in zh en; do
     suffix=""; code=zho
@@ -54,5 +69,9 @@ for lang in zh en; do
 done
 
 # GitHub renders the GIFs directly, without the local preview's CSS.
-"${JAVA_HOME:+$JAVA_HOME/bin/}java" -Djava.awt.headless=true scripts/RoundDemo.java \
+xcrun swiftc -O -swift-version 6 -parse-as-library scripts/RoundDemo.swift -o target/preview/round-demo
+target/preview/round-demo \
     docs/media/screenmoor{,-en}.gif docs/media/demo-{start,mirror,photos,files,faq,credits}-{zh,en}.gif
+if [[ "${1:-}" != "--compose-only" ]]; then
+    target/preview/round-demo docs/media/demo-help-{zh,en}.gif
+fi

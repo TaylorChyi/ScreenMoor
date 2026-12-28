@@ -6,7 +6,7 @@ A phone and the separately distributed Huawei tools are optional for development
 
 ## First check · 第一次检查
 
-Use the [macOS setup guide](AGENTS.md#setup) for the SDK and JDK versions. From the project root run the following commands. The source audit examines committed Git files and requires a repository. The remaining checks also run in an extracted source archive.
+Use the [macOS setup guide](AGENTS.md#setup) for the toolchain requirements. From the project root run the following commands. The source audit examines committed Git files and requires a repository. The remaining checks also run in an extracted source archive.
 
 按[环境说明](AGENTS.md#setup)准备工具，在仓库根目录执行。源码审计检查 Git 提交，其余检查也可在解压后的源码目录执行。
 
@@ -16,9 +16,9 @@ python3 scripts/export-screenmoor-source.py --check
 scripts/install-puralink.sh check
 ```
 
-The checks use an offscreen Swift workspace and synthetic device services. They leave the installed app alone. Run `scripts/build-mirror-sdk.sh check` for the isolated capture bridge. Keep UI tests off the desktop and use a private test pasteboard.
+The checks use an offscreen Swift workspace and synthetic device services. They leave the installed app alone. Run `scripts/build-capture.sh check` for the isolated phone extension. Keep UI tests off the desktop and use a private test pasteboard.
 
-检查使用离屏 Swift 工作台和模拟设备。单独验证采集桥可执行 `scripts/build-mirror-sdk.sh check`。请在隔离环境测试界面，使用独立测试剪贴板。
+检查使用离屏 Swift 工作台和模拟设备。单独验证手机端扩展可执行 `scripts/build-capture.sh check`。请在隔离环境测试界面，使用独立测试剪贴板。
 
 ## Where to change code · 代码入口
 
@@ -27,7 +27,7 @@ The checks use an offscreen Swift workspace and synthetic device services. They 
 | Connection and commands / 连接和命令 | `DesktopModel.swift`, `BackendWorkspace.swift`, `BackendDevice.swift` | `DesktopTest`, `BackendWorkspaceTest`, `BackendDeviceTest` |
 | Transfers / 队列和回执 | `TransferQueue.swift`, `TransferBatch.swift`, `BackendFiles.swift`, `BackendTransfers.swift`, `BackendMTP.swift` | `TransferQueueTest.swift`, `BackendFilesTest`, `BackendMTPTest` |
 | Gallery and files / 图库和文件 | `PhoneBrowser.swift`, `FileTable.swift`, `FavoriteFolders.swift` | `GalleryInteractionTest.swift`, `FileInteractionTest.swift` |
-| Mirror / 投屏 | `NativeMirror*.swift`, `BackendMirror.swift`, `ScreenMoorSDK.java` | `NativeMirror*Test.swift`, `ScreenMoorSDKTest.java` |
+| Mirror / 投屏 | `NativeMirror*.swift`, `BackendMirror.swift`, `ScreenMoorCapture.c` | `NativeMirror*Test.swift`, `ScreenMoorCaptureTest.c` |
 | USB and Photos / 接入与导入 | `USBWatch.swift`, `PuraPhotos.swift`, `BackendGallery.swift`, `BackendPhotos.swift` | `BackendPhotosTest`, [Device procedure / 真机验证](AGENTS.md#photos) |
 | MCP / 本地工具 | `BackendMCP.swift`, `BackendSocket.swift` | `BackendMCPTest` |
 

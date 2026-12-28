@@ -1,9 +1,11 @@
 import CoreGraphics
 import Foundation
+import ImageIO
 
-// A short queue between the SDK callback and VideoToolbox. One instance belongs to one connection.
+// A bounded queue per connection. Independent images and H.264 have different drop policies.
 final class NativeMirrorPlayout: @unchecked Sendable {
-    private struct Packet { let data: Data; let configuration: Data; let keyframe: Bool }
+    private enum Format { case h264, jpeg, png }
+    private struct Packet { let data: Data; let configuration: Data; let keyframe: Bool; let format: Format }
     private struct Presentation {
         let image: CGImage
         let backend: String
@@ -19,6 +21,7 @@ final class NativeMirrorPlayout: @unchecked Sendable {
     private var queuedBytes = 0
     private var sps: Data?
     private var pps: Data?
+    private var format: Format?
     private var running = false
     private var closed = false
     private var resetNeeded = false
@@ -38,6 +41,10 @@ final class NativeMirrorPlayout: @unchecked Sendable {
     }
 
     func push(_ data: Data) {
+        if let imageFormat = Self.imageFormat(data) {
+            pushImage(data, format: imageFormat)
+            return
+        }
         guard data.count <= 8 * 1024 * 1024, let contents = Self.inspect(data) else {
             lock.lock()
             if !closed {
@@ -56,6 +63,12 @@ final class NativeMirrorPlayout: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         guard !closed else { return }
+        if format != .h264 {
+            discardQueuedLocked()
+            format = .h264
+            awaitingIDR = true
+            resetNeeded = true
+        }
         if let next = contents.sps, next != sps {
             sps = next
             pps = nil
@@ -91,9 +104,40 @@ final class NativeMirrorPlayout: @unchecked Sendable {
             return
         }
         if contents.keyframe { awaitingIDR = false }
-        packets.append(Packet(data: data, configuration: configuration, keyframe: contents.keyframe))
+        packets.append(Packet(data: data, configuration: configuration, keyframe: contents.keyframe, format: .h264))
         queuedBytes += data.count
         scheduleLocked()
+    }
+
+    private func pushImage(_ data: Data, format imageFormat: Format) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !closed else { return }
+        guard data.count <= 8 * 1024 * 1024 else {
+            droppedCount += 1
+            return
+        }
+        if format != imageFormat {
+            discardQueuedLocked()
+            format = imageFormat
+            resetNeeded = true
+        }
+        // Keep the newest waiting image. An in-flight decode must still finish
+        // when the device produces frames faster than ImageIO can decode them.
+        droppedCount += packets.count
+        packets.removeAll(keepingCapacity: true)
+        packets.append(Packet(data: data, configuration: Data(), keyframe: true, format: imageFormat))
+        queuedBytes = data.count
+        requestNeeded = false
+        scheduleLocked()
+    }
+
+    private func discardQueuedLocked() {
+        droppedCount += packets.count
+        packets.removeAll(keepingCapacity: true)
+        queuedBytes = 0
+        if latest != nil { droppedCount += 1; latest = nil }
+        generation &+= 1
     }
 
     func close() {
@@ -136,13 +180,23 @@ final class NativeMirrorPlayout: @unchecked Sendable {
             if needsRequest { requestKeyframe() }
             if reset { decoder.reset() }
             do {
-                if !packet.configuration.isEmpty { _ = try decoder.decode(packet.configuration) }
-                guard let image = try decoder.decode(packet.data) else { continue }
+                let image: CGImage
+                let backend: String
+                if packet.format == .h264 {
+                    if !packet.configuration.isEmpty { _ = try decoder.decode(packet.configuration) }
+                    guard let decoded = try decoder.decode(packet.data) else { continue }
+                    image = decoded
+                    backend = decoder.backend
+                } else {
+                    guard let decoded = Self.decodeImage(packet.data) else { throw ImageError.invalid }
+                    image = decoded
+                    backend = packet.format == .jpeg ? "ImageIO-JPEG" : "ImageIO-PNG"
+                }
                 lock.lock()
                 if !closed && packetGeneration == generation {
                     decodedCount += 1
                     if latest != nil { droppedCount += 1 }
-                    latest = Presentation(image: image, backend: decoder.backend,
+                    latest = Presentation(image: image, backend: backend,
                                           decoded: decodedCount, dropped: droppedCount)
                     if !presentationScheduled {
                         presentationScheduled = true
@@ -154,19 +208,40 @@ final class NativeMirrorPlayout: @unchecked Sendable {
                 lock.unlock()
             } catch {
                 lock.lock()
-                if !closed {
+                if !closed && packetGeneration == generation {
                     droppedCount += 1
-                    let recovery = packets.last(where: { $0.keyframe })
-                    droppedCount += packets.count - (recovery == nil ? 0 : 1)
-                    packets = recovery.map { [$0] } ?? []
-                    queuedBytes = recovery?.data.count ?? 0
-                    resetNeeded = true
-                    awaitingIDR = recovery == nil
-                    requestNeeded = recovery == nil
+                    if packet.format == .h264 {
+                        let recovery = packets.last(where: { $0.keyframe })
+                        droppedCount += packets.count - (recovery == nil ? 0 : 1)
+                        packets = recovery.map { [$0] } ?? []
+                        queuedBytes = recovery?.data.count ?? 0
+                        resetNeeded = true
+                        awaitingIDR = recovery == nil
+                        requestNeeded = recovery == nil
+                    }
                 }
                 lock.unlock()
             }
         }
+    }
+
+    private enum ImageError: Error { case invalid }
+
+    private static func imageFormat(_ data: Data) -> Format? {
+        if data.starts(with: [0xFF, 0xD8, 0xFF]) { return .jpeg }
+        if data.starts(with: [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) { return .png }
+        return nil
+    }
+
+    private static func decodeImage(_ data: Data) -> CGImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              CGImageSourceGetCount(source) == 1,
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int,
+              width > 0, height > 0, width <= 8192, height <= 8192,
+              Int64(width) * Int64(height) <= 16_777_216 else { return nil }
+        return CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
     }
 
     @MainActor private func presentLatest() {
@@ -180,7 +255,7 @@ final class NativeMirrorPlayout: @unchecked Sendable {
 
     private func requestKeyframe() {
         lock.lock()
-        let shouldRequest = !closed
+        let shouldRequest = !closed && format == .h264 && awaitingIDR
         lock.unlock()
         guard shouldRequest else { return }
         let now = DispatchTime.now().uptimeNanoseconds

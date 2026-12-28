@@ -8,7 +8,7 @@ final class NativeMirrorDevice: @unchecked Sendable {
         let width: Int
         let height: Int
 
-        // The SDK accepts an integral divisor. Limit the encoded long edge to the workspace preset.
+        // Use a consistent integral divisor to limit the encoded long edge to the workspace preset.
         var encoderScale: Int { min(8, max(1, (max(width, height) + 2159) / 2160)) }
 
         func aligns(with frame: Size) -> Bool {
@@ -27,19 +27,22 @@ final class NativeMirrorDevice: @unchecked Sendable {
     }
     enum TouchOp: String { case down, move, up }
     enum Orientation: String { case horizontal, vertical }
-    enum Failure: Error { case invalidConfiguration, targetUnavailable, commandFailed, timedOut, cancelled, invalidResponse, resourceLimit, videoUnavailable }
+    enum Failure: Error { case invalidConfiguration, targetUnavailable, commandFailed, timedOut, cancelled, invalidResponse, resourceLimit, videoUnavailable, orientationUnavailable }
 
     private let serial: String
     private let hdc: URL
-    private let sdk: URL
+    private let extensionURL: URL
     private let lock = NSCondition()
     private let commandLock = NSLock()
     private var commandGeneration = 0
     private var commands: [ObjectIdentifier: Process] = [:]
-    private var video: Process?
-    private var input: FileHandle?
-    private var touchPoint: (x: Int, y: Int)?
+    private var transport: NativeMirrorTransport?
+    private var fallback: NativeMirrorFallback?
+    private var snapshotLease: MirrorCaptureLease?
+    private var control: NativeMirrorControl?
+    private var opening = false
     private var stoppingVideo = false
+    private var useFallback = false
 
     deinit { stopVideo() }
 
@@ -62,19 +65,22 @@ final class NativeMirrorDevice: @unchecked Sendable {
         guard generation() == expected else { throw Failure.cancelled }
     }
 
-    init(serial: String, hdc: URL, sdk: URL) throws {
+    init(serial: String, hdc: URL, extensionURL: URL) throws {
         guard serial.range(of: "^[A-Za-z0-9_-]{8,}$", options: .regularExpression) != nil,
-              hdc.isFileURL, sdk.isFileURL, hdc.path.hasPrefix("/"), sdk.path.hasPrefix("/") else {
+              hdc.isFileURL, extensionURL.isFileURL, hdc.path.hasPrefix("/"), extensionURL.path.hasPrefix("/") else {
             throw Failure.invalidConfiguration
         }
-        self.serial = serial; self.hdc = hdc; self.sdk = sdk
+        self.serial = serial; self.hdc = hdc; self.extensionURL = extensionURL
     }
 
-    private func run(_ arguments: [String], timeout: TimeInterval = 5, limit: Int = 256 * 1024) throws -> Data {
-        let expected = generation()
+    private func run(_ arguments: [String], timeout: TimeInterval = 5, limit: Int = 256 * 1024,
+                     generation required: Int? = nil) throws -> Data {
+        let expected = required ?? generation()
+        try checkGeneration(expected)
         let process = Process()
         process.executableURL = hdc
         process.arguments = arguments
+        process.standardInput = FileHandle.nullDevice
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = pipe
@@ -100,6 +106,7 @@ final class NativeMirrorDevice: @unchecked Sendable {
         _ = fcntl(fd, F_SETFL, oldFlags | O_NONBLOCK)
         defer { _ = fcntl(fd, F_SETFL, oldFlags) }
         let deadline = Date().addingTimeInterval(timeout)
+        var bytes = [UInt8](repeating: 0, count: 65536)
         var eof = false
         while !eof || process.isRunning {
             try checkGeneration(expected)
@@ -111,14 +118,13 @@ final class NativeMirrorDevice: @unchecked Sendable {
                 throw Failure.timedOut
             }
             if eof { usleep(10_000); continue }
-            var bytes = [UInt8](repeating: 0, count: 8192)
             let count = Darwin.read(fd, &bytes, bytes.count)
             if count > 0 {
                 guard output.count + count <= limit else {
                     if process.isRunning { process.terminate() }
                     throw Failure.resourceLimit
                 }
-                output.append(contentsOf: bytes.prefix(count))
+                output.append(bytes, count: count)
             } else if count == 0 { eof = true }
             else if errno == EAGAIN || errno == EINTR {
                 var descriptor = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
@@ -322,153 +328,124 @@ final class NativeMirrorDevice: @unchecked Sendable {
                 && !$0.lowercased().contains("record") && !$0.lowercased().contains("timestamp") }
     }
 
-    func startVideo(panel: Size? = nil, onPacket: @escaping @Sendable (Data) -> Void, onReady: @escaping @Sendable () -> Void,
+    func startVideo(panel: Size? = nil, singleFrame: Bool = false,
+                    onHeartbeat: @escaping @Sendable () -> Void = {}, onPacket: @escaping @Sendable (Data) -> Void, onReady: @escaping @Sendable () -> Void,
                     onError: @escaping @Sendable (Failure) -> Void) throws {
-        lock.lock(); defer { lock.unlock() }
-        guard video == nil else { throw Failure.videoUnavailable }
+        let ticket = generation()
+        lock.lock()
+        guard transport == nil, fallback == nil, !opening, !stoppingVideo else {
+            lock.unlock()
+            throw Failure.videoUnavailable
+        }
+        opening = true
+        let skipExtension = useFallback
+        lock.unlock()
+        defer { lock.lock(); opening = false; lock.broadcast(); lock.unlock() }
         try verifySingleUSB()
-        let process = Process()
-        process.executableURL = sdk
-        process.arguments = ["--mirror-sdk"]
-        let stdin = Pipe(), stdout = Pipe()
-        process.standardInput = stdin; process.standardOutput = stdout
-        process.standardError = FileHandle.nullDevice
-        do { try process.run() } catch { throw Failure.videoUnavailable }
-        let writeFD = stdin.fileHandleForWriting.fileDescriptor
-        _ = fcntl(writeFD, F_SETNOSIGPIPE, 1)
-        let flags = fcntl(writeFD, F_GETFL)
-        _ = fcntl(writeFD, F_SETFL, flags | O_NONBLOCK)
-        video = process; input = stdin.fileHandleForWriting; stoppingVideo = false
-        do { try write(["op": "open", "serial": serial, "hdc": hdc.path, "scale": panel?.encoderScale ?? 1]) }
-        catch {
-            try? input?.close(); input = nil
-            if process.isRunning { process.terminate() }
-            let grace = Date().addingTimeInterval(0.5)
-            while process.isRunning && Date() < grace { usleep(10_000) }
-            if process.isRunning { kill(process.processIdentifier, SIGKILL) }
-            process.waitUntilExit()
-            video = nil
+        try checkGeneration(ticket)
+        if !skipExtension {
+            let stream = NativeMirrorTransport(serial: serial, extensionURL: extensionURL, run: { [weak self] args, timeout in
+                guard let self else { throw Failure.cancelled }
+                let cleanup = args.first == "fport" || args.last?.hasSuffix("&& echo removed") == true
+                let bytes = try self.run(["-t", self.serial] + args, timeout: timeout, generation: cleanup ? nil : ticket)
+                return String(decoding: bytes, as: UTF8.self)
+            }, cancelled: { [weak self] in self?.generation() != ticket })
+            do {
+                try stream.open(scale: panel?.encoderScale ?? 1)
+                try checkGeneration(ticket)
+                lock.withLock { transport = stream }
+                stream.start(onPacket: onPacket, onHeartbeat: onHeartbeat, onError: { [weak self] error in
+                    if error != .orientationUnavailable {
+                        self?.lock.withLock { self?.useFallback = true }
+                    }
+                    onError(error)
+                })
+                onReady()
+                return
+            } catch {
+                stream.stop()
+                try checkGeneration(ticket)
+                // Some releases accept only approved, signed extensions. Do not
+                // change device settings or retry a rejected library on every wake.
+                lock.withLock { useFallback = true }
+            }
+        }
+        try verifySingleUSB()
+        guard try privacyState() == .ready else { throw Failure.videoUnavailable }
+        try checkGeneration(ticket)
+        let lease = try MirrorCaptureLease.acquire(serial: serial, localPort: 0, run: cleanup)
+        let capture = NativeMirrorFallback(id: lease.id) { [weak self] command, limit in
+            guard let self else { throw Failure.cancelled }
+            try self.checkGeneration(ticket)
+            let bytes = try self.run(["-t", self.serial, "shell", command], timeout: 7, limit: limit, generation: ticket)
+            // A slow transfer may have crossed a privacy transition.
+            try self.checkGeneration(ticket)
+            guard try self.privacyState() == .ready else { throw Failure.videoUnavailable }
+            try self.checkGeneration(ticket)
+            return bytes
+        }
+        let input = NativeMirrorControl { [weak self] command, timeout in
+            guard let self else { throw Failure.cancelled }
+            let bytes = try self.run(["-t", self.serial, "shell", command], timeout: timeout, generation: ticket)
+            return String(decoding: bytes, as: UTF8.self)
+        }
+        lock.withLock { fallback = capture; control = input; snapshotLease = lease }
+        do {
+            try capture.start(singleFrame: singleFrame, onPacket: { [weak self] frame in
+                if self?.generation() == ticket { onPacket(frame) }
+            }, onHeartbeat: onHeartbeat, onError: { [weak self] in
+                if self?.generation() == ticket { onError(.videoUnavailable) }
+            })
+            onReady()
+        } catch {
+            capture.stop()
+            lease.release(using: cleanup)
+            lock.withLock { fallback = nil; control = nil; snapshotLease = nil }
             throw error
         }
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let reader = stdout.fileHandleForReading
-            var normalClose = false
-            videoLoop: while true {
-                let head = Self.readExactly(reader, count: 5)
-                guard head.count == 5 else { break }
-                let length = head.dropFirst().reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
-                guard length <= 8 * 1024 * 1024 else { onError(.resourceLimit); normalClose = true; break }
-                let payload = Self.readExactly(reader, count: Int(length))
-                guard payload.count == Int(length) else { break }
-                guard self?.isActive(process) == true else { break }
-                switch head[0] {
-                case 1: onPacket(payload)
-                case 2 where length == 0: onReady()
-                case 3 where length == 0: onError(.videoUnavailable); normalClose = true; break videoLoop
-                default: onError(.invalidResponse); normalClose = true; break videoLoop
-                }
-            }
-            self?.lock.lock()
-            let active = self?.video === process
-            let stopped = self?.stoppingVideo ?? true
-            self?.lock.unlock()
-            if active && !stopped && !normalClose { onError(.videoUnavailable) }
-            self?.stopVideo(matching: process)
-        }
     }
 
-    private static func readExactly(_ handle: FileHandle, count: Int) -> Data {
-        var data = Data()
-        let deadline = Date().addingTimeInterval(24)
-        let fd = handle.fileDescriptor
-        while data.count < count {
-            if Date() >= deadline { break }
-            var descriptor = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
-            guard poll(&descriptor, 1, 100) > 0 else { continue }
-            var part = [UInt8](repeating: 0, count: min(64 * 1024, count - data.count))
-            let readCount = Darwin.read(fd, &part, part.count)
-            if readCount == 0 { break }
-            if readCount < 0 { if errno == EINTR || errno == EAGAIN { continue }; break }
-            data.append(contentsOf: part.prefix(readCount))
-        }
-        return data
-    }
-
-    private func isActive(_ process: Process) -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        return video === process && !stoppingVideo
-    }
-
-    private func write(_ value: [String: Any]) throws {
-        guard let input, let json = try? JSONSerialization.data(withJSONObject: value), json.count < 1024 else { throw Failure.invalidResponse }
-        let data = json + Data([10])
-        let fd = input.fileDescriptor
-        let deadline = Date().addingTimeInterval(0.25)
-        var offset = 0
-        try data.withUnsafeBytes { bytes in
-            guard let base = bytes.baseAddress else { throw Failure.invalidResponse }
-            while offset < data.count {
-                let count = Darwin.write(fd, base.advanced(by: offset), data.count - offset)
-                if count > 0 { offset += count; continue }
-                if count < 0 && errno == EINTR { continue }
-                if count < 0 && errno == EAGAIN && Date() < deadline {
-                    var descriptor = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
-                    _ = poll(&descriptor, 1, 20)
-                    continue
-                }
-                throw Failure.videoUnavailable
-            }
-        }
-    }
     func sendTouch(op: TouchOp, x: Int, y: Int) throws {
-        guard x >= 0, y >= 0, x <= 100_000, y <= 100_000 else { throw Failure.invalidConfiguration }
-        lock.lock(); defer { lock.unlock() }
-        // Gestures already coalesce moves. Never time-filter a final correction
-        // or the first move of a new contact that immediately follows a lift.
-        if op != .down && touchPoint == nil { return }
-        if op == .up, let point = touchPoint, point != (x, y) {
-            // The session may have shed intermediate moves under backpressure.
-            try? write(["op": "move", "x": x, "y": y])
-        }
-        try write(["op": op.rawValue, "x": x, "y": y])
-        touchPoint = op == .up ? nil : (x, y)
+        guard (0...100_000).contains(x), (0...100_000).contains(y) else { throw Failure.invalidConfiguration }
+        let (link, local) = lock.withLock { (transport, control) }
+        if let link { try link.touch(op, x: x, y: y) }
+        else if let local { try local.sendTouch(op.rawValue, x: x, y: y) }
+        else { throw Failure.cancelled }
     }
-    func requestKeyframe() throws { lock.lock(); defer { lock.unlock() }; try write(["op": "keyframe"]) }
-    func setOrientation(_ orientation: Orientation) throws { lock.lock(); defer { lock.unlock() }; try write(["op": orientation.rawValue]) }
-    func stopVideo() { stopVideo(matching: nil) }
 
-    private func stopVideo(matching expected: Process?) {
+    func requestKeyframe() throws {
+        try lock.withLock { transport }?.send([6])
+    }
+
+    var supportsDeviceRotation: Bool { lock.withLock { transport != nil } }
+
+    func setOrientation(_ orientation: Orientation) throws {
+        guard let link = lock.withLock({ transport }) else { throw Failure.orientationUnavailable }
+        try link.send([orientation == .horizontal ? 5 : 4])
+    }
+
+    private func cleanup(_ args: [String], _ timeout: TimeInterval) throws -> String {
+        let result = try run(["-t", serial] + args, timeout: timeout)
+        return String(decoding: result, as: UTF8.self)
+    }
+
+    func stopVideo() {
         lock.lock()
-        guard let process = video else { lock.unlock(); return }
-        if let expected, process !== expected { lock.unlock(); return }
-        if stoppingVideo {
-            while video === process { lock.wait() }
-            lock.unlock()
-            return
-        }
+        while stoppingVideo || opening { lock.wait() }
         stoppingVideo = true
-        if let point = touchPoint {
-            try? write(["op": "up", "x": point.x, "y": point.y])
-            touchPoint = nil
-        }
-        try? write(["op": "close"])
-        try? input?.close(); input = nil
+        let link = transport, source = fallback, input = control, resource = snapshotLease
+        snapshotLease = nil
+        transport = nil
+        fallback = nil
+        control = nil
         lock.unlock()
-        let deadline = Date().addingTimeInterval(0.5)
-        while process.isRunning && Date() < deadline { usleep(10_000) }
-        if process.isRunning { process.terminate() }
-        let terminated = Date().addingTimeInterval(0.5)
-        while process.isRunning && Date() < terminated { usleep(10_000) }
-        if process.isRunning { kill(process.processIdentifier, SIGKILL) }
-        process.waitUntilExit()
-        finishVideo(process)
-    }
-
-    private func finishVideo(_ process: Process) {
-        lock.lock(); defer { lock.unlock() }
-        guard video === process else { return }
-        video = nil; input = nil
+        input?.cancel()
+        source?.stop()
+        resource?.release(using: cleanup)
+        link?.stop()
+        lock.lock()
         stoppingVideo = false
         lock.broadcast()
+        lock.unlock()
     }
 }

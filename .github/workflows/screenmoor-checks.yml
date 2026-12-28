@@ -17,10 +17,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '26'
       - name: Audit the source tree and extract a clean copy
         run: |
           python3 scripts/test-source-export.py
@@ -30,7 +26,6 @@ jobs:
         run: |
           cd "$RUNNER_TEMP"/ScreenMoor/ScreenMoor-source-*
           xcrun --sdk macosx --show-sdk-version
-          jlink --version
           python3 scripts/workspace-demo.py zh
           python3 scripts/workspace-demo.py en
           scripts/install-puralink.sh check

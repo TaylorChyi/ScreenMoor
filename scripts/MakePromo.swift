@@ -58,31 +58,22 @@ enum Promo {
         let region=NSRect(x:crop.minX*sx,y:(canvas.height-crop.maxY)*sy,width:crop.width*sx,height:crop.height*sy)
         draw(source,x,y,width,radius:radius,region:region)
     }
-    static let galleryArea = CGRect(x:222,y:47,width:829,height:286)
+    static let galleryArea = CGRect(x:222,y:0,width:829,height:286)
 
     // Animate only the anonymous phone content. Controls come from the offscreen AppKit capture.
-    static func display(_ source:NSImage, x:CGFloat, y:CGFloat, width:CGFloat, time:CGFloat,
-                        landscape:Bool = false, typing:Bool = false) {
+    static func display(_ source:NSImage, x:CGFloat, y:CGFloat, width:CGFloat, time:CGFloat) {
         draw(source,x,y,width,radius:16)
-        if source === connecting { return }
-        let k=width/(landscape ? 660 : 410)
-        let side:CGFloat=landscape ? 386 : 410
-        let box=CGRect(x:x+(landscape ? 137 : 0)*k, y:y+(landscape ? 8 : 115)*k,
-                       width:side*k,height:side*k)
-        // Clear just the square occupied by the sample photo, keeping the toolbar and time.
+        // In landscape the floating toolbar overlaps the artwork. Keep those
+        // AppKit pixels intact. In portrait, stay inside the phone's letterbox.
+        if source === connecting || source === wide { return }
+        let k=width/410
+        let box=CGRect(x:x+16*k, y:y+119*k, width:378*k, height:378*k)
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSBezierPath(rect: box).addClip()
         NSColor.white.setFill()
-        box.insetBy(dx:2,dy:0).fill()
+        box.fill()
         USBCat.render(in:box,seconds:time)
-        if landscape {
-            // The native toolbar floats over the sample image's top edge.
-            // Restore its actual captured pixels after animating the picture.
-            let bar=CGRect(x:142,y:32,width:376,height:47)
-            let s=source.size.width/660
-            let from=CGRect(x:bar.minX*s,y:source.size.height-bar.maxY*s,
-                            width:bar.width*s,height:bar.height*s)
-            source.draw(in:CGRect(x:x+bar.minX*k,y:y+bar.minY*k,width:bar.width*k,height:bar.height*k),
-                        from:from,operation:.sourceOver,fraction:1,respectFlipped:true,hints:nil)
-        }
     }
     static func wordmark(_ x: CGFloat, _ y: CGFloat) {
         logo.draw(in: NSRect(x:x, y:y, width:53, height:53), from:.zero, operation:.sourceOver, fraction:1, respectFlipped:true, hints:nil)
@@ -138,7 +129,7 @@ enum Promo {
             let phase = t < 4.5 ? 0 : t < 7.5 ? 1 : 2
             let text = [localized("插上 USB，解锁手机","Connect over USB and unlock"),
                         t < 5.62 ? localized("用 Mac 操作手机","Control your phone from your Mac") :
-                            localized("横竖屏切换，控制留在底部","Rotate and keep controls in reach"),
+                            localized("横竖屏切换，工具栏随手可用","Rotate and keep controls in reach"),
                         localized("新照片自动导入 Apple 照片","Import originals into Apple Photos")][phase]
             wordmark(52, 25)
             write(text, x:372, y:32, size:30, weight:.bold, tracking:-0.6)
@@ -149,9 +140,9 @@ enum Promo {
             let offset = (arrive - leave)*183
             let landscape = t >= 5.62 && t < 7.5
             if landscape {
-                display(wide,x:244,y:105,width:792,time:t,landscape:true)
+                display(wide,x:244,y:105,width:792,time:t)
                 if t > 6.13 {
-                    controls.draw(in: NSRect(x:762, y:222, width:270, height:270*controls.size.height/controls.size.width),
+                    controls.draw(in: NSRect(x:762, y:207, width:225, height:225*controls.size.height/controls.size.width),
                                   from:.zero,operation:.sourceOver,fraction:step(t,6.13,0.14),respectFlipped:true,hints:nil)
                 }
             } else {

@@ -1,4 +1,5 @@
 import AppKit
+import CoreImage
 import ImageIO
 import UniformTypeIdentifiers
 
@@ -115,6 +116,9 @@ final class NativeMirrorSession {
     private var lastClipboard: String?
     private var clipboardBusy = false
     private var currentFrame: CGImage?
+    private var sourceFrame: CGImage?
+    private var rotated = false
+    private lazy var rotationContext = CIContext(options: [.cacheIntermediates: false])
     private var takingShot = false
     private var counts = (decoded: 0, dropped: 0)
     private var now: Double { ProcessInfo.processInfo.systemUptime }
@@ -138,7 +142,7 @@ final class NativeMirrorSession {
                   self.pendingText == nil, let pixels = self.panel.pixels, self.keys.operationCount < 48
             else { result(false); return }
             self.pendingText = result
-            let (x, y) = self.lastTouch ?? (pixels.width / 2, pixels.height / 2)
+            let (x, y) = self.lastTouch ?? Self.physicalPoint(x: pixels.width / 2, y: pixels.height / 2, width: pixels.width, rotated: self.rotated)
             let ticket = self.generation
             self.keys.addOperation { [device = self.device, weak self] in
                 let success = (try? device.inputText(text, x: x, y: y)) != nil
@@ -295,13 +299,20 @@ final class NativeMirrorSession {
                     self.lastStats = self.now
                     self.decodedAtLastSample = self.counts.decoded
                 }
-                self.emit(["event": "stats", "backend": backend,
+                let path = self.device.supportsDeviceRotation ? backend : backend + "-Snapshot"
+                self.emit(["event": "stats", "backend": path,
                            "decoded": self.counts.decoded, "dropped": self.counts.dropped])
             }
+            if self.state != "streaming", !self.probe, !self.device.supportsDeviceRotation {
+                self.window.overlay.showCompatibility()
+            }
             self.transition("streaming")
-            self.geometry(width: image.width, height: image.height)
-            self.currentFrame = image
-            self.window.present(image)
+            if let old = self.sourceFrame, (old.width > old.height) != (image.width > image.height) {
+                self.gestures.cancel()
+                self.rotated = false
+            }
+            self.sourceFrame = image
+            self.presentSource()
         }, onKeyframe: { [device] in try? device.requestKeyframe() })
         playback = player
         let failed: @Sendable () -> Void = { [weak self] in
@@ -311,7 +322,7 @@ final class NativeMirrorSession {
                 self.apply(decision)
             }
         }
-        capture.async { [device, weak self] in
+        capture.async { [device, weak self, probe] in
             do {
                 let panel = try? device.displaySize()
                 guard DispatchQueue.main.sync(execute: {
@@ -319,9 +330,21 @@ final class NativeMirrorSession {
                     self.openingSize = panel
                     return true
                 }) else { return }
-                try device.startVideo(panel: panel, onPacket: { player.push($0) }, onReady: {
+                try device.startVideo(panel: panel, singleFrame: probe, onHeartbeat: { [weak self] in
+                    DispatchQueue.main.async {
+                        guard let self, self.generation == ticket, self.state == "streaming" else { return }
+                        // Static pages send heartbeats. Never count them as decoded frames.
+                        self.life.frame(at: self.now)
+                    }
+                }, onPacket: { player.push($0) }, onReady: {
                     try? device.requestKeyframe()
-                }, onError: { _ in failed() })
+                }, onError: { [weak self] reason in
+                    guard reason == .orientationUnavailable else { failed(); return }
+                    DispatchQueue.main.async {
+                        guard let self, self.generation == ticket, self.state == "streaming" else { return }
+                        self.rotateView()
+                    }
+                })
             } catch { failed() }
         }
     }
@@ -338,6 +361,8 @@ final class NativeMirrorSession {
         lastTouch = nil
         lastClipboard = nil
         currentFrame = nil
+        sourceFrame = nil
+        rotated = false
         window.surface.discardFrame()
         let reply = pendingText
         pendingText = nil
@@ -385,8 +410,40 @@ final class NativeMirrorSession {
         displayQueries.asyncAfter(deadline: .now() + delay, execute: item)
     }
 
+    // If the phone cannot rotate its display, rotate the Mac view and invert
+    // the same quarter turn when sending physical pixels to the device.
+    private func rotateView() {
+        gestures.cancel()
+        lastTouch = nil
+        rotated.toggle()
+        presentSource()
+    }
+
+    private func presentSource() {
+        guard let sourceFrame else { return }
+        var result = sourceFrame
+        if rotated {
+            let image = CIImage(cgImage: sourceFrame).oriented(.right)
+            guard let output = rotationContext.createCGImage(image, from: image.extent) else {
+                rotated = false
+                presentSource()
+                return
+            }
+            result = output
+        }
+        geometry(width: result.width, height: result.height)
+        currentFrame = result
+        window.present(result)
+    }
+
+    nonisolated static func physicalPoint(x: Int, y: Int, width: Int, rotated: Bool) -> (Int, Int) {
+        rotated ? (y, max(0, width - 1 - x)) : (x, y)
+    }
+
     private func touch(_ name: String, _ x: Int, _ y: Int) {
         guard !closed, !probe, state == "streaming", let op = Device.TouchOp(rawValue: name) else { return }
+        guard let pixels = panel.pixels else { return }
+        let (x, y) = Self.physicalPoint(x: x, y: y, width: pixels.width, rotated: rotated)
         if op == .down { lastTouch = (x, y) }
         if op == .move && touches.operationCount >= 3 { return }
         guard touches.operationCount < 32 || op == .up else { return }
@@ -405,7 +462,7 @@ final class NativeMirrorSession {
             return
         }
         let (width, height) = (pixels.width, pixels.height)
-        let (x, y) = lastTouch ?? (width / 2, height / 2)
+        let (x, y) = lastTouch ?? Self.physicalPoint(x: width / 2, y: height / 2, width: width, rotated: rotated)
         switch event {
         case .touch, .scroll, .wheel: gestures.handle(event, width: width, height: height)
         case .key: break
@@ -444,7 +501,8 @@ final class NativeMirrorSession {
         switch name {
         case "screenshot": screenshot()
         case "horizontal", "vertical":
-            enqueue { try $0.setOrientation(name == "horizontal" ? .horizontal : .vertical) }
+            if rotated || !device.supportsDeviceRotation { rotateView() }
+            else { enqueue { try $0.setOrientation(name == "horizontal" ? .horizontal : .vertical) } }
         case "paste":
             if let text = NSPasteboard.general.string(forType: .string), !text.isEmpty { input(.paste(text)) }
             else { feedback("剪贴板里没有文本", "No text on the clipboard.") }

@@ -4,8 +4,6 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/workspace-sources.sh
 if [[ "$(uname -sm)" != "Darwin arm64" ]]; then echo '需要 Apple Silicon Mac' >&2; exit 2; fi
-: "${JAVA_HOME:?Set JAVA_HOME to a JDK 26 installation}"
-export PATH="$JAVA_HOME/bin:$PATH"
 # Keep a consistent local signing identity across updates when configured.
 identity=-
 config="$HOME/.puralink/signing-identity"
@@ -15,7 +13,7 @@ if [[ -f "$config" ]]; then
 fi
 dest="${1:-$PWD/target/pura-app}"
 if [[ -e "$dest/ScreenMoor.app" ]]; then echo "已有 ScreenMoor.app，请指定新的输出目录" >&2; exit 2; fi
-for input in hdc/mac-arm64/hdc hdc/mac-arm64/libusb_shared.dylib lib/hosScrcpy-1.0.20-beta.jar; do
+for input in hdc/mac-arm64/hdc hdc/mac-arm64/libusb_shared.dylib; do
     [[ -f "src/main/resources/$input" ]] || { echo "缺少本地依赖 $input，请参阅 AGENTS.md 的设备依赖清单" >&2; exit 2; }
 done
 mkdir -p "$dest"
@@ -29,8 +27,7 @@ usb="$app/Contents/Resources/hdc/mac-arm64"
 mkdir -p "$app/Contents/MacOS" "$core"/{MacOS,Resources} "$usb"
 cp src/main/resources/hdc/mac-arm64/{hdc,libusb_shared.dylib} "$usb/"
 cp LICENSE THIRD-PARTY-NOTICES.md "$app/Contents/Resources/"
-# No classpath search or package manager. The native app and its helpers are
-# assembled explicitly. Only the capture subprocess needs a JVM.
+# The native app and its helpers are assembled explicitly.
 python3 - "$app/Contents/Info.plist" "$screenmoor_version" <<'PLIST'
 import plistlib, sys
 with open(sys.argv[1], "xb") as output:
@@ -47,12 +44,7 @@ plutil -insert ScreenMoorUSBHash -string "$usb_hash" "$app/Contents/Info.plist"
 xcrun swiftc src/main/swift/ScreenMoorMark.swift scripts/screenmoor-icon.swift -o "$build_root/screenmoor-icon"
 "$build_root/screenmoor-icon" "$build_root/ScreenMoor.iconset" "$build_root/brand"
 iconutil --convert icns "$build_root/ScreenMoor.iconset" --output "$app/Contents/Resources/ScreenMoor.icns"
-sdk="$core/Resources/MirrorSDK"
-bash scripts/build-mirror-sdk.sh build "$sdk"
-while IFS= read -r -d '' tool; do
-    if /usr/bin/file -b "$tool" | grep -q 'Mach-O'; then codesign --force --sign "$identity" "$tool"; fi
-done < <(find "$sdk/runtime/bin" "$sdk/runtime/lib" -type f \
-    \( -name '*.dylib' -o -perm -111 \) -print0)
+bash scripts/build-capture.sh build "$core/Resources/ScreenMoorCapture.so"
 cp "$app/Contents/Info.plist" "$core/Info.plist"
 plutil -replace CFBundleExecutable -string ScreenMoorMirror "$core/Info.plist"
 plutil -replace CFBundleIdentifier -string com.taylorchyi.puralink.mirror "$core/Info.plist"

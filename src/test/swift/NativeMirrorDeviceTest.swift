@@ -1,4 +1,7 @@
 import Foundation
+import CoreGraphics
+import ImageIO
+import UniformTypeIdentifiers
 
 @main
 struct NativeMirrorDeviceTest {
@@ -7,13 +10,61 @@ struct NativeMirrorDeviceTest {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: directory) }
         let hdc = directory.appendingPathComponent("hdc")
-        let sdk = directory.appendingPathComponent("sdk")
+        let capture = directory.appendingPathComponent("ScreenMoorCapture.so")
         let calls = directory.appendingPathComponent("calls")
         let slow = directory.appendingPathComponent("slow")
         let started = directory.appendingPathComponent("started")
         let hang = directory.appendingPathComponent("hang")
         let legacy = directory.appendingPathComponent("legacy")
         let ambiguous = directory.appendingPathComponent("ambiguous")
+        let wrongToken = directory.appendingPathComponent("wrong-token")
+        let noVideo = directory.appendingPathComponent("no-video")
+        let port = directory.appendingPathComponent("port")
+        let controls = directory.appendingPathComponent("controls")
+        let fakePhone = directory.appendingPathComponent("fake-phone.py")
+        try Data([1, 2, 3]).write(to: capture)
+        let image = CGContext(data: nil, width: 8, height: 8, bitsPerComponent: 8,
+            bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!.makeImage()!
+        let jpeg = NSMutableData()
+        let encoder = CGImageDestinationCreateWithData(jpeg, UTType.jpeg.identifier as CFString, 1, nil)!
+        CGImageDestinationAddImage(encoder, image, nil)
+        precondition(CGImageDestinationFinalize(encoder))
+        precondition((jpeg as Data).starts(with: [0xff, 0xd8]))
+        try (jpeg as Data).write(to: directory.appendingPathComponent("frame.jpg"))
+        try """
+        import socket,struct,sys,time
+        port=int(sys.argv[1]); token=sys.argv[2].encode(); output=sys.argv[3]; frame=sys.argv[4]
+        if len(sys.argv)>5 and sys.argv[5]=='wrong': token=b'0'*32
+        if len(token)!=32: sys.exit(5)
+        sock=socket.create_connection(('127.0.0.1',port),timeout=5)
+        sock.sendall(token)
+        if sock.recv(1)!=b'\\x11': sys.exit(3)
+        sock.sendall(b'\\x02'+struct.pack('>I',0))
+        if sys.argv[5]=='no-video':
+            for _ in range(36):
+                sock.sendall(b'\\x04'+struct.pack('>I',0))
+                time.sleep(0.25)
+            sys.exit(0)
+        payload=open(frame,'rb').read()
+        sock.sendall(b'\\x01'+struct.pack('>I',len(payload))+payload)
+        with open(output,'ab',buffering=0) as log:
+            while True:
+                op=sock.recv(1)
+                if not op: break
+                if op in (b'\\x01',b'\\x02',b'\\x03'):
+                    coordinates=b''
+                    while len(coordinates)<8:
+                        part=sock.recv(8-len(coordinates))
+                        if not part: sys.exit(4)
+                        coordinates+=part
+                    x,y=struct.unpack('>II',coordinates)
+                    log.write((str(op[0])+' '+str(x)+' '+str(y)+'\\n').encode())
+                else:
+                    log.write((str(op[0])+'\\n').encode())
+                    if op==b'\\x08': break
+        sock.close()
+        """.write(to: fakePhone, atomically: true, encoding: .utf8)
         let hdcScript = """
         #!/bin/sh
         printf '%s\\n' "$*" >> '\(calls.path)'
@@ -22,6 +73,19 @@ struct NativeMirrorDeviceTest {
           if [ -e '\(hang.path)' ]; then exec 1>&- 2>&-; sleep 7; fi
           exit 0
         fi
+        if [ "$3" = 'file' ]; then printf 'File transfer finish\\n'; exit 0; fi
+        if [ "$3" = 'rport' ]; then printf '%s' "${5#tcp:}" > '\(port.path)'; printf 'Forwardport result:OK\\n'; exit 0; fi
+        if [ "$3" = 'fport' ]; then printf 'Remove forward ruler success\\n'; exit 0; fi
+        case "$4" in *snapshot_display*) /usr/bin/base64 -i '\(directory.appendingPathComponent("frame.jpg").path)'; exit 0 ;; esac
+        case "$4" in *'rm -f /data/local/tmp/screenmoor-'*) printf 'removed\\n'; exit 0 ;; esac
+        case "$4" in *'uitest start-daemon singleness'*)
+          set -- $4
+          while [ "$#" -gt 3 ]; do shift; done
+          if [ -e '\(wrongToken.path)' ]; then fault=wrong; else fault=normal; fi
+          if [ -e '\(noVideo.path)' ]; then fault=no-video; fi
+          /usr/bin/python3 '\(fakePhone.path)' "$(cat '\(port.path)')" "$2" '\(controls.path)' '\(directory.appendingPathComponent("frame.jpg").path)' "$fault" >/dev/null 2>&1 &
+          exit 0 ;;
+        esac
         if [ -e '\(slow.path)' ] && [ "${4#*inputText}" != "$4" ]; then
           : > '\(started.path)'
           sleep 5
@@ -41,21 +105,7 @@ struct NativeMirrorDeviceTest {
         """
         try hdcScript.write(to: hdc, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: hdc.path)
-        let sdkScript = """
-        #!/bin/sh
-        [ "$1" = '--mirror-sdk' ] || exit 2
-        IFS= read -r line || exit 1
-        printf '%s\\n' "$line" > '\(directory.appendingPathComponent("open").path)'
-        printf '\\002\\000\\000\\000\\000'
-        printf '\\001\\000\\000\\000\\003abc'
-        while IFS= read -r line; do
-          printf '%s\\n' "$line" >> '\(directory.appendingPathComponent("controls").path)'
-          case "$line" in *'"op":"close"'*) sleep 0.2; exit 0 ;; esac
-        done
-        """
-        try sdkScript.write(to: sdk, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: sdk.path)
-        let device = try NativeMirrorDevice(serial: "SERIAL123", hdc: hdc, sdk: sdk)
+        let device = try NativeMirrorDevice(serial: "SERIAL123", hdc: hdc, extensionURL: capture)
         let folded = """
         old event: outside 980
         ----- Screen ID: 7 -----
@@ -134,7 +184,7 @@ struct NativeMirrorDeviceTest {
         try FileManager.default.removeItem(at: hang)
         let ready = DispatchSemaphore(value: 0), packet = DispatchSemaphore(value: 0)
         try device.startVideo(onPacket: { data in
-            if data == Data("abc".utf8) { packet.signal() }
+            if data.starts(with: [0xff, 0xd8]) { packet.signal() }
         }, onReady: { ready.signal() }, onError: { _ in })
         precondition(ready.wait(timeout: .now() + 3) == .success)
         precondition(packet.wait(timeout: .now() + 3) == .success)
@@ -156,19 +206,112 @@ struct NativeMirrorDeviceTest {
         precondition(stops.wait(timeout: .now() + 3) == .success)
         try device.startVideo(panel: size, onPacket: { _ in }, onReady: {}, onError: { _ in })
         device.stopVideo()
-        let controls = try String(contentsOf: directory.appendingPathComponent("controls"), encoding: .utf8)
-        let touches = try controls.split(separator: "\n").compactMap { line -> String? in
-            let control = try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any]
-            guard let op = control?["op"] as? String, let y = control?["y"] as? Int else { return nil }
-            return "\(op) \(y)"
+        let wire = try String(contentsOf: controls, encoding: .utf8)
+        precondition(wire.contains("1 4 5") && wire.contains("2 4 20") && wire.contains("3 4 23"))
+        precondition(wire.contains("5\n") && wire.contains("6\n") && wire.contains("8\n"))
+        let commands = try String(contentsOf: calls, encoding: .utf8)
+        precondition(commands.contains("file send " + capture.path))
+        precondition(commands.contains("rport tcp:") && commands.contains("fport rm tcp:"))
+        precondition(commands.contains("500"), "encoderScale 2 should use 500 permille")
+        try Data().write(to: wrongToken)
+        let rejected = NativeMirrorTransport(serial: "SERIAL123", extensionURL: capture, run: { args, _ in
+            let task = Process()
+            task.executableURL = hdc
+            task.arguments = ["-t", "SERIAL123"] + args
+            let output = Pipe()
+            task.standardOutput = output
+            task.standardError = FileHandle.nullDevice
+            try task.run()
+            let data = output.fileHandleForReading.readDataToEndOfFile()
+            task.waitUntilExit()
+            return String(decoding: data, as: UTF8.self)
+        }, cancelled: { false })
+        do { try rejected.open(scale: 1); preconditionFailure("wrong token accepted") }
+        catch NativeMirrorDevice.Failure.timedOut { }
+        rejected.stop()
+        let cleanup = try String(contentsOf: calls, encoding: .utf8)
+        precondition(cleanup.components(separatedBy: "fport rm tcp:").count >= 3,
+                     "failed authentication must remove its reverse port")
+        try FileManager.default.removeItem(at: wrongToken)
+        try Data().write(to: noVideo)
+        let silent = try NativeMirrorDevice(serial: "SERIAL123", hdc: hdc, extensionURL: capture)
+        let timedOut = DispatchSemaphore(value: 0)
+        try silent.startVideo(onPacket: { _ in preconditionFailure() }, onReady: {}, onError: {
+            precondition($0 == .timedOut)
+            timedOut.signal()
+        })
+        precondition(timedOut.wait(timeout: .now() + 8) == .success)
+        silent.stopVideo()
+        try FileManager.default.removeItem(at: noVideo)
+        try silent.startVideo(singleFrame: true, onPacket: { _ in packet.signal() }, onReady: {}, onError: { _ in preconditionFailure() })
+        precondition(packet.wait(timeout: .now() + 3) == .success && !silent.supportsDeviceRotation)
+        silent.stopVideo()
+        let beforeFallback = try String(contentsOf: calls, encoding: .utf8)
+        let missing = directory.appendingPathComponent("missing-extension")
+        let compatible = try NativeMirrorDevice(serial: "SERIAL123", hdc: hdc, extensionURL: missing)
+        try compatible.startVideo(singleFrame: true, onPacket: { data in
+            if data.starts(with: [0xff, 0xd8, 0xff]) { packet.signal() }
+        }, onReady: {}, onError: { _ in preconditionFailure() })
+        precondition(packet.wait(timeout: .now() + 3) == .success)
+        precondition(!compatible.supportsDeviceRotation)
+        try compatible.sendTouch(op: .down, x: 10, y: 50)
+        try compatible.sendTouch(op: .up, x: 10, y: 50)
+        compatible.cancelCommands()
+        compatible.stopVideo()
+        let fallbackLog = try String(contentsOf: calls, encoding: .utf8)
+        precondition(fallbackLog.contains("uinput -T -c 10 50"))
+        precondition(fallbackLog.dropFirst(beforeFallback.count).components(separatedBy: "snapshot_display").count == 2)
+        precondition(fallbackLog.contains("test ! -L /data/local/tmp/screenmoor-frame-"))
+        try testRecovery()
+        print("NativeMirrorDevice synthetic HDC, TCP, snapshot fallback and interrupted capture cleanup PASS")
+    }
+
+    private static func testRecovery() throws {
+        let cleanup: NativeMirrorTransport.HDC = { args, _ in
+            precondition(args.first == "shell" && args.last!.hasPrefix("test ! -L "))
+            return "removed"
         }
-        precondition(touches == ["down 5", "move 20", "move 23", "up 23",
-                                 "down 70", "move 45", "up 45", "down 80", "up 80"])
-        let open = try String(contentsOf: directory.appendingPathComponent("open"), encoding: .utf8)
-        let opened = try JSONSerialization.jsonObject(with: Data(open.utf8)) as? [String: Any]
-        precondition(opened?["scale"] as? Int == 2)
-        precondition(opened?["serial"] as? String == "SERIAL123")
-        precondition(opened?["hdc"] as? String == hdc.path)
-        print("NativeMirrorDevice synthetic HDC and SDK PASS")
+        let serial = UUID().uuidString
+        let abandoned: URL
+        do {
+            let lease = try MirrorCaptureLease.acquire(serial: serial, localPort: 0, run: cleanup)
+            abandoned = lease.file
+        }
+        let active = try MirrorCaptureLease.acquire(serial: serial, localPort: 0, run: cleanup)
+        precondition(!FileManager.default.fileExists(atPath: abandoned.path))
+        let other = try MirrorCaptureLease.acquire(serial: serial, localPort: 0, run: cleanup)
+        precondition(FileManager.default.fileExists(atPath: active.file.path), "must leave live leases alone")
+        active.release(using: cleanup)
+        other.release(using: cleanup)
+        precondition(!FileManager.default.fileExists(atPath: active.file.path))
+        // Losing the rport reply leaves ownership uncertain. Remove only the
+        // exact device, endpoint pair and direction after reconnecting.
+        for ours in [true, false] {
+            let lease = try MirrorCaptureLease.acquire(serial: serial, localPort: 51234, run: cleanup)
+            let pair = lease.pair
+            let removed = DispatchSemaphore(value: 0)
+            do {
+                try lease.forward { args, _ in
+                    precondition(args == ["rport"] + pair)
+                    throw NativeMirrorDevice.Failure.timedOut
+                }
+                preconditionFailure()
+            } catch NativeMirrorDevice.Failure.timedOut {}
+            lease.release { args, _ in args.first == "shell" ? "removed" : "[Fail]" }
+            precondition(FileManager.default.fileExists(atPath: lease.file.path))
+            lease.release { args, _ in
+                if args == ["fport", "ls"] {
+                    let endpoints = pair.joined(separator: " ")
+                    let other = "OTHER \(endpoints) [Reverse]\n\(serial) \(endpoints) [Forward]"
+                    return ours ? other + "\n\(serial) \(endpoints) [Reverse]" : other
+                }
+                precondition(args == ["fport", "rm"] + pair)
+                removed.signal()
+                return "Remove forward ruler success"
+            }
+            precondition((removed.wait(timeout: .now()) == .success) == ours)
+            precondition(!FileManager.default.fileExists(atPath: lease.file.path))
+        }
+        try FileManager.default.removeItem(at: active.file.deletingLastPathComponent())
     }
 }

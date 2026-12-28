@@ -41,7 +41,7 @@ enum MirrorCapture {
         let base = try sample(width: width, height: height, english: english, card: .base)
         mirror.setState("streaming")
         mirror.present(base)
-        mirror.setStatistics(fps: 30, decoded: 180, dropped: 0)
+        // The samples illustrate controls. Leave measured device statistics unset.
         try save(mirror, directory: directory, name: key, width: width, height: height)
         if dark && width == 410 {
             for (variant, card) in [("ready", Card.ready), ("typing", Card.typing)] {

@@ -32,6 +32,11 @@ for name in ('DesktopModel', 'WorkspaceView', 'PhoneBrowser', 'FileTable'):
     }
 ''' + text[end:]
     if name == 'PhoneBrowser':
+        # A hidden NSHostingView does not reliably start GalleryTile.task.
+        # The capture primes the same PreviewStore used by the visible app.
+        tile_image = '            if let image {\n                GeometryReader { rect in\n                    Image(nsImage: image)'
+        assert text.count(tile_image) == 1
+        text = text.replace(tile_image, '            if let image = image ?? model.previews.tile(for: asset) {\n                GeometryReader { rect in\n                    Image(nsImage: image)')
         gallery_ready = '            display(result)\n            visit.needsValidation = false'
         assert text.count(gallery_ready) == 1
         text = text.replace(gallery_ready, gallery_ready + """

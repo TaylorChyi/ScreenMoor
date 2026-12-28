@@ -8,7 +8,8 @@ import Darwin
 
     private var english: Bool
     private let hint = NSTextField(labelWithString: "")
-    private let feedback = NSTextField(labelWithString: "")
+    private let feedback = NSTextField(wrappingLabelWithString: "")
+    private let feedbackCard = NSView()
     private let leftZone = NSTextField(labelWithString: "")
     private let rightZone = NSTextField(labelWithString: "")
     private let zoneBackground = NSVisualEffectView()
@@ -59,15 +60,22 @@ import Darwin
         }
         hint.font = .systemFont(ofSize: 12, weight: .medium)
         feedback.font = .systemFont(ofSize: 12, weight: .medium)
+        feedback.maximumNumberOfLines = 2
+        feedback.lineBreakMode = .byWordWrapping
+        feedback.textColor = .white
+        feedbackCard.wantsLayer = true
+        feedbackCard.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.8).cgColor
+        feedbackCard.layer?.cornerRadius = 12
+        feedbackCard.addSubview(feedback)
         zoneBackground.material = .hudWindow
         zoneBackground.state = .active
         zoneBackground.wantsLayer = true
         zoneBackground.layer?.cornerRadius = 11
         zoneBackground.addSubview(leftZone)
         zoneBackground.addSubview(rightZone)
-        for v in [hint, feedback, zoneBackground] { addSubview(v) }
+        for v in [hint, feedbackCard, zoneBackground] { addSubview(v) }
         hint.isHidden = true
-        feedback.isHidden = true
+        feedbackCard.isHidden = true
         zoneBackground.isHidden = true
 
         shade.wantsLayer = true
@@ -191,7 +199,13 @@ import Darwin
                                  height: max(65, documentHeight - 85))
         let hintWidth = min(340, max(0, width - 24))
         hint.frame = CGRect(x: (width - hintWidth) / 2, y: 15, width: hintWidth, height: 40)
-        feedback.frame = CGRect(x: (width - hintWidth) / 2, y: max(60, height - 72), width: hintWidth, height: 42)
+        let feedbackWidth = min(hintWidth, ceil(feedback.intrinsicContentSize.width) + 28)
+        let labelWidth = max(0, feedbackWidth - 24)
+        let labelHeight = min(34, ceil(feedback.cell?.cellSize(forBounds:
+            CGRect(x: 0, y: 0, width: labelWidth, height: 100)).height ?? 32))
+        feedbackCard.frame = CGRect(x: (width - feedbackWidth) / 2, y: max(12, height - 100 - labelHeight),
+                                    width: feedbackWidth, height: labelHeight + 16)
+        feedback.frame = CGRect(x: 12, y: 8, width: labelWidth, height: labelHeight)
         zoneBackground.frame = CGRect(x: (width - hintWidth) / 2, y: 15, width: hintWidth, height: 82)
         let half = hintWidth / 2
         leftZone.frame = CGRect(x: 4, y: 8, width: half - 6, height: 66)
@@ -306,14 +320,18 @@ import Darwin
         zoneBackground.isHidden = true
     }
 
+    func showCompatibility() {
+        showFeedback(label("兼容模式 · 画面更新较慢，松手后执行拖动", "Compatibility mode · Slower updates\nDrags take effect on release"))
+    }
+
     func showFeedback(_ text: String) {
         guard !isDisposed, !text.isEmpty else { return }
         feedbackExpiry?.invalidate()
         feedback.stringValue = text
-        feedback.isHidden = false
+        feedbackCard.isHidden = false
         needsLayout = true
         feedbackExpiry = Timer.scheduledTimer(withTimeInterval: 3, repeats: false) { [weak self] _ in
-            MainActor.assumeIsolated { self?.feedback.isHidden = true }
+            MainActor.assumeIsolated { self?.feedbackCard.isHidden = true }
         }
     }
 

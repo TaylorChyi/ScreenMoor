@@ -1,6 +1,7 @@
 import Foundation
 import ImageIO
 import CoreGraphics
+import UniformTypeIdentifiers
 
 @main
 struct NativeMirrorSessionTest {
@@ -11,6 +12,9 @@ struct NativeMirrorSessionTest {
         }
         try checkShots()
         try integration()
+        precondition(NativeMirrorSession.physicalPoint(x: 31, y: 51, width: 1320, rotated: false) == (31, 51))
+        precondition(NativeMirrorSession.physicalPoint(x: 0, y: 0, width: 2120, rotated: true) == (0, 2119))
+        precondition(NativeMirrorSession.physicalPoint(x: 2119, y: 1319, width: 2120, rotated: true) == (1319, 0))
         var panel = MirrorPanel()
         panel.change(to: .init(width: 490, height: 490))
         panel.accept(.init(width: 980, height: 980), for: panel.revision)
@@ -88,17 +92,66 @@ struct NativeMirrorSessionTest {
         let root = fm.temporaryDirectory.appendingPathComponent("ScreenMoor-test-" + UUID().uuidString)
         try fm.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? fm.removeItem(at: root) }
-        let binary = root.appendingPathComponent("ScreenMoorMirror")
+        let macos = root.appendingPathComponent("Contents/MacOS", isDirectory: true)
+        let resources = root.appendingPathComponent("Contents/Resources", isDirectory: true)
+        try fm.createDirectory(at: macos, withIntermediateDirectories: true)
+        try fm.createDirectory(at: resources, withIntermediateDirectories: true)
+        let binary = macos.appendingPathComponent("ScreenMoorMirror")
         try fm.copyItem(at: Bundle.main.executableURL!, to: binary)
         let hdc = root.appendingPathComponent("hdc")
-        let sdk = root.appendingPathComponent("ScreenMoorCore")
+        let capture = resources.appendingPathComponent("ScreenMoorCapture.so")
+        let fakePhone = root.appendingPathComponent("fake-phone.py")
+        try Data([1, 2, 3]).write(to: capture)
+        let imageContext = CGContext(data: nil, width: 160, height: 96, bitsPerComponent: 8,
+            bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        imageContext.setFillColor(red: 0.3, green: 0.7, blue: 0.9, alpha: 1)
+        imageContext.fill(CGRect(x: 0, y: 0, width: 160, height: 96))
+        let jpeg = NSMutableData()
+        let encoder = CGImageDestinationCreateWithData(jpeg, UTType.jpeg.identifier as CFString, 1, nil)!
+        CGImageDestinationAddImage(encoder, imageContext.makeImage()!, nil)
+        precondition(CGImageDestinationFinalize(encoder))
+        precondition((jpeg as Data).starts(with: [0xff, 0xd8]))
+        try (jpeg as Data).write(to: root.appendingPathComponent("frame.jpg"))
+        try """
+        import socket,struct,sys
+        port=int(sys.argv[1]); token=sys.argv[2].encode(); root=sys.argv[3]
+        if len(token)!=32: sys.exit(5)
+        sock=socket.create_connection(('127.0.0.1',port),timeout=5)
+        sock.sendall(token)
+        if sock.recv(1)!=b'\\x11': sys.exit(3)
+        with open(root+'/lifetime','a') as log: log.write('open\\n')
+        frame=open(root+'/frame.jpg','rb').read()
+        sock.sendall(b'\\x02'+struct.pack('>I',0))
+        sock.sendall(b'\\x01'+struct.pack('>I',len(frame))+frame)
+        while True:
+            op=sock.recv(1)
+            if not op or op==b'\\x08': break
+            if op in (b'\\x01',b'\\x02',b'\\x03'):
+                remaining=8
+                while remaining:
+                    data=sock.recv(remaining)
+                    if not data: sys.exit(4)
+                    remaining-=len(data)
+        with open(root+'/lifetime','a') as log: log.write('close\\n')
+        sock.close()
+        """.write(to: fakePhone, atomically: true, encoding: .utf8)
         try """
         #!/bin/sh
         cd "$(dirname "$0")"
         if [ "$1" = "list" ]; then
             echo "DEMO12345 USB Connected"
         else
+            if [ "$3" = "file" ]; then echo 'File transfer finish'; exit 0; fi
+            if [ "$3" = "rport" ]; then printf '%s' "${5#tcp:}" > port; echo 'Forwardport result:OK'; exit 0; fi
+            if [ "$3" = "fport" ]; then echo 'Remove forward ruler success'; exit 0; fi
+            case "$4" in *'rm -f /data/local/tmp/screenmoor-'*) echo removed; exit 0 ;; esac
             case "$4" in
+                *'uitest start-daemon singleness'*)
+                    set -- $4
+                    while [ "$#" -gt 3 ]; do shift; done
+                    /usr/bin/python3 './fake-phone.py' "$(cat port)" "$2" '.' >/dev/null 2>&1 &
+                    exit 0 ;;
                 *DisplayManagerService*) echo 'Bounds<L,T,W,H>: 0, 0, 160, 96' ;;
                 *'-w 17'*) echo 'WinId: 17'; echo "isPrivacyMode: $(cat covered)" ;;
                 *WindowManagerService*) echo 'Focus window: 17'; echo 'com.demo 1 2 17 4 5 6 7' ;;
@@ -106,24 +159,7 @@ struct NativeMirrorSessionTest {
             esac
         fi
         """.write(to: hdc, atomically: true, encoding: .utf8)
-        try """
-        #!/bin/sh
-        [ "$1" = "--mirror-sdk" ] || exit 2
-        cd "$(dirname "$0")"
-        read -r config || exit 3
-        echo open >> lifetime
-        cat frame
-        while read -r command; do
-          case "$command" in *close*) break ;; esac
-        done
-        echo close >> lifetime
-        """.write(to: sdk, atomically: true, encoding: .utf8)
-        for tool in [hdc, sdk] {
-            try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: tool.path)
-        }
-        let bytes = NativeMirrorVideoTest.landscape + NativeMirrorVideoTest.pps + NativeMirrorVideoTest.wide
-        let length = withUnsafeBytes(of: UInt32(bytes.count).bigEndian) { Data($0) }
-        try (Data([2,0,0,0,0,1]) + length + bytes).write(to: root.appendingPathComponent("frame"))
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: hdc.path)
         let covered = root.appendingPathComponent("covered")
         try Data("true".utf8).write(to: covered)
         let child = Process(), input = Pipe(), output = Pipe()

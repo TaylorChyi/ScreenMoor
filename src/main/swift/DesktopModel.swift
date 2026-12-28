@@ -407,7 +407,7 @@ struct TransferReceipt: Decodable {
 }
 
 // Keep decoded values on the UI side of the pipe so a revisit doesn't even
-// have to wait for the Java worker or JSON decoding. Share outstanding reads.
+// have to wait for the device worker or JSON decoding. Share outstanding reads.
 @MainActor
 final class BrowserIndex<Item> {
     private struct Snapshot {

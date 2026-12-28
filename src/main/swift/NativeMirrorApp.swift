@@ -44,7 +44,8 @@ private final class MirrorDelegate: NSObject, NSApplicationDelegate {
         guard command.op == "open", let serial = command.serial, let path = command.hdc, path.first == "/",
               let binary = Bundle.main.executableURL,
               let device = try? NativeMirrorDevice(serial: serial, hdc: URL(fileURLWithPath: path),
-                  sdk: binary.deletingLastPathComponent().appendingPathComponent("ScreenMoorCore"))
+                  extensionURL: binary.deletingLastPathComponent().deletingLastPathComponent()
+                      .appendingPathComponent("Resources/ScreenMoorCapture.so"))
         else { finish(); return }
 
         let english = command.english == true

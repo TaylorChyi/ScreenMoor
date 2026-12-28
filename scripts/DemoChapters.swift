@@ -82,7 +82,7 @@ extension Promo {
                   english ? [("Connect","over USB."),("Unlock","your phone."),("Your screen","is live.")] :
                             [("连接手机","插上数据线"),("解锁手机","允许调试"),("连接成功","自动投屏")],
                   ["USB",localized("首次连接","Allow USB debugging"),localized("手机画面已显示","Mirroring on Mac")][scene])
-            detail(scene == 2 ? mirroring : desktop[scene],CGRect(x:218,y:45,width:832,height:221),
+            detail(scene == 2 ? mirroring : desktop[scene],CGRect(x:218,y:scene == 0 ? 268 : 0,width:832,height:260),
                    x:321,y:120,width:600)
             if t>=2 {
                 let x=715+260*(1-step(t,2,0.5))
@@ -92,22 +92,22 @@ extension Promo {
             title(localized("投屏反控","Screen mirroring"),
                   english ? [("Click the","text field."),("Type on","your Mac."),("Turn the","phone sideways.")] :
                             [("点一下","手机输入框"),("用 Mac 键盘","输入文字"),("转到横屏","打开更多")],
-                  [localized("鼠标点选","Click to focus"),localized("周六见！","See you Saturday!"),localized("底栏随画面旋转","Controls stay in reach")][scene])
+                  [localized("鼠标点选","Click to focus"),localized("周六见！","See you Saturday!"),localized("工具栏随画面旋转","Controls stay in reach")][scene])
             if scene<2 {
                 let screen=scene==0 ? ready : typed
-                display(screen,x:532,y:20,width:216,time:t,typing:true)
+                display(screen,x:532,y:20,width:216,time:t)
                 let pull=step(t,0.22,0.32)-step(t,3.52,0.38)
                 if pull>0 {
-                    detail(screen,CGRect(x:42,y:534,width:326,height:54),x:376,y:282+145*(1-pull),width:513,
+                    detail(screen,CGRect(x:42,y:534,width:326,height:49),x:376,y:282+145*(1-pull),width:513,
                            canvas:CGSize(width:410,height:660),radius:14)
                     cue(486,324,1.49)
                 }
             } else {
-                display(wide,x:359,y:18,width:545,time:t,landscape:true)
+                display(wide,x:359,y:18,width:545,time:t)
                 let opacity=step(t,4.62,0.18)
-                controls.draw(in:CGRect(x:718,y:125,width:176,height:176*controls.size.height/controls.size.width),
+                controls.draw(in:CGRect(x:676,y:88,width:164,height:164*controls.size.height/controls.size.width),
                               from:.zero,operation:.sourceOver,fraction:opacity,respectFlipped:true,hints:nil)
-                cue(882,377,4.19,color:.white)
+                cue(767,63,4.19,color:.white)
             }
         case .photos:
             title(localized("手机图库","Phone gallery"),
@@ -116,6 +116,7 @@ extension Promo {
                   ["⌘ 2",localized("导出所选项目","Export selection"),localized("已开启自动导入","Auto-import enabled")][scene])
             detail(scene == 2 ? desktop[3] : gallery[scene], galleryArea,
                    x:320,y:100,width:606)
+            if scene == 2 { importResult(desktop[3]) }
             cue(404,220,1.52)
             cue(english ? 862 : 875,124,3.2,color:.white)
         case .files:
@@ -124,7 +125,7 @@ extension Promo {
                             [("把文稿","发到手机"),("在手机文件里","选中文稿"),("保存一份","到 Mac")],
                   [localized("发到手机","Send to phone"),"Trip.pdf",localized("存到 Mac","Save to Mac")][scene])
             let state=t<1.5 ? 0 : t<2.8 ? 1 : t<4.5 ? 2 : 3
-            detail(documents[state],CGRect(x:220,y:46,width:832,height:280),x:312,y:70,width:620)
+            detail(documents[state],CGRect(x:220,y:0,width:832,height:280),x:312,y:70,width:620)
             if state != 0 {
                 let y=302+(1-step(t,state==3 ? 4.5 : 1.5,0.32))*20
                 detail(documents[state==3 ? 3 : 1],CGRect(x:220,y:680,width:832,height:36),x:312,y:y,width:620,radius:9)
@@ -139,23 +140,28 @@ extension Promo {
                   [localized("3 张照片和 1 个视频","3 photos and 1 video"),localized("同一台手机","Same phone"),localized("已有 4 项","4 already in Photos")][scene])
             let source=[desktop[3],desktop[1],duplicate][scene]
             detail(source,galleryArea,x:312,y:96+(1-step(u,0,0.32))*14,width:620)
+            if scene != 1 { importResult(source) }
         case .credits:
             title(localized("开源致谢","Open source"),
                   english ? [("Open the","More menu."),("Choose","About."),("Thank you,","taxiao213.")] :
                             [("打开投屏","点「更多」"),("选择","关于应用"),("感谢他晓","开源分享")],
                   ["ScreenMoor",localized("关于 ScreenMoor","About ScreenMoor"),"taxiao213 / uniscrcpy"][scene])
             display(scene==2 ? about : phone,x:514,y:21,width:216,time:t)
-            cue(715,381,1.47,color:.white)
+            cue(709,50,1.47,color:.white)
             if scene==1 {
-                menu.draw(in:CGRect(x:640,y:86,width:217,height:217*menu.size.height/menu.size.width),
+                menu.draw(in:CGRect(x:640,y:68,width:184,height:184*menu.size.height/menu.size.width),
                           from:.zero,operation:.sourceOver,fraction:step(u,0,0.22),respectFlipped:true,hints:nil)
-                cue(727,259,3.45,color:.white)
+                cue(702,328,3.45,color:.white)
             } else if scene==2 {
-                detail(about,CGRect(x:38,y:598,width:334,height:30),x:354,y:322+(1-step(u,0,0.3))*72,width:540,
+                detail(about,CGRect(x:38,y:603,width:334,height:21),x:354,y:322+(1-step(u,0,0.3))*72,width:540,
                        canvas:CGSize(width:410,height:660),radius:12)
             }
         }
         context.flushGraphics()
         return b
+    }
+
+    private static func importResult(_ workspace: NSImage) {
+        detail(workspace, CGRect(x:222,y:662,width:829,height:54), x:312,y:323,width:620,radius:10)
     }
 }

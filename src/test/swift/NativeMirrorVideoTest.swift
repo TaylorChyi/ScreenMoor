@@ -1,4 +1,7 @@
 import Foundation
+import CoreGraphics
+import ImageIO
+import UniformTypeIdentifiers
 
 #if !SESSION_TEST
 @main
@@ -44,7 +47,51 @@ struct NativeMirrorVideoTest {
             catch { fatalError("wrong error: \(error)") }
         }
         testPlayout()
-        print("NativeMirrorVideoTest PASS: true VT decode, reset, 160×96→96×160, bounded playout")
+        testImagePlayout()
+        print("NativeMirrorVideoTest PASS: VT decode, reset, rotation, bounded H.264/JPEG/PNG playout")
+    }
+
+    @MainActor static func testImagePlayout() {
+        let requests = Counter()
+        var frames: [(Int, Int, String, Int)] = []
+        let pump = NativeMirrorPlayout(onFrame: { image, backend, _, dropped in
+            frames.append((image.width, image.height, backend, dropped))
+        }, onKeyframe: { requests.increment() })
+        let jpeg = image(width: 32, height: 24, type: .jpeg)
+        let png = image(width: 24, height: 32, type: .png)
+        pump.push(jpeg)
+        awaitUntil { frames.contains { $0.0 == 32 && $0.1 == 24 && $0.2 == "ImageIO-JPEG" } }
+        for _ in 0..<500 { pump.push(jpeg) }
+        pump.push(png)
+        awaitUntil { frames.contains { $0.0 == 24 && $0.1 == 32 && $0.2 == "ImageIO-PNG" } }
+        precondition(frames.last!.3 > 0)
+        precondition(requests.value == 0, "independent images must not request IDR")
+        let before = frames.count
+        pump.close()
+        pump.push(jpeg)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        precondition(frames.count == before)
+        let fresh = NativeMirrorPlayout(onFrame: { image, backend, _, _ in
+            frames.append((image.width, image.height, backend, 0))
+        }, onKeyframe: { requests.increment() })
+        fresh.push(jpeg)
+        awaitUntil { frames.count > before }
+        fresh.close()
+        precondition(requests.value == 0)
+    }
+
+    static func image(width: Int, height: Int, type: UTType) -> Data {
+        let colour = CGColorSpaceCreateDeviceRGB()
+        let context = CGContext(data: nil, width: width, height: height,
+                                bitsPerComponent: 8, bytesPerRow: 0, space: colour,
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        context.setFillColor(CGColor(red: 0.3, green: 0.5, blue: 0.7, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        let output = NSMutableData()
+        let destination = CGImageDestinationCreateWithData(output, type.identifier as CFString, 1, nil)!
+        CGImageDestinationAddImage(destination, context.makeImage()!, nil)
+        precondition(CGImageDestinationFinalize(destination))
+        return output as Data
     }
 
     @MainActor static func testPlayout() {

@@ -21,17 +21,17 @@ ROOT = Path(__file__).resolve().parent.parent
 TARGET = ROOT / "target"
 REQUIRED = {
     "CONTRIBUTING.md", ".github/workflows/screenmoor-checks.yml",
-    "src/sdk/ScreenMoorSDK.java", "src/test/sdk/ScreenMoorSDKTest.java",
-    "scripts/build-mirror-sdk.sh", "scripts/check-backend-package.py",
+    "src/capture/ScreenMoorCapture.c", "src/test/capture/ScreenMoorCaptureTest.c",
+    "scripts/build-capture.sh", "scripts/check-backend-package.py",
     *(f"src/main/swift/Backend{part}.swift" for part in
       ("Core", "Types", "Channel", "Workspace", "Jobs", "Mirror", "Socket", "MCP",
        "Device", "Metrics", "Files", "Transfers", "MTP", "Gallery", "Photos")),
     *(f"src/test/swift/Backend{part}Test.swift" for part in
       ("Device", "Metrics", "MTP", "Files", "Photos", "MCP", "Workspace")),
     *(f"src/main/swift/NativeMirror{part}.swift" for part in
-      ("App", "Session", "Device", "Input", "Gestures", "Overlay", "Window", "Playout", "Video")),
+      ("App", "Session", "Device", "Transport", "Control", "Fallback", "Input", "Gestures", "Overlay", "Window", "Playout", "Video")),
     *(f"src/test/swift/NativeMirror{part}Test.swift" for part in
-      ("Session", "Device", "Input", "Gestures", "Overlay", "Window", "Video")),
+      ("Session", "Device", "Control", "Fallback", "Input", "Gestures", "Overlay", "Window", "Video")),
     "scripts/workspace-sources.sh", "scripts/test-source-export.py",
     "scripts/build-puralink.sh", "scripts/install-puralink.sh", "scripts/puralink-watch-test.sh",
     ".gitignore", "README.md", "README.en.md", "LICENSE", "THIRD-PARTY-NOTICES.md",
@@ -39,7 +39,8 @@ REQUIRED = {
     "src/main/swift/ScreenMoorMark.swift",
     "scripts/WorkspaceCapture.swift", "scripts/MirrorCapture.swift", "scripts/MakePromo.swift",
     "scripts/render-media.sh", "scripts/export-screenmoor-source.py", "scripts/capture-workspace.sh",
-    "scripts/workspace-demo.py", "scripts/DemoChapters.swift", "scripts/USBCat.swift", "scripts/RoundDemo.java",
+    "scripts/workspace-demo.py", "scripts/DemoChapters.swift", "scripts/USBCat.swift",
+    "scripts/RoundDemo.swift", "scripts/HelpCapture.swift",
 }
 MEDIA = {"screenmoor-zh.png", "usb-cat.png", "usb-cat-loop.gif", "screenmoor.gif", "workspace.png", "mirror.png", "workspace-dark.png", "screenmoor-social.png", "screenmoor-en.gif", "workspace-en.png", "workspace-dark-en.png", "mirror-en.png"}
 MEDIA.update(f"demo-{key}-{lang}.gif" for key in ("start", "mirror", "photos", "files", "help", "faq", "credits") for lang in ("zh", "en"))
@@ -49,10 +50,11 @@ MEDIA.update(f"nav-{key}-{lang}.svg" for key in ("mirror", "photos", "files", "l
 SCRIPTS = {
     "build-puralink.sh", "check-puralink-mcp.py", "install-puralink-watch.sh",
     "install-puralink.sh", "puralink-watch-test.sh", "puralink-watch.sh",
-    "screenmoor-icon.swift", "WorkspaceCapture.swift", "MirrorCapture.swift", "RoundDemo.java",
+    "screenmoor-icon.swift", "WorkspaceCapture.swift", "MirrorCapture.swift",
+    "RoundDemo.swift", "HelpCapture.swift", "build-capture.sh",
     "MakePromo.swift", "render-media.sh", "export-screenmoor-source.py", "capture-workspace.sh", "workspace-demo.py", "DemoChapters.swift", "USBCat.swift",
 }
-TEXT_EXTENSIONS = {".java", ".swift", ".xml", ".properties", ".md", ".svg", ".txt", ".py", ".sh", ".css", ".yml"}
+TEXT_EXTENSIONS = {".c", ".swift", ".md", ".svg", ".txt", ".py", ".sh", ".yml"}
 PRIVATE_PATTERNS = {
     "absolute workstation path": re.compile(rb"/(?:Users|Volumes|private/var)/[A-Za-z0-9_. -]+"),
     "device serial": re.compile(rb"\b7EQ[A-Za-z0-9]{8,}\b"),

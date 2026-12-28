@@ -19,8 +19,12 @@ struct NativeMirrorWindowTest {
                     state: "protected", size: CGSize(width: 320, height: 680), output: output)
         try capture(name: "zh-mini", dark: true, english: false,
                     state: "mini", size: CGSize(width: 320, height: 680), output: output)
+        try capture(name: "zh-compatibility", dark: true, english: false,
+                    state: "snapshot", size: CGSize(width: 320, height: 680), output: output)
+        try capture(name: "en-compatibility", dark: false, english: true,
+                    state: "snapshot", size: CGSize(width: 680, height: 320), output: output)
         try formFactorTransitions(output: output)
-        print("NativeMirrorWindowTest passed, 5 offscreen AppKit captures and form-factor transitions")
+        print("NativeMirrorWindowTest passed, 7 offscreen AppKit captures and form-factor transitions")
     }
 
     private static func checkTextComposer() {
@@ -102,6 +106,7 @@ struct NativeMirrorWindowTest {
             mirror.present(image)
             precondition(!mirror.surface.blocked)
         }
+        if state == "snapshot" { mirror.overlay.showCompatibility() }
         if state == "mini" {
             // Test the same action as the toolbar without sending UI events.
             mirror.setVideoSize(width: Int(size.width), height: Int(size.height))

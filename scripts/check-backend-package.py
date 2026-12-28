@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Audit a finished local installation, including the isolated capture runtime."""
+"""Audit the self-contained native macOS bundle before installation."""
 from pathlib import Path
 import hashlib
 import plistlib
+import struct
 import subprocess
 import sys
-import zipfile
 
 
 def require(ok, message):
@@ -13,21 +13,69 @@ def require(ok, message):
         raise SystemExit(message)
 
 
+def exported_elf_symbols(data):
+    """Read defined dynamic symbols from a little-endian ELF64 shared object."""
+    require(len(data) >= 64 and data[:6] == b"\x7fELF\x02\x01" and
+            struct.unpack_from("<HH", data, 16) == (3, 183),
+            "Capture extension must be an arm64 ELF64 shared object")
+    sections_at = struct.unpack_from("<Q", data, 40)[0]
+    entry_size, count = struct.unpack_from("<HH", data, 58)
+    require(entry_size >= 64 and 0 < count < 256 and
+            sections_at <= len(data) and count * entry_size <= len(data) - sections_at,
+            "Invalid capture extension section table")
+    sections = []
+    for index in range(count):
+        at = sections_at + index * entry_size
+        kind, link = struct.unpack_from("<I", data, at + 4)[0], struct.unpack_from("<I", data, at + 40)[0]
+        offset, size = struct.unpack_from("<QQ", data, at + 24)
+        require(offset <= len(data) and size <= len(data) - offset,
+                "Invalid capture extension section bounds")
+        sections.append((kind, link, offset, size, struct.unpack_from("<Q", data, at + 56)[0]))
+    symbols = set()
+    for kind, link, offset, size, stride in sections:
+        if kind != 11:  # SHT_DYNSYM
+            continue
+        require(link < count and stride >= 24 and size % stride == 0,
+                "Invalid capture extension symbols")
+        strings = sections[link]
+        require(strings[0] == 3, "Invalid capture extension string table")
+        blob = data[strings[2]:strings[2] + strings[3]]
+        for at in range(offset, offset + size, stride):
+            name, = struct.unpack_from("<I", data, at)
+            defined, = struct.unpack_from("<H", data, at + 6)
+            if defined and name < len(blob):
+                end = blob.find(b"\0", name)
+                if end >= 0:
+                    symbols.add(blob[name:end].decode("ascii", "replace"))
+    return symbols
+
+
 def audit(app):
     contents = app / "Contents"
     core = contents / "Helpers/ScreenMoor Mirror.app/Contents"
-    sdk = core / "Resources/MirrorSDK"
-    vendor = sdk / "lib/hosScrcpy-1.0.20-beta.jar"
-    archives = set(contents.rglob("*.jar"))
-    # Some JDKs include a filesystem provider as part of jlink's runtime image.
-    require(vendor in archives and archives <= {vendor, sdk / "runtime/lib/jrt-fs.jar"}, "Unexpected Java archive in application")
-    with zipfile.ZipFile(vendor) as archive:
-        require(all(not name.startswith("com/uniscrcpy/") for name in archive.namelist()),
-                "Unexpected implementation in vendor component")
-    compiled = list(contents.rglob("*.class"))
-    require(compiled and all(path.parent == sdk / "classes/screenmoor/sdk" and
-            (path.name == "ScreenMoorSDK.class" or path.name.startswith("ScreenMoorSDK$"))
-            for path in compiled), "Unexpected JVM classes in application")
+    capture = core / "Resources/ScreenMoorCapture.so"
+    require(capture.is_file() and not capture.is_symlink() and capture.stat().st_size <= 32 * 1024 * 1024,
+            "Missing or oversized capture extension")
+    symbols = exported_elf_symbols(capture.read_bytes())
+    require({"UiTestExtension_OnInit", "UiTestExtension_OnRun"} <= symbols,
+            "Capture extension is missing its UiTest entry points")
+    for path in contents.rglob("*"):
+        if not path.is_file():
+            continue
+        relative = path.relative_to(contents)
+        name = path.name.lower()
+        parts = {part.lower() for part in relative.parts}
+        require(name.endswith(".so") is False or path == capture,
+                f"Unexpected shared object: {relative}")
+        require(not (name.endswith((".jar", ".class", ".jmod", ".java")) or
+                     name in {"libjvm.dylib", "libjli.dylib", "libjava.dylib", "libzip.dylib",
+                              "libnet.dylib", "libnio.dylib", "libverify.dylib", "jspawnhelper",
+                              "jimage", "keytool"} or
+                     "mirrorsdk" in parts or "runtime" in parts),
+                f"Unexpected JVM component: {relative}")
+        if path != capture and path.stat().st_size >= 4:
+            with path.open("rb") as stream:
+                require(stream.read(4) != b"\x7fELF", f"Unexpected ELF file: {relative}")
     for required in ("LICENSE", "THIRD-PARTY-NOTICES.md", "hdc/mac-arm64/hdc", "hdc/mac-arm64/libusb_shared.dylib"):
         require((contents / "Resources" / required).is_file(), f"Missing resource: {required}")
     info = plistlib.loads((contents / "Info.plist").read_bytes())
@@ -39,12 +87,9 @@ def audit(app):
                        contents / "Helpers/USBWatch"]:
         deps = subprocess.check_output(["xcrun", "otool", "-L", str(executable)], text=True)
         require("libswiftCore" in deps and not any(lib in deps for lib in
-                ("libjvm", "libjli", "libavcodec", "libMirrorVideo", "libMirrorDock")), "Unexpected native dependencies")
-    # The SDK should report a single protocol error for an invalid command without contacting HDC.
-    result = subprocess.run([str(core / "MacOS/ScreenMoorCore"), "--mirror-sdk"],
-                            input=b'{}\n', capture_output=True, timeout=12)
-    require(result.returncode == 0 and result.stdout == bytes([3, 0, 0, 0, 0]), "SDK protocol check failed")
-    print("Native workspace, MCP, mirror, Photos and watcher verified. One isolated SDK archive.")
+                ("libjvm", "libjli", "libavcodec", "libMirrorVideo", "libMirrorDock")),
+                "Unexpected native dependencies")
+    print("Native workspace, MCP, mirror, Photos, watcher and arm64 capture extension verified.")
 
 
 if __name__ == "__main__":

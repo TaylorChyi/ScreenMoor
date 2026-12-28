@@ -3,16 +3,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/workspace-sources.sh
-local_jdk="$PWD/toolchain/jdk-26.0.2.1+1/Contents/Home"
-if [[ ! -x "$local_jdk/bin/javac" ]]; then local_jdk="${JAVA_HOME:-}"; fi
-export JAVA_HOME="${PURALINK_JAVA_HOME:-$local_jdk}"
-[[ -x "$JAVA_HOME/bin/javac" ]] || { echo '请设置 JAVA_HOME 指向 JDK 26' >&2; exit 2; }
-"$JAVA_HOME/bin/javac" -version
-export PATH="$JAVA_HOME/bin:/opt/homebrew/bin:$PATH"
 case "${1:-install}" in
   check)
     mkdir -p target
-    /bin/bash scripts/build-mirror-sdk.sh check
+    /bin/bash scripts/build-capture.sh check
     /bin/bash scripts/puralink-watch-test.sh
     /usr/bin/xcrun swiftc -swift-version 6 -D PHOTOS_PROTOCOL_TEST src/main/swift/PuraPhotos.swift src/main/swift/SizeIndex.swift -o target/check-photo-manifest
     [[ "$(printf '%s\n' '[{"name":"sample.jpg","size":3}]' | target/check-photo-manifest)" == "manifest 1 1 false" ]]
@@ -25,7 +19,9 @@ case "${1:-install}" in
         xcrun swiftc -swift-version 6 -whole-module-optimization -parse-as-library -D MIRROR_TEST "$@" "src/test/swift/NativeMirror${name}Test.swift" -o "target/check-mirror-$name"
         "target/check-mirror-$name"
     }
-    check_native_mirror Device src/main/swift/NativeMirrorDevice.swift
+    check_native_mirror Device src/main/swift/NativeMirror{Device,Transport,Control,Fallback}.swift
+    check_native_mirror Control src/main/swift/NativeMirrorControl.swift
+    check_native_mirror Fallback src/main/swift/NativeMirrorFallback.swift
     check_native_mirror Input src/main/swift/NativeMirrorInput.swift
     check_native_mirror Gestures src/main/swift/NativeMirror{Input,Gestures}.swift
     check_native_mirror Overlay src/main/swift/NativeMirrorOverlay.swift

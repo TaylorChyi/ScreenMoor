@@ -7,7 +7,7 @@
 - **投屏中断授权**　定位问题、修改、测试或更新 ScreenMoor 时，已获长期授权直接结束本应用的投屏。无需预查投屏状态、等待投屏结束或再次征求确认。优先调用 `pura_window` 的 `stop`，必要时可提权强制结束投屏。检查和构建通过后直接原位更新、静默重启并验证。仍须保护文件传输、照片导入、未保存工作和其他应用。
 - Use `origin/main` at [TaylorChyi/ScreenMoor](https://github.com/TaylorChyi/ScreenMoor) for development. Treat `taxiao213/uniscrcpy` as read-only. The original checkout includes local files and vendor binaries. Keep its Git history separate from this source repository. 日常提交和推送使用自有仓库，上游仅供参考。原开发历史、真机资料和厂商组件仅留在本机。
 - This is an independent open source Mac app derived from taxiao213/uniscrcpy [revision 850da23](https://github.com/taxiao213/uniscrcpy/tree/850da232bde10332403071f3490d6f0f25acb160). Keep `LICENSE` and `THIRD-PARTY-NOTICES.md` with distributions. 本项目独立维护，保留上游许可和第三方声明。
-- Swift handles workspace and mirror sessions, HDC, MTP, gallery indexing, PhotoKit and stdio MCP. Only the capture SDK needs a separate JVM. 主要入口见 `src/main/swift/Backend*.swift`、`src/main/swift/NativeMirror*.swift`、`src/sdk/ScreenMoorSDK.java`、`scripts/`。
+- Swift handles workspace and mirror sessions, HDC, MTP, gallery indexing, PhotoKit and stdio MCP. The phone extension is compiled from C. 主要入口见 `src/main/swift/Backend*.swift`、`src/main/swift/NativeMirror*.swift`、`src/capture/ScreenMoorCapture.c`、`scripts/`。
 - Keep changes within the requested scope. Preserve user media, import receipts, unrelated working files and staged changes. Do not publish bundled Huawei components. 修改前核对仓库状态、相关源码和脚本，只提交自己验证的文件。
 - Distinguish source review, isolated tests, a successful build, local installation, the first USB frame, a new Photos import and user acceptance. A finished scan is not proof of a new import. 源码、测试、构建、真机和用户验收分别报告。
 - A connected phone can expose private filenames, media metadata and selected originals. Use one authorized USB target and keep private identifiers and contents out of logs. 真机和照片检查应遵守用户授权范围。
@@ -17,32 +17,32 @@
 
 ## 1　准备环境 / Prerequisites
 
-当前构建目标为 Apple Silicon、macOS 27。使用 Xcode 27 的 macOS SDK 和 Swift 编译器、完整 JDK 26（含 jdeps 和 jlink）和 Python 3。在源码根目录运行命令。
+开发和离屏检查使用 Apple Silicon Mac、macOS 27、Xcode 27（Swift 和 Clang）和 Python 3。安装包还需要 OpenHarmony 原生工具链，用于从源码交叉编译手机端 arm64 扩展。无需 JDK 或 Maven。在源码根目录运行下列命令。
 
-Use an Apple Silicon Mac running macOS 27, the Xcode 27 macOS SDK and Swift toolchain, a full JDK 26 with jdeps and jlink, and Python 3. Run commands from the source root.
+Use Apple Silicon, macOS 27, Xcode 27 with Swift and Clang, and Python 3 for development. Packaging also requires the OpenHarmony native toolchain to cross-compile the arm64 phone extension. No JDK or Maven is required. Run these commands at the repository root.
 
 ```sh
-export JAVA_HOME="$(/usr/libexec/java_home -v 26)"
-export PATH="$JAVA_HOME/bin:$PATH"
 xcrun --sdk macosx --show-sdk-version
-java -version
-jlink --version
 scripts/install-puralink.sh check
 ```
 
-`check` 离屏验证 Swift 工作台、投屏、USB 监听、设备通信、文件与图库、照片同步、MCP 和独立的投屏 SDK 桥。使用合成设备和临时目录，无需厂商组件。不会安装应用，也不能证明真机连接或照片导入成功。
+`check` 离屏验证 Swift 工作台、投屏、USB 监听、设备通信、文件与图库、照片同步、MCP 和 C 采集扩展。使用合成设备和临时目录，无需厂商组件。不会安装应用，也不能证明真机连接或照片导入成功。
 
-The checks run offscreen using simulated devices and temporary directories. They test the workspace, USB watcher, mirror, Swift services and isolated SDK bridge without requiring Huawei binaries or installing the app. Test physical connections and Photos imports separately.
+The offscreen checks exercise the workspace, USB watcher, mirror, Swift services and C capture extension using simulated devices and temporary directories. They require no vendor binaries or installation. Verify physical connections and Photos imports separately.
 
 ### 2.0 原生服务 / Native services
 
-`ScreenMoorCore --desktop` 通过私有管道与工作台通信。USB 事件来自 IOKit，HDC 负责设备命令，MTP 只读取匹配手机的公共文件。`--mcp` 直接启动 Swift 标准输入输出服务。图库扫描与导入分开，沿用原有导入回执和系统图库配置。只有投屏采集需要启动 `--mirror-sdk` 子进程，通过独立的 JDK 桥调用厂商 JAR。原 JavaFX 启动开关已退役。
+`ScreenMoorCore --desktop` 通过私有管道与工作台通信。USB 事件来自 IOKit，HDC 负责设备命令，MTP 只读取匹配手机的公共文件。`--mcp` 直接启动 Swift 标准输入输出服务。图库扫描与导入分开，沿用原有导入回执和系统图库配置。
 
-`ScreenMoorCore` runs the workspace service and MCP in Swift. It handles device selection, file and gallery requests, session state and the existing import receipts. The AppKit mirror uses VideoToolbox for H.264 decoding and Metal-backed Core Image for scaling and colour conversion. Inspect `activity.mirrorEngine`, `videoBackend`, `decodedFrames` and `droppedFrames` during a live mirror. VideoToolbox supports hardware and software decoding. Only the SDK subprocess uses the bundled Java runtime.
+`ScreenMoorCore` runs the workspace service and MCP in Swift. It handles device selection, file and gallery requests, session state and the existing import receipts. The AppKit mirror decodes independent JPEG frames with ImageIO and retains VideoToolbox for H.264. Core Image rotates the Mac view when device rotation is unavailable.
 
-构建时 `scripts/check-backend-package.py` 核对原生可执行文件、运行时边界、许可、设备组件和 SDK 管道。现有演示素材包含旧版窗口，重新渲染时使用 AppKit。核实源码、测试、资源、构建输入和安装包的来源后再考虑调整署名，保留适用的许可和第三方声明。
+投屏先尝试通过 HDC 传入临时扩展，使用 [OpenHarmony UiTest C 接口](https://github.com/openharmony/testfwk_arkxtest/blob/master/uitest/addon/extension_c_api.h)获取连续画面和逐点触摸。用户无需安装手机应用。扩展只连接本机回环端口，握手成功后删除扩展文件。设备若拒绝加载，兼容模式用 `snapshot_display` 逐帧读取。每次在手机调试临时目录中短暂写入一张 JPEG，传输前移除文件名，不进入相册。Mac 只在内存里解码，用户主动截图时才会保存。画面静止时减少请求。拖动在松手后执行，旋转可能仅影响 Mac 画面。轮询隐私状态有延迟，请在打开敏感内容前结束投屏。
 
-The package audit checks native executables, device components, notices and the SDK pipe. Existing demo media include the earlier mirror. The renderer now uses AppKit. Keep upstream attribution pending a provenance review covering source, tests, resources, build inputs and the installed app. Preserve applicable licence notices.
+The temporary UiTest extension streams frames and accepts individual touch events over a session-specific USB reverse connection. ScreenMoor removes the extension after connecting. If the phone rejects it, snapshot mode reads one JPEG at a time from a private temporary directory on the phone. It unlinks the image before transfer and keeps frames in Mac memory unless you explicitly save a screenshot. Static screens reduce polling. Drags take effect on release and rotation may affect only the Mac view. Stop mirroring before opening sensitive content. Privacy checks can lag.
+
+`scripts/check-backend-package.py` 检查原生可执行文件、许可、USB 依赖和扩展入口，拒绝 Java 运行时和多余的设备库。通过 `activity.videoBackend` 区分连续采集和兼容模式，后者标为 `ImageIO-JPEG-Snapshot`。保留适用的许可和第三方声明，核实来源与真机功能后再调整署名。
+
+The bundle audit verifies native executables, notices, USB components and extension entry points. It rejects JVM components and extra device libraries. Check `activity.videoBackend` for `ImageIO-JPEG-Snapshot` in compatibility mode and use `decodedFrames` and `droppedFrames` to measure playback. Retain attribution pending provenance and device checks.
 
 逐项复验 USB 自动接入和重连、锁屏和隐私保护、横竖屏和小窗、键鼠与剪贴板、截图和拖放、文件与图库、照片导入和去重、双语与主题、MCP。分别记录离屏测试和真机结果。
 
@@ -64,7 +64,7 @@ python3 scripts/export-screenmoor-source.py
 
 ## 2　补齐设备依赖 / Device components
 
-请从你有权使用的工具链取得匹配版本，把以下三个文件放到指定位置。组件来源和许可见[第三方说明](THIRD-PARTY-NOTICES.md)。本项目不提供这些文件或含这些组件的应用下载。
+请从你有权使用的工具链取得匹配版本，把以下两个文件放到指定位置。组件来源和许可见[第三方说明](THIRD-PARTY-NOTICES.md)。本项目不提供这些文件或含这些组件的应用下载。
 
 Supply these files from a compatible toolchain you are authorized to use. They are excluded from the source package. Consult the [component notices](THIRD-PARTY-NOTICES.md) before building or distributing anything.
 
@@ -72,7 +72,10 @@ Supply these files from a compatible toolchain you are authorized to use. They a
 | --- | --- |
 | HarmonyOS Device Connector for macOS arm64 | `src/main/resources/hdc/mac-arm64/hdc` |
 | Matching libusb | `src/main/resources/hdc/mac-arm64/libusb_shared.dylib` |
-| hosScrcpy 1.0.20-beta | `src/main/resources/lib/hosScrcpy-1.0.20-beta.jar` |
+
+构建脚本查找 DevEco Studio 的 `Contents/sdk/default/openharmony/native`。可用 `SCREENMOOR_OHOS_NATIVE` 指定包含 `llvm` 与 `sysroot` 的目录。如需设备认可的二进制签名，可设置 `SCREENMOOR_CAPTURE_SIGNER` 为本地签名工具的绝对路径，接收输入和输出文件路径两个参数。签名资料仅留本机。签名成功不保证手机允许加载。
+
+The build looks for the native SDK in DevEco Studio. Set `SCREENMOOR_OHOS_NATIVE` to its directory containing `llvm` and `sysroot` if necessary. If you have an authorised signing tool, set `SCREENMOOR_CAPTURE_SIGNER` to its absolute path. It receives the input and output paths as separate arguments. Keep signing material local. The phone decides which extensions it accepts.
 
 ## 3　安装与接入 / Install and connect
 
@@ -193,7 +196,7 @@ Use a folder relative to the phone’s public `Docs` directory, or an empty stri
 
 With the build tools above and FFmpeg including libx264 and prores_ks, run `scripts/render-media.sh`. It renders the SwiftUI workspace and AppKit mirror offscreen with sample data. Use the lower-left sidebar controls to change the language and theme. The script does not capture your desktop, phone or photo library.
 
-- **中英文演示 / Chinese and English demos**　`docs/media/` 包含截图、12 秒概览和每种语言各六段分章 GIF。两版无声视频分别为 `marketing/ScreenMoor-X.mp4` 和 `marketing/ScreenMoor-X-en.mp4`。只修改合成时可加 `--compose-only` 复用上次的离屏画面。
-  Stills, overview GIFs and six chapter GIFs per language go to `docs/media/`. The 12-second silent videos go to `marketing/`. Use `--compose-only` to reuse the last captures after changing the composition.
+- **中英文演示 / Chinese and English demos**　`docs/media/` 包含截图、12 秒概览和每种语言各七段分章 GIF。两版无声视频分别为 `marketing/ScreenMoor-X.mp4` 和 `marketing/ScreenMoor-X-en.mp4`。只修改合成时可加 `--compose-only` 复用上次的离屏画面。
+  Stills, overview GIFs and seven chapter GIFs per language go to `docs/media/`. The 12-second silent videos go to `marketing/`. Use `--compose-only` to reuse the last captures after changing the composition.
 - **黑猫动画 / USB Cat**　用 `--cat-only` 单独导出三秒循环动画。编辑 `scripts/USBCat.swift` 后检查首尾姿态，实际编码时省略重复的末帧。
   Run with `--cat-only` for the three-second loop in `docs/media/usb-cat-loop.gif`, `target/ScreenMoor-Cat.mp4` and `target/ScreenMoor-Cat-Alpha.mov`. The renderer compares the boundary poses and omits the duplicate end frame.

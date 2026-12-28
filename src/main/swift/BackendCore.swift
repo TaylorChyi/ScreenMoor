@@ -19,13 +19,6 @@ enum BackendCore {
             BackendWorkspace(paths: paths, nativeUSB: arguments[1] == "--desktop").run()
         case "--mcp":
             BackendMCP.serve(hdc: paths.hdc, app: app)
-        case "--mirror-sdk":
-            // The only entry point which needs the vendor's JVM. Replace this
-            // process so closing the SDK pipe always reaches the capture worker.
-            let path = mirror.appendingPathComponent("Resources/MirrorSDK/bin/ScreenMoorSDK").path
-            let argv = [strdup(path), strdup("--mirror-sdk"), nil]
-            execv(path, argv)
-            exit(69)
         default: exit(64)
         }
     }

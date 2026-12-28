@@ -9,7 +9,6 @@ import SwiftUI
         precondition(lang == "zh" || lang == "en")
         UserDefaults.standard.register(defaults: ["interfaceLanguage": lang])
         NSApplication.shared.setActivationPolicy(.prohibited)
-        let frontmost = NSWorkspace.shared.frontmostApplication?.processIdentifier
         let output = URL(fileURLWithPath: "target/workspace-frames/\(lang)", isDirectory: true)
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
         let size = NSSize(width: 1056, height: 716)
@@ -37,6 +36,21 @@ import SwiftUI
             model.receive(try JSONEncoder().encode(sample))
             model.page = page
             model.notice = notice
+            if page == .gallery {
+                var previewsReady = false
+                Task { @MainActor in
+                    for asset in DemoData.assets.prefix(4) {
+                        let tile = await model.previews.image(for: asset, edge: PreviewStore.tileEdge)
+                        precondition(tile != nil, "Missing sample thumbnail")
+                    }
+                    previewsReady = true
+                }
+                let deadline = Date(timeIntervalSinceNow: 5)
+                while !previewsReady && Date() < deadline {
+                    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+                }
+                precondition(previewsReady, "Demo previews did not load")
+            }
             let scheme: ColorScheme = dark ? .dark : .light
             let view = NSHostingView(rootView: WorkspaceView(model: model)
                 .environment(\.colorScheme, scheme)
@@ -102,8 +116,8 @@ import SwiftUI
         try render("albums", page: .gallery, connected: true)
         DemoData.openAlbum = DemoData.assets[0].album
         try render("albums-dark", page: .gallery, dark: true, connected: true)
-        precondition(frontmost == NSWorkspace.shared.frontmostApplication?.processIdentifier,
-                     "Capture changed the foreground application")
+        precondition(!NSApp.isActive && !NSApp.windows.contains(where: { $0.isKeyWindow }),
+                     "Capture activated a window")
         print("\(lang): private-data-free SwiftUI frames saved to \(output.path)")
     }
 }

@@ -6,7 +6,7 @@
 
 - [中文 README](README.md) — 使用场景、权限、设备限制和开发来源。
 - [English README](README.en.md) — Product overview, screenshots and privacy boundaries.
-- [Project guide](AGENTS.md#setup) — Apple Silicon, macOS 27, HDC, hosScrcpy, USB detection, Photos and MCP.
+- [Project guide](AGENTS.md#setup) — Apple Silicon, macOS 27, HDC, OpenHarmony native toolchain, USB detection, Photos and MCP.
 - [Contributing](CONTRIBUTING.md) — Project map, offscreen checks, source export and review expectations.
 - [Local MCP tools](AGENTS.md#mcp) — Scope, example arguments and connection checks.
 - [License](LICENSE) and [component notices](THIRD-PARTY-NOTICES.md) — Apache 2.0 source with separate component terms.
@@ -15,7 +15,7 @@
 ## Scope
 
 - ScreenMoor uses the active display on conventional and foldable Huawei phones, including tri-folds. Physical testing covers Pura X. Other form factors have simulated tests. Requires one authorised HDC phone over USB. ADB-only phones are outside scope.
-- Source distribution only. Huawei HDC and hosScrcpy are separate requirements. ScreenMoor is independent of Huawei, Apple and the upstream author.
+- Source distribution only. Supply HDC and matching libusb locally. Phones that reject the streaming extension use slower snapshot capture. ScreenMoor is independent of Huawei, Apple and the upstream author.
 - SwiftUI and AppKit workspace, IOKit watcher, AppKit mirror, Swift device and MCP services, PhotoKit import into the macOS System Photo Library. No propagated deletions. No calendar, reminder or note synchronization.
 - Optional stdio MCP tools are pura_status, pura_window, pura_gallery, pura_export, pura_files, pura_receive, pura_send, pura_create_folder, pura_move and pura_delete. No arbitrary shell, device unlock or frame streaming to the client.
 - Screenshots and video use rendered application views with sample data. They do not measure connection speed or demonstrate model compatibility.
