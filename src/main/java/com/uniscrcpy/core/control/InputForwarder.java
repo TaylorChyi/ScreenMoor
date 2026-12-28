@@ -43,6 +43,8 @@ public final class InputForwarder {
      *  缺失时 frameHook 不跑，mapper 方向停旧值导致点击全错（用户实测 2026-12-02）。 */
     private final java.util.function.Supplier<int[]> geometrySupplier;
 
+    private java.util.function.Supplier<int[]> physicalBasis;
+    private int[] lastPoint;
     private boolean pressing;
     private MouseButton pressingButton;
     private DragFrame drag;
@@ -167,10 +169,20 @@ public final class InputForwarder {
         return trackpad.cancel();
     }
 
-    private int[] map(MouseEvent e) {
+    /** Harmony reports physical pixels asynchronously, even while the last frame stays still. */
+    public void setPhysicalBasis(java.util.function.Supplier<int[]> basis) {
+        physicalBasis = basis;
+    }
+
+    private boolean syncGeometry() {
         // 方向自愈：最新帧几何与 mapper 方向不符时先校正（旋转后渲染停顿期 frameHook
         // 不跑，mapper 停旧方向——点击全错的根因）。帧方向=server 实际状态，可信。
         var g = geometrySupplier == null ? null : geometrySupplier.get();
+        if (physicalBasis != null) {
+            int[] size = physicalBasis.get();
+            if (g == null || size == null || size[0] <= 0 || size[1] <= 0) return false;
+            mapper.setBasis(size[0], size[1]);
+        }
         if (g != null && g[0] > 0) {
             boolean landscape = g[0] > g[1];
             if (landscape != mapper.isHorizontal()) {
@@ -186,11 +198,16 @@ public final class InputForwarder {
                 lastHealedH = g[1];
             }
         }
-        return mapper.toDevice(e.getX(), e.getY(), viewWidth.getAsDouble(), viewHeight.getAsDouble());
+        return true;
+    }
+
+    private int[] map(MouseEvent e) {
+        return lastPoint = mapper.toDevice(e.getX(), e.getY(), viewWidth.getAsDouble(), viewHeight.getAsDouble());
     }
 
     private void onPressed(MouseEvent e) {
         cancelScroll();
+        if (!syncGeometry()) return;
         pressing = true;
         pressingButton = e.getButton();
         drag = new DragFrame(pressingButton);
@@ -225,7 +242,7 @@ public final class InputForwarder {
         if (pressingButton == MouseButton.SECONDARY || pressingButton == MouseButton.MIDDLE) {
             return; // 语义键单发，不跟拖拽
         }
-        drag.offer(map(e));
+        if (syncGeometry()) drag.offer(map(e));
     }
 
     private void onReleased(MouseEvent e) {
@@ -236,7 +253,8 @@ public final class InputForwarder {
         if (pressingButton == MouseButton.SECONDARY || pressingButton == MouseButton.MIDDLE) {
             return; // 语义键无 down/up 配对，抬起不发事件
         }
-        int[] p = map(e);
+        // Always release a touch begun before a fold, even while a new panel is pending.
+        int[] p = syncGeometry() ? map(e) : lastPoint;
         log.debug("mouse {} released scene=({},{}) -> device=({},{})",
                 e.getButton(), e.getX(), e.getY(), p[0], p[1]);
         MouseButton btn = pressingButton;
@@ -262,6 +280,7 @@ public final class InputForwarder {
         double delta = e.getDeltaY();
         double width = viewWidth.getAsDouble(), height = viewHeight.getAsDouble();
         if (!(width > 0 && height > 0) || !Double.isFinite(delta) || !Double.isFinite(e.getDeltaX())) return;
+        if (!syncGeometry()) return;
         int[] p = mapper.toDevice(e.getX(), e.getY(), width, height);
         if (scrollPhase == ScrollPhase.ACTIVE || e.getTouchCount() > 0) {
             if (pressing) return;

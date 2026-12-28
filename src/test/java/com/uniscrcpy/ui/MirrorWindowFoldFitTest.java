@@ -52,4 +52,25 @@ class MirrorWindowFoldFitTest {
         // fitApplied=true 但 lastFitRatio 仍为初始 -1：不允许重贴（防御分支）
         assertThat(MirrorWindow.needsWindowFit(true, false, false, -1, 3.0)).isFalse();
     }
+
+    @Test
+    @DisplayName("近方屏展开过渡跨过 1:1 时保持方向，避免反复调整窗口")
+    void nearSquareTransitionDoesNotFlip() {
+        boolean landscape = false;
+        for (double ratio : new double[]{0.98, 1.02, 0.99, 1.04, 0.96}) {
+            boolean next = MirrorWindow.frameLandscape(ratio, true, landscape);
+            assertThat(next).isFalse();
+            assertThat(MirrorWindow.needsWindowFit(true, landscape, next, 1.0, ratio)).isFalse();
+            landscape = next;
+        }
+        assertThat(MirrorWindow.frameLandscape(1.15, true, landscape)).isTrue();
+        assertThat(MirrorWindow.frameLandscape(0.85, true, true)).isFalse();
+    }
+
+    @Test
+    @DisplayName("首次近方屏仍按照实际画面确定方向")
+    void firstSquareFrameUsesActualOrientation() {
+        assertThat(MirrorWindow.frameLandscape(1.02, false, false)).isTrue();
+        assertThat(MirrorWindow.frameLandscape(0.98, false, true)).isFalse();
+    }
 }

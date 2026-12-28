@@ -27,7 +27,7 @@ import java.util.regex.Pattern;
 public class HdcClient {
 
     private static final Logger log = LoggerFactory.getLogger(HdcClient.class);
-    private static final Pattern SCREEN_SIZE = Pattern.compile("activeMode:\\s*(\\d+)x(\\d+)");
+    private static final Pattern SCREEN_SIZE = Pattern.compile("(?m)^\\h*activeMode:\\h*(\\d{1,5})x(\\d{1,5})\\b");
     private static final Pattern REFRESH_RATE = Pattern.compile("refresh[Rr]ate[=:]\\s*(\\d+)");
     /** uitest dumpLayout 根节点 bounds（JSON 头部 `"bounds":"[0,0][W,H]"`）。 */
     private static final Pattern UI_DUMP_BOUNDS =
@@ -68,11 +68,13 @@ public class HdcClient {
         return serials;
     }
 
-    /** SP_daemon 屏幕输出 → 分辨率。兼容 activeMode 字段缺失时回落到 refreshrate 行的尺寸。 */
+    /** Only a single current mode can identify a legacy screen. */
     static Optional<int[]> parseScreenSize(String output) {
+        if (output == null) return Optional.empty();
         Matcher m = SCREEN_SIZE.matcher(output);
         if (m.find()) {
-            return Optional.of(new int[]{Integer.parseInt(m.group(1)), Integer.parseInt(m.group(2))});
+            int w = Integer.parseInt(m.group(1)), h = Integer.parseInt(m.group(2));
+            if (validDisplaySize(w, h) && !m.find()) return Optional.of(new int[]{w, h});
         }
         return Optional.empty();
     }
@@ -94,25 +96,104 @@ public class HdcClient {
     }
 
     // PuraLink modification: query the active panel without dumping application UI to disk.
+    private static final Pattern SCREEN_HEADING = Pattern.compile(
+            "(?m)^-+\\h*Screen ID:\\h*(\\d+)\\h*-+\\h*$");
+    private static final Pattern DISPLAY_SECTION_END = Pattern.compile(
+            "(?m)^-+\\h*(?:Screen ID:|Display ID:|Client Screen Infos|Client Display Infos)");
     private static final Pattern DISPLAY_BOUNDS = Pattern.compile(
-            "(?m)^\\h*Bounds<L,T,W,H>:\\h*0,\\h*0,\\h*(\\d{1,5}),\\h*(\\d{1,5})");
+            "(?m)^\\h*Bounds<L,T,W,H>:\\h*0,\\h*0,\\h*(\\d{1,5}),\\h*(\\d{1,5}),?\\h*$");
 
-    static Optional<int[]> parseActiveDisplay(String dump) {
-        Matcher m = DISPLAY_BOUNDS.matcher(dump);
+    private static boolean validDisplaySize(int w, int h) {
+        return w >= 240 && w <= 10000 && h >= 240 && h <= 10000;
+    }
+
+    private static Optional<int[]> bounds(String block) {
+        Matcher m = DISPLAY_BOUNDS.matcher(block);
         if (!m.find()) return Optional.empty();
         int w = Integer.parseInt(m.group(1)), h = Integer.parseInt(m.group(2));
-        if (w < 1 || h < 1) return Optional.empty();
-        return Optional.of(new int[]{Math.min(w, h), Math.max(w, h)});
+        return validDisplaySize(w, h) ? Optional.of(new int[]{w, h}) : Optional.empty();
+    }
+
+    private static String field(String block, String name) {
+        Matcher match = Pattern.compile("(?m)^\\h*" + name + "(?::|\\h+)\\h*([^\\r\\n]*?)\\h*$")
+                .matcher(block);
+        return match.find() ? match.group(1) : null;
+    }
+
+    public record DisplayPanel(String section, int width, int height) {}
+
+    /** The selected physical screen's section. Metadata must come from this same section. */
+    public static Optional<DisplayPanel> currentDisplay(String dump) {
+        if (dump == null) return Optional.empty();
+        Matcher headings = SCREEN_HEADING.matcher(dump);
+        DisplayPanel selected = null;
+        int best = -1;
+        boolean ambiguous = false;
+        boolean hasSections = false;
+        while (headings.find()) {
+            hasSections = true;
+            String id = headings.group(1);
+            Matcher end = DISPLAY_SECTION_END.matcher(dump);
+            int start = headings.end();
+            int stop = end.find(start) ? end.start() : dump.length();
+            String block = dump.substring(start, stop);
+            // ScreenType 2 and SourceMode 1 are virtual/mirrored panels in observed dumps.
+            if ("2".equals(field(block, "ScreenType")) || "1".equals(field(block, "SourceMode"))
+                    || "4294967295".equals(field(block, "RSScreenId"))) continue;
+            var size = bounds(block);
+            if (size.isEmpty()) continue;
+            String displayId = field(block, "DisplayId");
+            int priority = 0;
+            if ("1".equals(field(block, "ScreenType"))) priority += 2;
+            if ("0".equals(field(block, "SourceMode"))) priority += 2;
+            if ("0".equals(field(block, "ScreenPowerState"))) priority += 2;
+            if (id.equals(displayId)) priority++;
+            if (displayId != null && displayId.equals(field(block, "MainDisplayIdOfGroup"))) priority += 3;
+            if (selected == null || priority > best) {
+                selected = new DisplayPanel(block, size.get()[0], size.get()[1]);
+                best = priority;
+                ambiguous = false;
+            } else if (priority == best
+                    && (selected.width() != size.get()[0] || selected.height() != size.get()[1])) {
+                ambiguous = true;
+            }
+        }
+        if (hasSections) return selected == null || ambiguous ? Optional.empty() : Optional.of(selected);
+        // Older single-screen dumps have no section headings. Do not guess between panels.
+        Matcher candidates = DISPLAY_BOUNDS.matcher(dump);
+        int[] legacySize = null;
+        while (candidates.find()) {
+            int w = Integer.parseInt(candidates.group(1)), h = Integer.parseInt(candidates.group(2));
+            if (!validDisplaySize(w, h)) continue;
+            if (legacySize != null && (legacySize[0] != w || legacySize[1] != h)) return Optional.empty();
+            legacySize = new int[]{w, h};
+        }
+        return legacySize == null ? Optional.empty() : Optional.of(new DisplayPanel(dump, legacySize[0], legacySize[1]));
+    }
+
+    static Optional<int[]> parseActiveDisplay(String dump) {
+        return currentDisplay(dump).map(panel -> new int[]{
+                Math.min(panel.width(), panel.height()), Math.max(panel.width(), panel.height())});
     }
 
     public Optional<int[]> activeDisplay(String sn) {
-        return parseActiveDisplay(shell(sn, "hidumper -s DisplayManagerService -a '-a'", 10));
+        String dump = shell(sn, "hidumper -s DisplayManagerService -a '-a'", 10);
+        // An explicit but ambiguous dump cannot be resolved by SP_daemon, which may
+        // report the fixed mode of an inactive panel.
+        if (dump != null && dump.contains("Bounds<L,T,W,H>")) return parseActiveDisplay(dump);
+        return screenSize(sn).map(s -> new int[]{Math.min(s[0], s[1]), Math.max(s[0], s[1])});
     }
 
     static Optional<Integer> parseRefreshRate(String output) {
+        if (output == null) return Optional.empty();
         Matcher m = REFRESH_RATE.matcher(output);
         if (m.find()) {
-            return Optional.of(Integer.parseInt(m.group(1)));
+            try {
+                int rate = Integer.parseInt(m.group(1));
+                if (rate >= 1 && rate <= 240) return Optional.of(rate);
+            } catch (NumberFormatException ignored) {
+                // Invalid device output is treated like a missing refresh rate.
+            }
         }
         return Optional.empty();
     }
@@ -263,14 +344,14 @@ public class HdcClient {
      * 返回 int[]{width, height, refreshRate}，解析失败返回 empty。
      */
     public Optional<int[]> screenSize(String sn) {
-        String out = shell(sn, "SP_daemon -screen");
+        String out = shell(sn, "SP_daemon -screen", 10);
         Optional<int[]> size = parseScreenSize(out);
         if (size.isEmpty()) {
-            log.warn("parse screen size failed for {}: {}", sn, out);
+            log.warn("parse screen size failed");
             return Optional.empty();
         }
         int[] wh = size.get();
-        int rate = parseRefreshRate(out).orElse(60);
+        int rate = parseRefreshRate(out).filter(value -> value >= 1 && value <= 240).orElse(60);
         return Optional.of(new int[]{wh[0], wh[1], rate});
     }
 

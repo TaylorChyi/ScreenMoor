@@ -39,6 +39,23 @@ final class USBEvents {
         IORegistryEntryCreateCFProperty(entry, key as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue()
     }
 
+    private static func hasHDCInterface(_ device: io_service_t) -> Bool {
+        var iterator: io_iterator_t = 0
+        guard IORegistryEntryGetChildIterator(device, kIOServicePlane, &iterator) == KERN_SUCCESS else { return false }
+        defer { IOObjectRelease(iterator) }
+        var found = false
+        while case let child = IOIteratorNext(iterator), child != 0 {
+            defer { IOObjectRelease(child) }
+            guard IOObjectConformsTo(child, "IOUSBHostInterface") != 0 else { continue }
+            if (value(child, "bInterfaceClass") as? NSNumber)?.intValue == 255,
+               (value(child, "bInterfaceSubClass") as? NSNumber)?.intValue == 80,
+               (value(child, "bInterfaceProtocol") as? NSNumber)?.intValue == 1 {
+                found = true
+            }
+        }
+        return found && IOIteratorIsValid(iterator) != 0
+    }
+
     private static func fileMode(of device: io_service_t) -> USBFileMode {
         var iterator: io_iterator_t = 0
         guard IORegistryEntryGetChildIterator(device, kIOServicePlane, &iterator) == KERN_SUCCESS else { return .unknown }
@@ -64,9 +81,7 @@ final class USBEvents {
         while case let item = IOIteratorNext(iterator), item != 0 {
             defer { IOObjectRelease(item) }
             guard (value(item, "idVendor") as? NSNumber)?.intValue == 4817 else { continue }
-            var name = [CChar](repeating: 0, count: 128)
-            guard IORegistryEntryGetName(item, &name) == KERN_SUCCESS,
-                  String(cString: name).contains("HDC Device") else { continue }
+            guard hasHDCInterface(item) else { continue }
             if readMode { mode = fileMode(of: item) }
             if let session = value(item, "sessionID") as? NSNumber {
                 result.insert(session.uint64Value)
@@ -112,15 +127,15 @@ final class USBEvents {
                 Unmanaged<USBEvents>.fromOpaque(context).takeUnretainedValue().drain(iterator)
             }
         }
-        var services = ["IOUSBHostDevice"]
-        if fileModeChanged != nil { services.append("IOUSBHostInterface") }
+        // The HDC interface can arrive after its parent device. Watch both even
+        // in the login helper, which does not request file mode updates.
+        let services = ["IOUSBHostDevice", "IOUSBHostInterface"]
         for service in services {
             for notification in [kIOMatchedNotification, kIOTerminatedNotification] {
                 var iterator: io_iterator_t = 0
                 guard IOServiceAddMatchingNotification(port, notification,
                         IOServiceMatching(service), callback, context, &iterator) == KERN_SUCCESS else {
-                    if service == "IOUSBHostDevice" { return false }
-                    continue
+                    return false
                 }
                 iterators.append(iterator)
                 drain(iterator)

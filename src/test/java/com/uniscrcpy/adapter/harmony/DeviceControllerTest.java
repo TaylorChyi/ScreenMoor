@@ -144,6 +144,43 @@ class DeviceControllerTest {
     }
 
     @Test
+    @DisplayName("折叠及旋转后滚轮按最新屏幕宽高计算边界，并拷贝尺寸快照")
+    void wheel_usesUpdatedDisplaySize() {
+        FakeHdc hdc = new FakeHdc();
+        int[] initial = {1272, 2860};
+        DeviceController ctl = new DeviceController(bridge, hdc, "SN99", initial);
+        ctl.pinWheelScaleForTest(1.0);
+        initial[0] = 100;
+        initial[1] = 100;
+
+        ctl.mouseWheel(5, 60, 1);
+        ctl.drainWheelForTest();
+        assertThat(StubJar.log()).contains("shell:uinput -T -m 340 538 340 340 -k 120 120");
+
+        int[] folded = {980, 980};
+        ctl.updateScreenSize(folded);
+        folded[0] = 100;
+        folded[1] = 100;
+        StubJar.clearLog();
+        ctl.mouseWheel(5, 60, 1);
+        ctl.drainWheelForTest();
+        assertThat(StubJar.log()).contains("shell:uinput -T -m 340 492 340 340 -k 120 120");
+
+        ctl.updateScreenSize(new int[]{1000, 600});
+        StubJar.clearLog();
+        ctl.mouseWheel(5, 60, 1);
+        ctl.drainWheelForTest();
+        // 横屏短边不足固定的 340px 边距时，缩到短边的四分之一。
+        assertThat(StubJar.log()).contains("shell:uinput -T -m 150 242 150 150 -k 120 120");
+
+        ctl.updateScreenSize(new int[]{0, 0});
+        StubJar.clearLog();
+        ctl.mouseWheel(5, 60, 1);
+        ctl.drainWheelForTest();
+        assertThat(StubJar.log()).contains("shell:uinput -T -m 150 242 150 150 -k 120 120");
+    }
+
+    @Test
     @DisplayName("执行中反向时丢弃旧方向余量，排空后释放手势线程")
     void wheel_reversalDropsCarryAndReleasesWorker() throws Exception {
         var commands = new CopyOnWriteArrayList<String>();
@@ -251,11 +288,12 @@ class DeviceControllerTest {
         DeviceController ctl = new DeviceController(bridge, hdc, "SN99", new int[]{1272, 2860});
         // 单段实际耗时 450ms、输入 20 格/s → need = 10 → syncCap = 2179 / (198×10) ≈ 1.1
         ctl.lastGestureMs = 450;
-        long[] now = {10_000};
-        ctl.setWheelClockForTest(() -> now[0]);
+        // Exercise the rate calculation directly. A background mock gesture would
+        // replace the simulated 450 ms duration with the test machine's latency.
+        long now = 10_000;
         for (int i = 0; i < 12; i++) {
-            ctl.mouseWheel(600, 1400, 1);
-            now[0] += 50;
+            ctl.updateWheelScale(now);
+            now += 50;
         }
         // 20 格/s：速率缩放本应到上限 2.5，但受同步约束压到 ≈1.1 → 步长 198×1.1 ≈ 218px
         assertThat(ctl.wheelStepPxForTest()).isBetween(198, 240);
@@ -263,8 +301,8 @@ class DeviceControllerTest {
 
         // 慢滚 2.5 格/s：不受约束影响，缩放 ≈1.25 → 步长 248px
         for (int i = 0; i < 6; i++) {
-            ctl.mouseWheel(600, 1400, 1);
-            now[0] += 400;
+            ctl.updateWheelScale(now);
+            now += 400;
         }
         assertThat(ctl.wheelStepPxForTest()).isGreaterThan(240);
     }

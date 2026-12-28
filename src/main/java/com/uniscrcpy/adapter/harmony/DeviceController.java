@@ -88,8 +88,8 @@ public final class DeviceController implements com.uniscrcpy.adapter.ControlChan
 
     private final HosScrcpyBridge bridge;
     private final DeviceShell shell;
-    /** 当前显示尺寸（双端钳制滚轮手势窗口用；可空=不钳底/顶以外边界）。 */
-    private final int[] screenSize;
+    /** 当前显示尺寸，折叠与旋转后由连接层更新。替换数组可让滚轮线程读到一致的宽高。 */
+    private volatile int[] screenSize;
     /** 控制器侧滚轮 tick 累计（InputForwarder 已粗合并；此处单飞合并防手势堆积）。 */
     private final java.util.concurrent.atomic.AtomicInteger wheelPending =
             new java.util.concurrent.atomic.AtomicInteger();
@@ -104,11 +104,25 @@ public final class DeviceController implements com.uniscrcpy.adapter.ControlChan
 
     public DeviceController(HosScrcpyBridge bridge, HdcClient hdc, String sn, int[] screenSize) {
         this.bridge = bridge;
-        this.screenSize = screenSize;
+        updateScreenSize(screenSize);
         // 按键走桥内 shell（~130ms），桥异常回退 hdc 子进程（~270ms）
         this.shell = new DeviceShell(
                 bridge == null ? null : (cmd, timeout) -> bridge.executeShellCommand(cmd, timeout),
                 hdc, sn);
+    }
+
+    /** 更新触控手势的显示边界。保留上一个有效尺寸，避免探测异常导致无边界手势。 */
+    public void updateScreenSize(int[] size) {
+        if (size != null && size.length >= 2 && size[0] > 0 && size[1] > 0) {
+            screenSize = new int[]{size[0], size[1]};
+        }
+    }
+
+    private static int edgePad(int w, int h) {
+        if (w <= 0 || h <= 0) return WHEEL_EDGE_PAD;
+        int shortEdge = Math.min(w, h);
+        return shortEdge >= 2 * WHEEL_EDGE_PAD + 64
+                ? WHEEL_EDGE_PAD : Math.max(0, shortEdge / 4);
     }
 
     public void touchDown(int x, int y) {
@@ -261,7 +275,7 @@ public final class DeviceController implements com.uniscrcpy.adapter.ControlChan
      * 速度跟随：tick 间隔 <50ms 视为同一拨动（已并入 pending 合并，不参与估速），
      * >1200ms 视为重新开始（重置）。EWMA 平滑后按基准速率折算缩放，夹在 [1, MAX]。
      */
-    private void updateWheelScale(long now) {
+    void updateWheelScale(long now) {
         if (wheelScalePinnedForTest != null) {
             wheelScale = wheelScalePinnedForTest;
             return;
@@ -287,11 +301,13 @@ public final class DeviceController implements com.uniscrcpy.adapter.ControlChan
         // 高速输入时吞吐反而不足 → 积压/丢格/反向迟滞（「快滚跟不上」）。这里保证
         // 「单段格数 ≥ 输入速率 × 单段实际耗时」，高速时步长自动回落到 1×，优先把每一格都及时送达；
         // 页面速度仍随输入速率线性提升（速率 × 步长）。
-        int w = screenSize == null ? 0 : screenSize[0];
-        int h = screenSize == null ? 0 : screenSize[1];
+        int[] size = screenSize;
+        int w = size == null ? 0 : size[0];
+        int h = size == null ? 0 : size[1];
         if (w > 0 && h > 0) {
             int base = com.uniscrcpy.core.control.WheelGesture.stepPx(w, h);
-            int avail = Math.max(1, (h - 1 - WHEEL_EDGE_PAD) - WHEEL_EDGE_PAD);
+            int pad = edgePad(w, h);
+            int avail = Math.max(1, h - 1 - 2 * pad);
             double gestureSec = Math.max(0.2, lastGestureMs / 1000.0);
             int need = (int) Math.ceil(rate * gestureSec) + 1;
             double syncCap = (double) avail / (base * need);
@@ -315,8 +331,12 @@ public final class DeviceController implements com.uniscrcpy.adapter.ControlChan
 
     /** 每格位移（px）：基准 64vp × 速度缩放（1.0–2.5）。 */
     private int wheelStepPx() {
-        int w = screenSize == null ? 0 : screenSize[0];
-        int h = screenSize == null ? 0 : screenSize[1];
+        return wheelStepPx(screenSize);
+    }
+
+    private int wheelStepPx(int[] size) {
+        int w = size == null ? 0 : size[0];
+        int h = size == null ? 0 : size[1];
         int base = com.uniscrcpy.core.control.WheelGesture.stepPx(w, h);
         return Math.max(base, (int) Math.round(base * wheelScale));
     }
@@ -385,14 +405,15 @@ public final class DeviceController implements com.uniscrcpy.adapter.ControlChan
                         break;
                     }
                 }
-                int maxTicks = maxWheelTicks();
+                int[] size = screenSize;
+                int maxTicks = maxWheelTicks(size);
                 int merged = Math.max(-maxTicks, Math.min(maxTicks, ticks));
                 int residue = ticks - merged;
                 if (residue != 0) {
                     carry = residue;
                 }
                 segStart = wheelClock.getAsLong();
-                executeWheelGesture(lastWheelX, lastWheelY, merged, maxTicks);
+                executeWheelGesture(lastWheelX, lastWheelY, merged, maxTicks, size);
             }
         } catch (RuntimeException e) {
             log.warn("harmony wheel gesture failed: {}", e.toString());
@@ -407,21 +428,26 @@ public final class DeviceController implements com.uniscrcpy.adapter.ControlChan
 
     /** 单段可承接的格数：不超过 {@link #WHEEL_MAX_TICKS}，且路径长度不超过屏幕可用高度。 */
     private int maxWheelTicks() {
-        int w = screenSize == null ? 0 : screenSize[0];
-        int h = screenSize == null ? 0 : screenSize[1];
+        return maxWheelTicks(screenSize);
+    }
+
+    private int maxWheelTicks(int[] size) {
+        int w = size == null ? 0 : size[0];
+        int h = size == null ? 0 : size[1];
         if (w <= 0 || h <= 0) {
             return WHEEL_MAX_TICKS;
         }
-        int step = wheelStepPx();
-        int avail = Math.max(1, (h - 1 - WHEEL_EDGE_PAD) - WHEEL_EDGE_PAD);
+        int step = wheelStepPx(size);
+        int pad = edgePad(w, h);
+        int avail = Math.max(1, h - 1 - 2 * pad);
         return Math.max(1, Math.min(WHEEL_MAX_TICKS, avail / Math.max(1, step)));
     }
 
-    private void executeWheelGesture(int x, int y, int ticks, int maxTicks) {
-        int w = screenSize == null ? 0 : screenSize[0];
-        int h = screenSize == null ? 0 : screenSize[1];
+    private void executeWheelGesture(int x, int y, int ticks, int maxTicks, int[] size) {
+        int w = size == null ? 0 : size[0];
+        int h = size == null ? 0 : size[1];
         int[] g = com.uniscrcpy.core.control.WheelGesture.plan(x, y, ticks,
-                wheelStepPx(), maxTicks, w, h, WHEEL_EDGE_PAD);
+                wheelStepPx(size), maxTicks, w, h, edgePad(w, h));
         String cmd = "uinput -T -m " + g[0] + " " + g[1] + " " + g[0] + " " + g[2]
                 + " -k " + WHEEL_HOLD_MS + " " + WHEEL_MOVE_MS;
         long g0 = System.currentTimeMillis();

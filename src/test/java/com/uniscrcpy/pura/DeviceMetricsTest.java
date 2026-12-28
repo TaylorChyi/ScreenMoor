@@ -42,7 +42,8 @@ class DeviceMetricsTest {
         assertEquals("Kirin 9020", normal.hardware().chip());
         assertEquals(2500000, normal.hardware().maxKHz());
         assertEquals(980, normal.hardware().width());
-        assertEquals(1344, normal.width());
+        assertEquals(2240, normal.width());
+        assertEquals(1344, normal.height());
         assertNull(normal.diagnostics());
         assertFalse(DesktopBridge.JSON.writeValueAsString(normal).contains("policy0"));
         var dev = bridge.metrics(new DesktopBridge.Request(2,"developer-metrics",1,null,null,null,null), hdc, "first");
@@ -113,15 +114,29 @@ class DeviceMetricsTest {
             SwapTotal: 4000000 kB
             SwapFree: 3500000 kB
             SM_METRICS_DISPLAY
+            [old event] Default screen id : 1017
+            ---------------- Screen ID: 0 ----------------
             DisplayFoldStatus: EXPAND
+            DisplayId: 0
+            RSScreenId: 0
+            SourceMode: 0
+            ScreenPowerState: 0
+            ScreenType: 1
             RefreshRate: 90
             Bounds<L,T,W,H>: 0, 0, 2240, 1344,
-            RefreshRate: 120
-            Bounds<L,T,W,H>: 0, 0, 980, 980,
             PhyWidth: 85
             PhyHeight: 140
             VirtualWidth: 448
             VirtualHeight: 747
+            MainDisplayIdOfGroup 0
+            ---------------- Screen ID: 1017 ----------------
+            DisplayId: 1017
+            RSScreenId: 4294967295
+            SourceMode: 1
+            ScreenPowerState: 10
+            ScreenType: 2
+            RefreshRate: 120
+            Bounds<L,T,W,H>: 0, 0, 980, 980,
             SM_METRICS_OS
             6.0.1
             SM_METRICS_UPTIME
@@ -169,8 +184,8 @@ class DeviceMetricsTest {
         assertEquals(370000000,metrics.storageFreeKiB());
         assertEquals(12600000,metrics.memoryTotalKiB());
         assertEquals(3400000,metrics.memoryAvailableKiB());
-        assertEquals(1344,metrics.width());
-        assertEquals(2240,metrics.height());
+        assertEquals(2240,metrics.width());
+        assertEquals(1344,metrics.height());
         assertEquals(90,metrics.refreshRate());
         assertEquals("EXPAND",metrics.foldStatus());
         assertEquals("aarch64",metrics.diagnostics().architecture());
@@ -191,6 +206,19 @@ class DeviceMetricsTest {
         assertFalse(DesktopBridge.JSON.writeValueAsString(metrics).contains("PHONE_TEST_123"));
     }
 
+    @Test void hingeStatusDoesNotSelectScreenSizeOrOrientation() {
+        String[] codes = {"1", "2", "3", "11", "12", "13", "21", "22", "23",
+                "FOLD_STATUS_EXPANDED_WITH_SECOND_EXPANDED", "HALF_FOLD_WITH_SECOND_EXPAND", "UNKNOWN", "0"};
+        String[] labels = {"EXPAND", "FOLD", "HALF_FOLD", "EXPAND_BOTH", "FOLD_EXPAND", "HALF_EXPAND",
+                "EXPAND_HALF", "FOLD_HALF", "HALF_BOTH", "EXPAND_BOTH", "HALF_EXPAND", null, null};
+        for (int i = 0; i < codes.length; i++) {
+            var metrics = DeviceMetrics.parse(SAMPLE.replace("EXPAND", codes[i]), false, null);
+            assertEquals(labels[i], metrics.foldStatus(), codes[i]);
+            assertEquals(2240, metrics.width());
+            assertEquals(1344, metrics.height());
+        }
+    }
+
     @Test void rejectsMalformedValuesWithoutDiscardingOtherSections() {
         String malformed = SAMPLE.replace("capacity: 74", "capacity: 999")
                 .replace("502000000 122000000 370000000", "502000000 800000000 370000000")
@@ -204,7 +232,7 @@ class DeviceMetricsTest {
         assertEquals(1,metrics.chargingStatus());
         assertNull(metrics.storageTotalKiB());
         assertNull(metrics.memoryTotalKiB());
-        assertEquals(980,metrics.width());
+        assertNull(metrics.width());
         assertNull(metrics.diagnostics().architecture());
         assertNull(metrics.diagnostics().apiVersion());
         assertFalse(DesktopBridge.JSON.writeValueAsString(metrics).contains("secret"));

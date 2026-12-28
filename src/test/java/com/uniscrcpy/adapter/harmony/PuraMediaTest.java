@@ -187,6 +187,10 @@ class PuraMediaTest {
         assertFalse(connection.contains("uiDumpBounds("));
         assertFalse(client.contains("shell(sn, \"uitest dumpLayout"));
         assertFalse(client.contains("uniscrcpy_uidump.json"));
+        String display = Files.readString(Path.of("src/main/java/com/uniscrcpy/adapter/harmony/HarmonyDisplay.java"));
         assertTrue(connection.contains("hdc.activeDisplay("));
+        assertFalse(display.contains("uiDumpBounds("));
+        assertFalse(display.contains("dumpLayout"));
+        assertFalse(display.contains("power-shell"));
     }
 }

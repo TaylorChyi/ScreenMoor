@@ -154,5 +154,8 @@ class ScreenMoorMirrorTest {
         assertThat(ScreenMoorMirror.videoSize(1.5, 900, 600, 700)).containsExactly(600, 400);
         assertThat(ScreenMoorMirror.videoSize(0.9, 900, 900, 600)).containsExactly(540, 600);
         assertThat(ScreenMoorMirror.videoSize(1, 800, 700, 500)).containsExactly(500, 500);
+        assertThat(ScreenMoorMirror.videoSize(1, 370, 340, 370)).containsExactly(340, 340);
+        assertThat(ScreenMoorMirror.videoSize(0.45, 370, 340, 370)).containsExactly(167, 370);
+        assertThat(ScreenMoorMirror.videoSize(2.2, 370, 340, 370)).containsExactly(340, 155);
     }
 }

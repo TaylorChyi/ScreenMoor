@@ -216,7 +216,7 @@ public final class MirrorSession implements AutoCloseable {
                             f.width(), f.height(), landscape ? "landscape" : "portrait");
                 }
                 mapper.setHorizontal(landscape);
-                // 每帧廉价基准校验（iOS/鸿蒙）：平台侧异步重探（鸿蒙 uitest dumpLayout
+                // 每帧廉价基准校验（iOS/鸿蒙）：平台侧异步重探（鸿蒙 DisplayManager
                 // 尾部防抖 / iOS ctl.sock 重探）落地后 screenSize 变化在此自动生效，
                 // 下一帧起坐标即按新显示几何映射（读 volatile + 两次 int 比较，帧率无负担）
                 if (!connection.mapperFollowsFrame()) {
@@ -294,12 +294,16 @@ public final class MirrorSession implements AutoCloseable {
         return connection.screenSize();
     }
 
+    public int[] inputScreenSize() {
+        return connection.inputScreenSize();
+    }
+
     /**
      * 帧尺寸变化（折叠屏展开/收起、分辨率切换）→ 坐标基准刷新（渲染线程调用；
      * 折叠事件低频，允许一次往返延迟）：
      * <ol>
      * <li>平台侧缓存重探：iOS screenSize 一次性缓存 → 重探 ctl.sock status；
-     *     鸿蒙重查 SP_daemon -screen（实现方各自挂在 onFrameSizeChanged）。</li>
+     *     鸿蒙重查 DisplayManager（实现方各自挂在 onFrameSizeChanged）。</li>
      * <li>mapper 基准刷新：Android（mapperFollowsFrame）基准=帧尺寸（注入空间==帧空间，
      *     与官方 scrcpy 桌面端 view→视频坐标直注同语义）；其他平台基准=
      *     connection.screenSize() 重查值（鸿蒙静态值时为 no-op）。</li>

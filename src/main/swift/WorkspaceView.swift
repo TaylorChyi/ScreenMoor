@@ -925,7 +925,7 @@ struct WorkspaceView: View {
                 if let details = phone.details {
                     HStack(alignment: .top, spacing: 20) {
                         hardware(details)
-                        if let metrics = model.metrics { display(metrics, details.modelNumber) }
+                        if let metrics = model.metrics { display(metrics) }
                     }
                     section(ui("系统信息", "System information")) {
                         status("square.stack.3d.up", ui("操作系统", "System"), details.system)
@@ -1073,9 +1073,8 @@ struct WorkspaceView: View {
         .accessibilityElement(children: .combine)
     }
 
-    @ViewBuilder private func display(_ metrics: DeviceMetrics, _ modelNumber: String) -> some View {
-        let cover = metrics.hardware?.coverResolution(model: modelNumber)
-        if metrics.hasDisplay || cover != nil {
+    @ViewBuilder private func display(_ metrics: DeviceMetrics) -> some View {
+        if metrics.hasDisplay {
             section(ui("屏幕信息", "Display")) {
                 if let w = metrics.width, let h = metrics.height {
                     status("rectangle", ui("当前分辨率", "Resolution"), "\(w) × \(h)")
@@ -1086,8 +1085,8 @@ struct WorkspaceView: View {
                 if let fold = metrics.foldDescription {
                     status("rectangle.split.2x1", ui("折叠状态", "Fold state"), fold)
                 }
-                if let cover, metrics.foldStatus != "FOLD" {
-                    status("square", ui("外屏分辨率", "Cover display"), cover)
+                if metrics.foldDescription != nil, metrics.foldStatus != "FOLD", let folded = model.foldedResolution {
+                    status("rectangle", ui("折叠时分辨率", "Folded resolution"), folded)
                 }
             }
         }

@@ -19,6 +19,7 @@ public final class UsbAttachment {
     private static final Pattern VENDOR = Pattern.compile("\\\"idVendor\\\"\\s*=\\s*4817\\b");
     private static final Pattern SESSION = Pattern.compile("\\\"sessionID\\\"\\s*=\\s*([0-9A-Fa-fx]+)");
     private static final Pattern REGISTRY = Pattern.compile("\\bid 0x([0-9A-Fa-f]+)\\b");
+    private static final Pattern INTERFACE = Pattern.compile("\\bclass IOUSBHostInterface\\b");
     private final Supplier<String> inventory;
     private List<String> current = List.of();
     private List<String> physical = List.of();
@@ -60,13 +61,33 @@ public final class UsbAttachment {
         if (dump == null) return null;
         List<String> result = new ArrayList<>();
         for (String block : dump.split("(?m)(?=^\\+-o )")) {
-            if (!block.startsWith("+-o ") || !VENDOR.matcher(block).find() || !block.contains("HDC Device")) continue;
+            if (!block.startsWith("+-o ") || !VENDOR.matcher(block).find() || !hasHdcInterface(block)) continue;
             Matcher session = SESSION.matcher(block);
             Matcher registry = REGISTRY.matcher(block);
             String id = session.find() ? session.group(1) : registry.find() ? registry.group(1) : null;
             if (id != null) result.add(digest(id));
         }
         return result.stream().distinct().sorted().toList();
+    }
+
+    private static boolean hasHdcInterface(String device) {
+        // ioreg -r -c IOUSBHostDevice includes child interfaces. Require all
+        // three descriptor fields on the same interface, not mixed across MTP/ADB.
+        for (String entry : device.split("(?m)(?=^[| ]*\\+-o )")) {
+            if (!INTERFACE.matcher(entry).find()) continue;
+            if (property(entry, "bInterfaceClass", 255)
+                    && property(entry, "bInterfaceSubClass", 80)
+                    && property(entry, "bInterfaceProtocol", 1)) return true;
+        }
+        return false;
+    }
+
+    private static boolean property(String entry, String key, int expected) {
+        Matcher match = Pattern.compile("(?m)^[| \\t]*\\\"" + key + "\\\"\\s*=\\s*(0x[0-9A-Fa-f]+|[0-9]+)\\b")
+                .matcher(entry);
+        if (!match.find()) return false;
+        try { return Integer.decode(match.group(1)) == expected; }
+        catch (NumberFormatException ignored) { return false; }
     }
 
     private static String digest(String id) {
@@ -79,10 +100,10 @@ public final class UsbAttachment {
     private static String ioreg() {
         Process process = null;
         try {
-            process = new ProcessBuilder("/usr/sbin/ioreg", "-p", "IOUSB", "-l", "-w0", "-r", "-c",
+            process = new ProcessBuilder("/usr/sbin/ioreg", "-d", "2", "-l", "-w0", "-r", "-c",
                     "IOUSBHostDevice").redirectErrorStream(true).start();
             Process child = process;
-            FutureTask<byte[]> read = new FutureTask<>(() -> child.getInputStream().readAllBytes());
+            FutureTask<byte[]> read = new FutureTask<>(() -> child.getInputStream().readNBytes(1_000_001));
             Thread.startVirtualThread(read);
             if (!process.waitFor(3, TimeUnit.SECONDS) || process.exitValue() != 0) return null;
             byte[] data = read.get(1, TimeUnit.SECONDS);

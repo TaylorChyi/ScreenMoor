@@ -7,9 +7,19 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class UsbAttachmentTest {
     private static String device(String session) {
-        return "+-o \"HDC Device\"@01100000 <class IOUSBHostDevice, id 0xabc, registered>\n"
-                + "  \"USB Product Name\" = \"\"HDC Device\"\"\n"
-                + "  \"idVendor\" = 4817\n  \"sessionID\" = " + session + "\n";
+        return device(session, "HUAWEI Phone", true);
+    }
+
+    private static String device(String session, String name, boolean hdc) {
+        return "+-o \"" + name + "\"@01100000 <class IOUSBHostDevice, id 0xabc, registered>\n"
+                + "  \"USB Product Name\" = \"" + name + "\"\n"
+                + "  \"idVendor\" = 4817\n  \"sessionID\" = " + session + "\n"
+                + "  +-o \"MTP\" <class IOUSBHostInterface, id 0xdef, registered>\n"
+                + "    \"bInterfaceClass\" = 6\n    \"bInterfaceSubClass\" = 1\n"
+                + "    \"bInterfaceProtocol\" = 1\n"
+                + (hdc ? "  +-o \"Vendor Interface\" <class IOUSBHostInterface, id 0xeee, registered>\n"
+                        + "    \"bInterfaceClass\" = 255\n    \"bInterfaceSubClass\" = 80\n"
+                        + "    \"bInterfaceProtocol\" = 1\n" : "");
     }
 
     @Test void sameSerialNewPhysicalSessionIsAChange() {
@@ -52,6 +62,16 @@ class UsbAttachmentTest {
         assertEquals(1, tokens.size());
         assertFalse(tokens.getFirst().contains("12345"));
         assertEquals(32, tokens.getFirst().length());
+    }
+
+    @Test void requiresHdcDescriptorRatherThanProductOrInterfaceName() {
+        String phone = device("88", "Mate Series", true);
+        assertEquals(1, UsbAttachment.physicalTokens(phone).size());
+        assertEquals(1, UsbAttachment.physicalTokens(phone.replace("    ", "  |     ")).size());
+        assertTrue(UsbAttachment.physicalTokens(phone.replace("Class\" = 80", "Class\" = 66")).isEmpty());
+        assertTrue(UsbAttachment.physicalTokens(device("89", "HDC Device", false)).isEmpty());
+        assertTrue(UsbAttachment.physicalTokens(device("90", "Pura Series", true)
+                .replace("\"bInterfaceProtocol\" = 1\n", "\"bInterfaceProtocol\" = 2\n")).isEmpty());
     }
 
     @Test void failedIoregSampleDoesNotInventPhysicalChange() {

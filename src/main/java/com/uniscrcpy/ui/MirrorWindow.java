@@ -470,7 +470,7 @@ public final class MirrorWindow {
                     videoRatio = contentRatio;
                 }
             }
-            boolean frameLandscape = g[0] > g[1];
+            boolean frameLandscape = frameLandscape(videoRatio, windowFitApplied, windowLandscape);
             boolean needFit = needsWindowFit(windowFitApplied, windowLandscape,
                     frameLandscape, lastFitRatio, videoRatio);
             if (needFit) {
@@ -532,6 +532,9 @@ public final class MirrorWindow {
                     s::videoGeometry);   // 点击前方向自愈（旋转后渲染停顿期 mapper 停旧值）
             // Android 帧空间注入：基准自愈同步开启（折叠屏展开/收起后 mapper 基准跟随帧尺寸）
             forwarder.setGeometryIsBasis(s.mapperFollowsFrame());
+            if (s.platform() == com.uniscrcpy.adapter.Platform.HARMONY) {
+                forwarder.setPhysicalBasis(s::inputScreenSize);
+            }
             forwarder.attach(view);
             localZoom = new com.uniscrcpy.core.control.LocalZoom(view, scene,
                     () -> status("mw.localZoom", Math.round(localZoom.scale() * 100)),
@@ -763,6 +766,8 @@ public final class MirrorWindow {
      * 用户手动拖拽引起的比例漂移远小于该值，不会被抢窗口。
      */
     static final double RATIO_REFIT_DELTA = 0.12;
+    /** Folding animations can briefly cross 1:1 without changing the usable orientation. */
+    static final double SQUARE_ORIENTATION_BAND = 0.08;
     /** 中央内容区（画面+工具条），窗口贴合的 chrome 换算基准。 */
     private javafx.scene.layout.Region content;
 
@@ -875,6 +880,12 @@ public final class MirrorWindow {
             return true;
         }
         return lastFitRatio > 0 && Math.abs(frameRatio - lastFitRatio) > RATIO_REFIT_DELTA;
+    }
+
+    static boolean frameLandscape(double ratio, boolean fitApplied, boolean previousLandscape) {
+        if (fitApplied && ratio >= 1 - SQUARE_ORIENTATION_BAND
+                && ratio <= 1 + SQUARE_ORIENTATION_BAND) return previousLandscape;
+        return ratio > 1;
     }
 
     /**
@@ -1179,12 +1190,13 @@ public final class MirrorWindow {
         var screens = javafx.stage.Screen.getScreensForRectangle(stage.getX(), stage.getY(),
                 stage.getWidth(), stage.getHeight());
         var bounds = (screens.isEmpty() ? javafx.stage.Screen.getPrimary() : screens.getFirst()).getVisualBounds();
-        double width = Math.min(bounds.getWidth() * 0.42, videoRatio > 1 ? 340 : 220);
-        double height = Math.min(bounds.getHeight() * 0.42, videoRatio > 1 ? 220 : 370);
+        double maxWidth = Math.min(bounds.getWidth() * 0.42, 340);
+        double maxHeight = Math.min(bounds.getHeight() * 0.42, 370);
+        double[] miniSize = ScreenMoorMirror.videoSize(videoRatio, 370, maxWidth, maxHeight);
         double centerX = stage.getX() + stage.getWidth() / 2;
         double centerY = stage.getY() + stage.getHeight() / 2;
-        stage.setWidth(Math.max(180, width));
-        stage.setHeight(Math.max(160, height));
+        stage.setWidth(Math.max(180, miniSize[0]));
+        stage.setHeight(Math.max(160, miniSize[1]));
         stage.setX(centerX < bounds.getMinX() + bounds.getWidth() / 2
                 ? bounds.getMinX() + 12 : bounds.getMaxX() - stage.getWidth() - 12);
         stage.setY(centerY < bounds.getMinY() + bounds.getHeight() / 2

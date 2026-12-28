@@ -58,6 +58,8 @@ record DeviceMetrics(Integer batteryPercent, Integer chargingStatus, Integer tem
         var storage = sections.getOrDefault("STORAGE", "");
         var memory = sections.getOrDefault("MEMORY", "");
         var display = sections.getOrDefault("DISPLAY", "");
+        var panel = HdcClient.currentDisplay(display);
+        var currentDisplay = panel.map(HdcClient.DisplayPanel::section).orElse("");
         Integer percent = integer(battery, "(?m)^\\h*capacity:\\h*(\\d{1,3})\\h*$", 0, 100);
         Integer charging = integer(battery, "(?m)^\\h*chargingStatus:\\h*(\\d)\\h*$", 0, 3);
         Integer temperature = integer(battery, "(?m)^\\h*temperature:\\h*(-?\\d{1,4})\\h*$", -400, 1000);
@@ -75,26 +77,36 @@ record DeviceMetrics(Integer batteryPercent, Integer chargingStatus, Integer tem
             memoryTotal = null;
             memoryAvailable = null;
         }
-        Integer width = null, height = null;
-        var bounds = Pattern.compile("(?m)^\\h*Bounds<L,T,W,H>:\\h*0,\\h*0,\\h*(\\d{1,5}),\\h*(\\d{1,5}),?\\h*$").matcher(display);
-        while (bounds.find()) {
-            int a = Integer.parseInt(bounds.group(1)), b = Integer.parseInt(bounds.group(2));
-            if (a >= 240 && a <= 10000 && b >= 240 && b <= 10000) {
-                width = Math.min(a,b);
-                height = Math.max(a,b);
-                break;
-            }
-        }
-        Integer refresh = integer(display, "(?m)^\\h*RefreshRate:\\h*(\\d{1,3})\\h*$", 1, 240);
-        var fold = text(display, "(?m)^\\h*DisplayFoldStatus:\\h*(FOLD|EXPAND|HALF_FOLD)\\h*$");
+        Integer width = panel.map(HdcClient.DisplayPanel::width).orElse(null);
+        Integer height = panel.map(HdcClient.DisplayPanel::height).orElse(null);
+        Integer refresh = integer(currentDisplay, "(?m)^\\h*RefreshRate:\\h*(\\d{1,3})\\h*$", 1, 240);
+        var fold = foldStatus(currentDisplay);
         var version = text(sections.getOrDefault("OS",""), "(?m)^(\\d{1,3}(?:\\.\\d{1,4}){1,3})\\h*$");
         var uptime = uptimeMinutes(sections.getOrDefault("UPTIME",""));
         var hardware = profile == null ? null : profile.summary();
-        var diagnostics = developer ? diagnostics(sections,battery,memory,display,profile == null ? null : profile.details()) : null;
+        var diagnostics = developer ? diagnostics(sections,battery,memory,currentDisplay,profile == null ? null : profile.details()) : null;
         if (percent == null && total == null && memoryTotal == null && width == null && refresh == null
                 && fold == null && version == null && uptime == null && hardware == null && diagnostics == null) return null;
         return new DeviceMetrics(percent,charging,temperature,total,used,free,
                 memoryTotal,memoryAvailable,width,height,refresh,fold,version,uptime,hardware,diagnostics);
+    }
+
+    // FoldStatus is descriptive only. On dual-hinge phones EXPAND can mean just two panels.
+    private static String foldStatus(String display) {
+        String raw = text(display, "(?m)^\\h*DisplayFoldStatus:\\h*(?:FOLD_STATUS_)?([A-Z_0-9]{1,48})\\h*$");
+        if (raw == null) return null;
+        return switch (raw.replace("EXPANDED", "EXPAND").replace("FOLDED", "FOLD")) {
+            case "1", "EXPAND" -> "EXPAND";
+            case "2", "FOLD" -> "FOLD";
+            case "3", "HALF_FOLD" -> "HALF_FOLD";
+            case "11", "EXPAND_WITH_SECOND_EXPAND" -> "EXPAND_BOTH";
+            case "12", "FOLD_WITH_SECOND_EXPAND" -> "FOLD_EXPAND";
+            case "13", "HALF_FOLD_WITH_SECOND_EXPAND" -> "HALF_EXPAND";
+            case "21", "EXPAND_WITH_SECOND_HALF_FOLD" -> "EXPAND_HALF";
+            case "22", "FOLD_WITH_SECOND_HALF_FOLD" -> "FOLD_HALF";
+            case "23", "HALF_FOLD_WITH_SECOND_HALF_FOLD" -> "HALF_BOTH";
+            default -> null;
+        };
     }
 
     private static Integer uptimeMinutes(String output) {

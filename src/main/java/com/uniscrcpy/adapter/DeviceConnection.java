@@ -37,6 +37,9 @@ public interface DeviceConnection extends AutoCloseable {
     /** 设备屏幕物理分辨率 [宽, 高]（坐标映射初始化）。 */
     int[] screenSize();
 
+    /** Input may request an asynchronous retry after an unavailable display reading. */
+    default int[] inputScreenSize() { return screenSize(); }
+
     /** 开始录屏（裸 Annex B 落盘）；不支持的平台返回 false。 */
     default boolean startRecording() {
         return false;

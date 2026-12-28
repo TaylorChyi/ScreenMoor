@@ -15,6 +15,21 @@ enum DesktopTest {
         var metrics = try JSONDecoder().decode(DeviceMetrics.self, from: json)
         precondition(metrics.batteryDetail == "充电中 · 29.8 °C")
         precondition(metrics.hasDisplay && metrics.foldDescription == "已展开")
+        var panel = metrics
+        panel.hardware = .init(chip: nil, maxKHz: nil, width: 980, height: 980)
+        precondition(panel.foldedResolution == nil)
+        panel.foldStatus = "FOLD"
+        panel.width = 2360
+        panel.height = 1040
+        precondition(panel.foldedResolution == "1040 × 2360")
+        panel.width = 1040
+        precondition(panel.foldedResolution == "1040 × 1040")
+        for state in ["HALF_FOLD", "EXPAND_BOTH", "HALF_BOTH", "FOLD_EXPAND", "HALF_EXPAND", "EXPAND_HALF", "FOLD_HALF"] {
+            panel.foldStatus = state
+            precondition(panel.foldDescription != nil && panel.foldedResolution == nil)
+        }
+        panel.foldStatus = nil
+        precondition(panel.foldDescription == nil && panel.foldedResolution == nil && panel.hasDisplay)
         precondition(metrics.diagnostics?.apiVersion == 23 && metrics.diagnostics?.kernel == nil)
         precondition(metrics.systemVersion == "7.0.0" && metrics.uptime == "1 天 1 小时 1 分钟")
         precondition(metrics.diagnostics?.batteryHealth == "正常")

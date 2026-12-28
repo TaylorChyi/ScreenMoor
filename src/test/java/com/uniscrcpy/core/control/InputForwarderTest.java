@@ -398,4 +398,25 @@ class InputForwarderTest {
         drainControlExecutor();
         assertThat(StubJar.log()).contains("touchDown:800,358");
     }
+
+    @Test
+    void staticFrameUsesFreshPhysicalSizeAndPausesTouchesDuringPanelSwitch() throws Exception {
+        var mapper = new CoordinateMapper(980, 980);
+        var basis = new java.util.concurrent.atomic.AtomicReference<>(new int[2]);
+        var forwarder = new InputForwarder(stubController(), mapper,
+                () -> 880, () -> 760, controlExecutor, () -> new int[]{880, 760});
+        forwarder.setPhysicalBasis(basis::get);
+        Pane pane = paneWith(forwarder);
+        onFx(mouse(MouseEvent.MOUSE_PRESSED, 440, 380, MouseButton.PRIMARY), pane);
+        onFx(mouse(MouseEvent.MOUSE_RELEASED, 440, 380, MouseButton.PRIMARY), pane);
+        drainControlExecutor();
+        assertThat(StubJar.log()).doesNotContain("touchDown", "touchUp");
+        // A probe finished without a further frame, so only the input path can refresh the mapping.
+        basis.set(new int[]{1520, 1760});
+        onFx(mouse(MouseEvent.MOUSE_PRESSED, 440, 380, MouseButton.PRIMARY), pane);
+        basis.set(new int[2]);
+        onFx(mouse(MouseEvent.MOUSE_RELEASED, 1, 1, MouseButton.PRIMARY), pane);
+        drainControlExecutor();
+        assertThat(StubJar.log()).contains("touchDown:880,760", "touchUp:880,760");
+    }
 }

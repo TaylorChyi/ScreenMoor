@@ -111,7 +111,9 @@ Press ⌘⌫ to delete selected files. **Confirming deletes them permanently fro
 
 [Contributing and offline checks](CONTRIBUTING.md)
 
-We developed and tested ScreenMoor on a Huawei Pura X. Other models still need testing. Use a USB cable that supports data transfer.
+Connect one HDC-compatible Huawei HarmonyOS phone with a USB data cable. ScreenMoor uses the active display on conventional phones, book-style and flip phones, wide foldables and tri-folds. No model selection is needed. Let the picture settle after folding, unfolding or rotating. Cover screen mirroring depends on the phone’s software.
+
+We have tested a Huawei Pura X on hardware. Tests for other form factors use simulated display sizes and transitions. Individual models still need hardware testing.
 
 1. **Install ScreenMoor.** Follow the [build guide](AGENTS.md#setup) and supply the [Huawei components](AGENTS.md#components) separately.
 2. **Connect your phone.** Open ScreenMoor and enable USB debugging on your phone. Plug it in, unlock it, authorise this Mac and choose **File transfer** in the phone’s USB options. If you chose another mode, unplug and reconnect the cable, then select File transfer. You can now mirror the screen and browse files at the same time without reconnecting.

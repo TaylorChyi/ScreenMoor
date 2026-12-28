@@ -98,12 +98,6 @@ struct DeviceMetrics: Decodable, Equatable {
         var peak: String? {
             maxKHz.map { String(format: $0 % 10_000 == 0 ? "%.2f GHz" : "%.3f GHz", Double($0) / 1_000_000) }
         }
-
-        // SmartPerf reports the cover panel on Pura X even when the inner display is active.
-        func coverResolution(model: String) -> String? {
-            guard model == "VDE-AL00", width == 980, height == 980 else { return nil }
-            return "980 × 980"
-        }
     }
 
     struct Performance: Decodable, Equatable {
@@ -184,8 +178,21 @@ struct DeviceMetrics: Decodable, Equatable {
         case "EXPAND": ui("已展开", "Unfolded")
         case "FOLD": ui("已折叠", "Folded")
         case "HALF_FOLD": ui("半折叠", "Half-folded")
+        case "EXPAND_BOTH": ui("双轴已展开", "Both hinges open")
+        case "HALF_BOTH": ui("双轴半折叠", "Both hinges half-folded")
+        case "FOLD_EXPAND": ui("左展开，右折叠", "Left open, right folded")
+        case "HALF_EXPAND": ui("左展开，右半折", "Left open, right half-folded")
+        case "EXPAND_HALF": ui("左半折，右展开", "Left half-folded, right open")
+        case "FOLD_HALF": ui("左半折，右折叠", "Left half-folded, right folded")
         default: nil
         }
+    }
+
+    // Only a folded snapshot from this USB session identifies the folded resolution.
+    // SmartPerf may report a fixed hardware mode even while a different panel is active.
+    var foldedResolution: String? {
+        guard foldStatus == "FOLD", let width, let height else { return nil }
+        return "\(min(width, height)) × \(max(width, height))"
     }
 
     var hasDisplay: Bool { (width != nil && height != nil) || refreshRate != nil || foldDescription != nil }
@@ -564,6 +571,7 @@ final class DesktopModel: ObservableObject {
         status.online && !status.multiple && usbFileMode == .other
     }
     @Published private(set) var metrics: DeviceMetrics?
+    private(set) var foldedResolution: String?
     @Published private var finishedInitialMetrics = false
     var waitingForOverview: Bool { status.online && status.supported && !finishedInitialMetrics }
     var updatingOverview: Bool { refreshingMetrics && !waitingForOverview }
@@ -939,6 +947,7 @@ final class DesktopModel: ObservableObject {
         movies.removeAll()
         loadingMovies.removeAll()
         versionTaps = 0
+        foldedResolution = nil
         metrics = nil
         finishedInitialMetrics = false
         refreshingMetrics = false
@@ -1155,7 +1164,10 @@ final class DesktopModel: ObservableObject {
         refreshingMetrics = false
         guard !Task.isCancelled, developer == developerMode else { return }
         // Fall back to identity details on first failure, keep the last snapshot on later failures.
-        if let snapshot { metrics = snapshot }
+        if let snapshot {
+            if let resolution = snapshot.foldedResolution { foldedResolution = resolution }
+            metrics = snapshot
+        }
         finishedInitialMetrics = true
     }
 

@@ -51,6 +51,8 @@ class HdcClientParseTest {
     @DisplayName("parseScreenSize returns empty for unparseable output")
     void parseScreenSize_garbage_returnsEmpty() {
         assertThat(HdcClient.parseScreenSize("error: not supported")).isEmpty();
+        assertThat(HdcClient.parseScreenSize("activeMode: 0x2860")).isEmpty();
+        assertThat(HdcClient.parseScreenSize("activeMode: 32767x2860")).isEmpty();
     }
 
     @Test
@@ -59,6 +61,56 @@ class HdcClientParseTest {
         assertThat(HdcClient.parseRefreshRate("refreshRate=90")).contains(90);
         assertThat(HdcClient.parseRefreshRate("refreshrate=120")).contains(120);
         assertThat(HdcClient.parseRefreshRate("nothing here")).isEmpty();
+        assertThat(HdcClient.parseRefreshRate("refreshRate=99999999999999999999")).isEmpty();
+    }
+
+    @Test
+    @DisplayName("DisplayManager selects current physical panel and ignores history and repeated client data")
+    void currentDisplay_ignoresHistoricalVirtualAndClientPanels() {
+        String dump = """
+                [old event] Default screen id : 1017
+                ---------------- Screen ID: 1017 ----------------
+                DisplayId: 1017
+                RSScreenId: 4294967295
+                SourceMode: 1
+                ScreenPowerState: 10
+                ScreenType: 2
+                Bounds<L,T,W,H>: 0, 0, 980, 980,
+                ---------------- Screen ID: 0 ----------------
+                DisplayFoldStatus: EXPAND
+                DisplayId: 0
+                RSScreenId: 0
+                SourceMode: 0
+                ScreenPowerState: 0
+                ScreenType: 1
+                RefreshRate: 60
+                Bounds<L,T,W,H>: 0, 0, 2120, 1320,
+                MainDisplayIdOfGroup 0
+                ---------------- Display ID: 0 ----------------
+                Bounds<L,T,W,H>: 0, 0, 980, 980,
+                ------------- Client Screen Infos -------------
+                ScreenId: 0
+                Bounds<L,T,W,H>: 0, 0, 980, 980,
+                """;
+        var panel = HdcClient.currentDisplay(dump).orElseThrow();
+        assertThat(panel.width()).isEqualTo(2120);
+        assertThat(panel.height()).isEqualTo(1320);
+        assertThat(HdcClient.parseActiveDisplay(dump).orElseThrow()).containsExactly(1320, 2120);
+        assertThat(panel.section()).contains("RefreshRate: 60");
+    }
+
+    @Test
+    @DisplayName("single unmarked panel is accepted, conflicting panels are ambiguous")
+    void currentDisplay_handlesMissingMarkersWithoutGuessing() {
+        assertThat(HdcClient.parseActiveDisplay("Bounds<L,T,W,H>: 0, 0, 1200, 2600,").orElseThrow())
+                .containsExactly(1200, 2600);
+        assertThat(HdcClient.parseActiveDisplay("Bounds<L,T,W,H>: 0, 0, 1200, 2600,\n"
+                + "Bounds<L,T,W,H>: 0, 0, 980, 980,")).isEmpty();
+        assertThat(HdcClient.parseActiveDisplay("---------------- Screen ID: 7 ----------------\n"
+                + "Bounds<L,T,W,H>: 0, 0, 1200, 2600,\n"
+                + "---------------- Screen ID: 8 ----------------\n"
+                + "ScreenType: 2\nBounds<L,T,W,H>: 0, 0, 980, 980,").orElseThrow())
+                .containsExactly(1200, 2600);
     }
 
     // ---- 折叠屏：uitest dumpLayout 根 bounds 解析（2026-12-07 Pura X 实测格式） ----
