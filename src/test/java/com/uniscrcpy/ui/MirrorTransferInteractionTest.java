@@ -11,6 +11,7 @@ import javafx.scene.control.Button;
 import javafx.scene.control.CheckBox;
 import javafx.scene.control.Label;
 import javafx.scene.control.ScrollPane;
+import javafx.scene.control.TextArea;
 import javafx.scene.control.TextField;
 import javafx.scene.input.InputMethodEvent;
 import javafx.scene.input.KeyCode;
@@ -18,9 +19,7 @@ import javafx.scene.input.KeyEvent;
 import javafx.scene.image.Image;
 import javafx.scene.image.ImageView;
 import javafx.scene.image.WritableImage;
-import javafx.scene.layout.HBox;
 import javafx.scene.layout.StackPane;
-import javafx.scene.layout.VBox;
 import javafx.stage.Screen;
 import javafx.stage.Stage;
 import org.junit.jupiter.api.Test;
@@ -182,6 +181,100 @@ class MirrorTransferInteractionTest {
         });
     }
 
+    @Test void textComposerWaitsForCompletionAndProtectsTheNextDraft() throws Exception {
+        onMirror(432, 234, host -> {
+            var submissions = new java.util.ArrayList<String>();
+            var replies = new java.util.ArrayList<java.util.function.Consumer<Boolean>>();
+            for (var language : I18n.Lang.values()) {
+                I18n.setLang(language);
+                var scene = MirrorWindow.textInputScene(language == I18n.Lang.EN, (text, done) -> {
+                    submissions.add(text);
+                    replies.add(done);
+                });
+                submissions.clear();
+                replies.clear();
+                ((Stage) host.getScene().getWindow()).setScene(scene);
+                var editor = (TextArea) scene.lookup(".text-area");
+                var send = (Button) scene.lookup(".compose-send");
+                assertThat(send.isDisabled()).isTrue();
+                editor.setText("第一行");
+                editor.end();
+                editor.fireEvent(new KeyEvent(KeyEvent.KEY_PRESSED, "", "", KeyCode.ENTER, true, false, false, false));
+                editor.appendText("第二行");
+                assertThat(editor.getText()).isEqualTo("第一行\n第二行");
+                assertThat(submissions).isEmpty();
+                editor.fireEvent(new KeyEvent(KeyEvent.KEY_PRESSED, "", "", KeyCode.ENTER, false, false, false, false));
+                assertThat(send.isDisabled()).isTrue();
+                editor.appendText("草稿");
+                send.fire();
+                assertThat(submissions).containsExactly("第一行\n第二行");
+                replies.getFirst().accept(true);
+                assertThat(editor.getText()).isEqualTo("草稿");
+                send.fire();
+                replies.getLast().accept(false);
+                assertThat(editor.getText()).isEqualTo("草稿");
+                assertThat(send.isDisabled()).isFalse();
+                editor.setText("a long line of text\n".repeat(500));
+                editor.end();
+                var root = scene.getRoot();
+                root.resize(320, 190);
+                root.applyCss(); root.layout();
+                assertThat(send.localToScene(send.getLayoutBounds()).getMaxY()).isLessThanOrEqualTo(190);
+                assertThat(editor.getHeight()).isGreaterThan(40);
+                ((Stage) scene.getWindow()).setScene(host.getScene());
+            }
+        });
+    }
+
+    @Test void dropTargetsAndShotActionsFitBothThemesAndMiniSize() throws Exception {
+        Path image = folder.resolve("mini.png");
+        javax.imageio.ImageIO.write(new BufferedImage(8, 24, BufferedImage.TYPE_INT_RGB), "png", image.toFile());
+        onMirror(282, 520, host -> {
+            var scene = host.getScene();
+            var stage = (Stage) scene.getWindow();
+            for (var lang : I18n.Lang.values()) {
+                I18n.setLang(lang);
+                var drop = new MirrorFileDrop(stage, scene, host, () -> null, ignored -> {});
+                drop.preview(List.of(image.toFile()));
+                var left = (Label) drop.imageZones.getChildren().getFirst();
+                var right = (Label) drop.imageZones.getChildren().getLast();
+                var selected = PseudoClass.getPseudoClass("selected");
+                for (var dark : List.of(false, true)) {
+                    host.pseudoClassStateChanged(PseudoClass.getPseudoClass("dark"), dark);
+                    for (int width : List.of(282, 180, 282)) {
+                        host.resize(width, width == 180 ? 160 : 520);
+                        host.applyCss(); host.layout(); host.applyCss(); host.layout();
+                        assertThat(left.getWidth()).isCloseTo(right.getWidth(), org.assertj.core.data.Offset.offset(1.0));
+                        assertThat(right.getText()).isEqualTo(I18n.t(width == 180 ? "mw.dropAlbumShort" : "mw.dropToAlbum"));
+                        drop.selectZone(scene.getWidth() / 2);
+                        assertThat(right.getPseudoClassStates()).contains(selected);
+                        assertThat(left.getPseudoClassStates()).doesNotContain(selected);
+                        drop.selectZone(0);
+                        assertThat(left.getPseudoClassStates()).contains(selected);
+                        assertThat(right.getPseudoClassStates()).doesNotContain(selected);
+                    }
+                }
+                drop.dispose();
+                for (int i = 0; i < 8; i++) {
+                    var card = new MirrorShotPreview(host, stage, image, ignored -> {}, ignored -> false);
+                    host.resize(180, 160);
+                    host.applyCss(); host.layout(); host.applyCss(); host.layout();
+                    assertThat(host.lookupAll(".shot-action")).hasSize(2);
+                    for (var node : host.lookupAll(".button")) {
+                        var bounds = node.localToScene(node.getLayoutBounds());
+                        assertThat(bounds.getMinX()).isPositive();
+                        assertThat(bounds.getMaxX()).isLessThanOrEqualTo(180);
+                        assertThat(bounds.getMaxY()).isLessThanOrEqualTo(160);
+                        assertThat(MirrorShotPreview.contains(node)).isTrue();
+                    }
+                    ((Button) host.lookup(".shot-close")).fire();
+                    card.dispose();
+                    assertThat(host.getChildren()).isEmpty();
+                }
+            }
+        });
+    }
+
     @Test void imageZonesAndMiniRestoreKeepTargetsVisible() throws Exception {
         SideToolbarTest.initToolkit();
         Platform.setImplicitExit(false);
@@ -191,6 +284,8 @@ class MirrorTransferInteractionTest {
         var task = new FutureTask<Void>(() -> {
             Stage stage = new Stage();
             StackPane host = new StackPane();
+            host.getStyleClass().add("mirror");
+            host.getStylesheets().add(ScreenMoorMirror.STYLE);
             stage.setScene(new Scene(host, 320, 500));
             stage.show();
             var drop = new MirrorFileDrop(stage, stage.getScene(), host,
@@ -251,8 +346,7 @@ class MirrorTransferInteractionTest {
                 return false;
             });
             preview.set(card);
-            var actions = (HBox) ((VBox) host.getChildren().getLast()).getChildren().get(1);
-            Button copy = (Button) actions.getChildren().getFirst();
+            Button copy = (Button) host.lookup(".shot-action.primary");
             copy.fire();
             assertThat(copy.isDisabled()).isTrue();
             return null;

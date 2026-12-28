@@ -217,3 +217,107 @@
 .mirror .conflict-sheet .check-box:focus-visible .box { -fx-border-color: -sheet-focus; }
 .mirror .conflict-sheet .text-field:invalid { -fx-border-color: -sheet-danger; }
 .mirror .conflict-error { -fx-text-fill: -sheet-danger; -fx-font-size: 12px; }
+
+/* Drop targets and screenshot actions sit on the same surface over any video. */
+.mirror .image-zones, .mirror .drop-hint, .mirror .shot-card {
+    -fx-background-color: -paper;
+    -fx-background-radius: 16;
+    -fx-border-color: -rule;
+    -fx-border-radius: 16;
+    -fx-padding: 6;
+    -fx-effect: dropshadow(gaussian, rgba(0,0,0,0.20), 20, 0, 0, 4);
+}
+.mirror:dark .image-zones, .mirror:dark .drop-hint, .mirror:dark .shot-card {
+    -fx-effect: dropshadow(gaussian, rgba(0,0,0,0.32), 18, 0, 0, 4);
+}
+.mirror .drop-zone, .mirror .drop-hint {
+    -fx-font-family: "PingFang SC Semibold";
+    -fx-font-size: 12px;
+    -fx-text-fill: -ink;
+    -fx-graphic-text-gap: 7;
+    -fx-background-radius: 11;
+}
+.mirror .drop-zone:selected { -fx-background-color: -ink; -fx-text-fill: -paper; }
+.mirror .drop-zone:selected .glyph { -fx-stroke: -paper; }
+.mirror .drop-hint {
+    -fx-padding: 11 14;
+    -fx-border-radius: 11;
+    -fx-graphic-text-gap: 9;
+    -fx-text-alignment: center;
+}
+.mirror .drop-hint:invalid { -fx-text-fill: -sheet-danger; }
+
+.mirror .shot-card { -fx-padding: 7; }
+.mirror .shot-well { -fx-background-color: -video; -fx-background-radius: 9; }
+.mirror .shot-thumb { -fx-cursor: open-hand; }
+.mirror .shot-close, .mirror .shot-action, .mirror .compose-send {
+    -fx-cursor: hand;
+    -fx-font-family: "PingFang SC Semibold";
+    -fx-font-size: 12px;
+    -fx-text-fill: -ink;
+    -fx-background-color: -hover;
+    -fx-background-insets: 0;
+    -fx-background-radius: 9;
+    -fx-border-color: transparent;
+    -fx-border-radius: 9;
+    -fx-padding: 4 2;
+    -fx-min-height: 30;
+    -fx-graphic-text-gap: 5;
+}
+.mirror .shot-close {
+    -fx-background-color: -paper;
+    -fx-background-radius: 12;
+    -fx-border-radius: 12;
+    -fx-border-color: -rule;
+    -fx-padding: 0;
+    -fx-min-width: 23;
+    -fx-min-height: 23;
+}
+.mirror .shot-card .glyph, .mirror .compose-send .glyph { -fx-stroke-width: 1.45; }
+.mirror .shot-close:hover, .mirror .shot-action:hover { -fx-background-color: -pressed; }
+.mirror .shot-action.primary, .mirror .compose-send {
+    -fx-background-color: -ink;
+    -fx-text-fill: -paper;
+}
+.mirror .shot-action.primary:hover, .mirror .compose-send:hover { -fx-background-color: -sheet-strong-hover; }
+.mirror .shot-action.primary .glyph, .mirror .compose-send .glyph { -fx-stroke: -paper; }
+.mirror .shot-card .button:armed, .mirror .compose-send:armed { -fx-opacity: 0.78; }
+.mirror .shot-card .button:disabled, .mirror .compose-send:disabled { -fx-opacity: 0.48; -fx-cursor: default; }
+.mirror .shot-card .button:focus-visible, .mirror .compose-send:focus-visible { -fx-border-color: -sheet-focus; }
+
+/* Long text uses a resizable editor with a fixed action row. */
+.mirror.text-composer { -fx-background-color: -paper; -fx-padding: 18; }
+.mirror .compose-title {
+    -fx-text-fill: -ink;
+    -fx-font-size: 16px;
+    -fx-font-family: "PingFang SC Semibold";
+    -fx-graphic-text-gap: 9;
+}
+.mirror .compose-send { -fx-padding: 6 16; -fx-min-height: 32; -fx-graphic-text-gap: 7; }
+.text-composer .text-area {
+    -fx-font-size: 14px;
+    -fx-background-color: -sheet-input;
+    -fx-background-insets: 0;
+    -fx-background-radius: 11;
+    -fx-border-color: -rule;
+    -fx-border-radius: 11;
+    -fx-padding: 4;
+}
+.text-composer .text-area:focused { -fx-border-color: -sheet-focus; }
+.text-composer .text-area .scroll-pane, .text-composer .text-area .viewport,
+.text-composer .text-area .content, .text-composer .text-area .scroll-bar {
+    -fx-background-color: transparent;
+    -fx-background-insets: 0;
+}
+.text-composer .text-area .content { -fx-padding: 6 8; }
+.text-composer .text-area .scroll-bar:vertical { -fx-pref-width: 8; }
+.text-composer .text-area .scroll-bar .thumb {
+    -fx-background-color: -muted;
+    -fx-background-insets: 0 1;
+    -fx-background-radius: 4;
+    -fx-opacity: 0.6;
+}
+.text-composer .text-area .scroll-bar .increment-button,
+.text-composer .text-area .scroll-bar .decrement-button,
+.text-composer .text-area .scroll-bar .increment-arrow,
+.text-composer .text-area .scroll-bar .decrement-arrow { -fx-padding: 0; }

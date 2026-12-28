@@ -3,9 +3,13 @@ package com.uniscrcpy.ui;
 import javafx.animation.KeyFrame;
 import javafx.animation.KeyValue;
 import javafx.animation.Timeline;
+import javafx.css.PseudoClass;
+import javafx.event.EventHandler;
+import javafx.geometry.Insets;
 import javafx.scene.Node;
 import javafx.util.Duration;
 import javafx.scene.Scene;
+import javafx.scene.control.ContentDisplay;
 import javafx.scene.control.Label;
 import javafx.scene.input.DragEvent;
 import javafx.scene.input.TransferMode;
@@ -30,6 +34,12 @@ import static com.uniscrcpy.util.I18n.t;
 
 /** Finder drops into the mirror. The caller owns the transfer and its result. */
 final class MirrorFileDrop {
+    private static final PseudoClass SELECTED = PseudoClass.getPseudoClass("selected");
+    private static final PseudoClass INVALID = PseudoClass.getPseudoClass("invalid");
+    private static final String DOWNLOAD = "M2 8V5Q2 3 4 3H9L12 6H21Q23 6 23 8V19Q23 21 21 21H4Q2 21 2 19Z "
+            + "M12.5 9V17M9 13.5L12.5 17L16 13.5";
+    private static final String ALBUM = "M6 8Q6 6 8 6H21Q23 6 23 8V19Q23 21 21 21H8Q6 21 6 19Z "
+            + "M2 17V5Q2 2 5 2H18M6 17L11 12L15 16L18 13L23 18M17.5 9.5H18";
     private static final Set<String> GALLERY_IMAGES = Set.of(
             "png", "jpeg", "jpg", "heic", "heif", "gif", "webp", "bmp", "tif", "tiff", "dng", "avif");
 
@@ -38,7 +48,7 @@ final class MirrorFileDrop {
     private final Scene scene;
     private final StackPane overlayHost;
     final Label dropHint = new Label();
-    final HBox imageZones = new HBox(8);
+    final HBox imageZones = new HBox(5);
     private final Label downloadZone = new Label();
     private final Label albumZone = new Label();
     private Boolean albumSelected;
@@ -46,6 +56,9 @@ final class MirrorFileDrop {
     private final Timeline move = new Timeline();
     private List<java.io.File> hoveredFiles = List.of();
     private List<Path> hoveredPaths = List.of();
+    private final EventHandler<DragEvent> overFilter = this::over;
+    private final EventHandler<DragEvent> dropFilter = this::drop;
+    private final EventHandler<DragEvent> exitFilter = this::exit;
 
     MirrorFileDrop(Stage stage, Scene scene, StackPane overlayHost,
                    Supplier<BiConsumer<List<Path>, Boolean>> handler,
@@ -62,37 +75,49 @@ final class MirrorFileDrop {
             dropHint.setMaxWidth(340);
             dropHint.setWrapText(true);
             dropHint.setAlignment(Pos.CENTER);
-            dropHint.setStyle("-fx-background-color: #20232bee; -fx-text-fill: white; "
-                    + "-fx-background-radius: 9; -fx-padding: 10 14;");
+            dropHint.getStyleClass().add("drop-hint");
+            dropHint.setGraphic(ScreenMoorMirror.glyph("M7 1V10M3 6L7 10L11 6M1 10V14H13V10"));
             dropHint.setVisible(false);
             StackPane.setAlignment(dropHint, Pos.BOTTOM_CENTER);
-            StackPane.setMargin(dropHint, new javafx.geometry.Insets(0, 0, 18, 0));
+            StackPane.setMargin(dropHint, new Insets(0, 12, 16, 12));
             overlayHost.getChildren().add(dropHint);
+            downloadZone.setGraphic(ScreenMoorMirror.glyph(DOWNLOAD));
+            albumZone.setGraphic(ScreenMoorMirror.glyph(ALBUM));
             for (Label zone : List.of(downloadZone, albumZone)) {
-                zone.setMouseTransparent(true);
-                zone.setWrapText(true);
+                zone.getStyleClass().add("drop-zone");
+                zone.setContentDisplay(ContentDisplay.TOP);
                 zone.setAlignment(Pos.CENTER);
-                zone.setMaxWidth(Double.MAX_VALUE);
+                zone.setMaxSize(Double.MAX_VALUE, Double.MAX_VALUE);
                 zone.setMinWidth(0);
-                zone.setMinHeight(82);
+                // Equal widths keep the visible boundary at the actual drop midpoint.
+                zone.setPrefWidth(0);
                 HBox.setHgrow(zone, javafx.scene.layout.Priority.ALWAYS);
             }
+            imageZones.getStyleClass().add("image-zones");
+            imageZones.widthProperty().addListener((o, old, width) -> updateLabels());
             imageZones.getChildren().setAll(downloadZone, albumZone);
-            imageZones.setMaxWidth(350);
-            imageZones.setMaxHeight(82);
+            imageZones.setMaxSize(340, 82);
             imageZones.setMouseTransparent(true);
             imageZones.managedProperty().bind(imageZones.visibleProperty());
             imageZones.setVisible(false);
             StackPane.setAlignment(imageZones, Pos.BOTTOM_CENTER);
-            StackPane.setMargin(imageZones, new javafx.geometry.Insets(0, 12, 18, 12));
+            StackPane.setMargin(imageZones, new Insets(0, 12, 16, 12));
             overlayHost.getChildren().add(imageZones);
         }
-        scene.addEventFilter(DragEvent.DRAG_OVER, this::over);
-        scene.addEventFilter(DragEvent.DRAG_DROPPED, this::drop);
-        scene.addEventFilter(DragEvent.DRAG_EXITED, e -> {
-            if (e.getSceneX() < 0 || e.getSceneY() < 0 ||
-                    e.getSceneX() > scene.getWidth() || e.getSceneY() > scene.getHeight()) hideHint();
-        });
+        scene.addEventFilter(DragEvent.DRAG_OVER, overFilter);
+        scene.addEventFilter(DragEvent.DRAG_DROPPED, dropFilter);
+        scene.addEventFilter(DragEvent.DRAG_EXITED, exitFilter);
+    }
+
+    private void exit(DragEvent e) {
+        if (e.getSceneX() < 0 || e.getSceneY() < 0 ||
+                e.getSceneX() > scene.getWidth() || e.getSceneY() > scene.getHeight()) hideHint();
+    }
+
+    private void updateLabels() {
+        boolean compact = imageZones.getWidth() > 0 && imageZones.getWidth() < 252;
+        downloadZone.setText(t(compact ? "mw.dropDownloadsShort" : "mw.dropToDownload"));
+        albumZone.setText(t(compact ? "mw.dropAlbumShort" : "mw.dropToAlbum"));
     }
 
     private void over(DragEvent event) {
@@ -114,12 +139,13 @@ final class MirrorFileDrop {
         if (overlayHost != null) {
             boolean images = onlyGalleryImages(hoveredPaths);
             dropHint.setText(hoveredPaths.isEmpty() ? t("mw.dropInvalid") : t("mw.dropDownloadHint"));
+            dropHint.pseudoClassStateChanged(INVALID, hoveredPaths.isEmpty());
+            dropHint.setContentDisplay(hoveredPaths.isEmpty() ? ContentDisplay.TEXT_ONLY : ContentDisplay.LEFT);
             dropHint.setVisible(!images);
             imageZones.setVisible(images);
             appear(images ? imageZones : dropHint);
             if (images) {
-                downloadZone.setText(t("mw.dropToDownload"));
-                albumZone.setText(t("mw.dropToAlbum"));
+                updateLabels();
                 selectZone(0);
             }
         }
@@ -130,18 +156,18 @@ final class MirrorFileDrop {
                 && sceneWidth > 0 && sceneX >= sceneWidth / 2;
     }
 
-    private void selectZone(double sceneX) {
+    void selectZone(double sceneX) {
         if (!imageZones.isVisible()) return;
         boolean album = albumAt(sceneX, scene.getWidth());
         if (albumSelected != null && album == albumSelected) return;
         albumSelected = album;
-        downloadZone.setStyle(zoneStyle(!album));
-        albumZone.setStyle(zoneStyle(album));
+        downloadZone.pseudoClassStateChanged(SELECTED, !album);
+        albumZone.pseudoClassStateChanged(SELECTED, album);
         if (animates()) {
             move.stop();
             move.getKeyFrames().setAll(new KeyFrame(Duration.millis(140),
-                    new KeyValue(downloadZone.translateYProperty(), album ? 0 : -4),
-                    new KeyValue(albumZone.translateYProperty(), album ? -4 : 0)));
+                    new KeyValue(downloadZone.getGraphic().translateYProperty(), album ? 0 : -2),
+                    new KeyValue(albumZone.getGraphic().translateYProperty(), album ? -2 : 0)));
             move.playFromStart();
         }
     }
@@ -160,15 +186,6 @@ final class MirrorFileDrop {
         enter.getKeyFrames().setAll(new KeyFrame(Duration.millis(160),
                 new KeyValue(hint.opacityProperty(), 1), new KeyValue(hint.translateYProperty(), 0)));
         enter.playFromStart();
-    }
-
-    private static String zoneStyle(boolean selected) {
-        return "-fx-background-color: " + (selected ? "#286596f5" : "#2a3545f5")
-                + "; -fx-border-color: " + (selected ? "#85d0ff" : "#67788d")
-                + "; -fx-border-width: " + (selected ? "2" : "1")
-                + "; -fx-text-fill: " + (selected ? "white" : "#dce6f4")
-                + "; -fx-font-size: 12px; -fx-font-weight: 600; -fx-background-radius: 10;"
-                + " -fx-border-radius: 10; -fx-padding: 8;";
     }
 
     private void drop(DragEvent event) {
@@ -199,9 +216,13 @@ final class MirrorFileDrop {
         enter.getKeyFrames().clear();
         move.getKeyFrames().clear();
         albumSelected = null;
-        for (Node node : List.of(dropHint, imageZones, downloadZone, albumZone)) {
+        for (Node node : List.of(dropHint, imageZones)) {
             node.setOpacity(1);
             node.setTranslateY(0);
+        }
+        if (overlayHost != null) {
+            downloadZone.getGraphic().setTranslateY(0);
+            albumZone.getGraphic().setTranslateY(0);
         }
         hoveredFiles = List.of();
         hoveredPaths = List.of();
@@ -236,6 +257,9 @@ final class MirrorFileDrop {
     }
 
     void dispose() {
+        scene.removeEventFilter(DragEvent.DRAG_OVER, overFilter);
+        scene.removeEventFilter(DragEvent.DRAG_DROPPED, dropFilter);
+        scene.removeEventFilter(DragEvent.DRAG_EXITED, exitFilter);
         hideHint();
         if (overlayHost != null) overlayHost.getChildren().removeAll(dropHint, imageZones);
     }

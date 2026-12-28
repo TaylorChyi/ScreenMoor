@@ -3,8 +3,12 @@ package com.uniscrcpy.ui;
 import javafx.animation.PauseTransition;
 import javafx.animation.FadeTransition;
 import javafx.animation.ScaleTransition;
+import javafx.beans.binding.Bindings;
+import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.control.Button;
+import javafx.scene.control.ContentDisplay;
+import javafx.scene.control.Tooltip;
 import javafx.scene.image.Image;
 import javafx.scene.image.ImageView;
 import javafx.scene.Node;
@@ -12,8 +16,10 @@ import javafx.scene.input.Clipboard;
 import javafx.scene.input.ClipboardContent;
 import javafx.scene.input.TransferMode;
 import javafx.scene.layout.HBox;
+import javafx.scene.layout.Priority;
 import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
+import javafx.scene.shape.Rectangle;
 import javafx.stage.FileChooser;
 import javafx.stage.Stage;
 import javafx.util.Duration;
@@ -62,34 +68,59 @@ final class MirrorShotPreview {
         this.feedback = feedback;
         this.clipboardWriter = clipboardWriter;
         if (!Files.isRegularFile(screenshot)) return;
-        thumbnail = new Image(screenshot.toUri().toString(), 120, 120, true, true, true);
+        thumbnail = new Image(screenshot.toUri().toString(), 320, 240, true, true, true);
+        var well = new StackPane(thumb);
+        well.getStyleClass().add("shot-well");
+        well.setMinSize(0, 0);
+        well.setPrefSize(0, 116);
+        VBox.setVgrow(well, Priority.ALWAYS);
+        var corners = new Rectangle();
+        corners.setArcWidth(18);
+        corners.setArcHeight(18);
+        corners.widthProperty().bind(well.widthProperty());
+        corners.heightProperty().bind(well.heightProperty());
+        well.setClip(corners);
+        thumb.getStyleClass().add("shot-thumb");
         thumb.setImage(thumbnail);
-        thumb.setFitWidth(120);
-        thumb.setFitHeight(120);
+        thumb.fitWidthProperty().bind(well.widthProperty());
+        thumb.fitHeightProperty().bind(well.heightProperty());
         thumb.setPreserveRatio(true);
+        thumb.setAccessibleText(t("mw.shotDrag"));
+        Tooltip.install(thumb, new Tooltip(t("mw.shotDrag")));
         thumb.setOnDragDetected(e -> {
             var board = thumb.startDragAndDrop(TransferMode.COPY);
             var content = new ClipboardContent();
             content.putFiles(List.of(screenshot.toFile()));
             board.setContent(content);
+            expiry.pause();
             e.consume();
         });
-        copyButton = new Button(t("mw.shotCopy"));
-        copyButton.setOnAction(e -> copy());
-        Button save = new Button(t("mw.shotSave"));
-        save.setOnAction(e -> save());
-        Button close = new Button("×");
+        thumb.setOnDragDone(e -> { if (!disposed && !copying) expiry.playFromStart(); });
+        var close = new Button("", ScreenMoorMirror.glyph("M2 2L10 10M10 2L2 10"));
+        close.getStyleClass().add("shot-close");
+        close.setAccessibleText(t("mw.shotDismiss"));
+        close.setTooltip(new Tooltip(t("mw.shotDismiss")));
         close.setOnAction(e -> dispose());
-        HBox actions = new HBox(4, copyButton, save, close);
+        StackPane.setAlignment(close, Pos.TOP_RIGHT);
+        StackPane.setMargin(close, new Insets(5));
+        well.getChildren().add(close);
+
+        copyButton = action("mw.shotCopy", "M4 4V2Q4 1 5 1H12Q13 1 13 2V9Q13 10 12 10H10 "
+                + "M2 4H8Q10 4 10 6V12Q10 14 8 14H2Q1 14 1 12V6Q1 4 2 4Z");
+        copyButton.getStyleClass().add("primary");
+        copyButton.setOnAction(e -> copy());
+        Button save = action("mw.shotSave", "M7 1V10M3 6L7 10L11 6M1 10V14H13V10");
+        save.setOnAction(e -> save());
+        HBox actions = new HBox(6, copyButton, save);
         actions.setAlignment(Pos.CENTER);
-        card.getChildren().setAll(thumb, actions);
+        card.getChildren().setAll(well, actions);
         card.getProperties().put("screenmoor.shotPreview", Boolean.TRUE);
+        card.getStyleClass().add("shot-card");
         card.setAlignment(Pos.CENTER);
-        card.setMaxSize(150, 165);
-        card.setStyle("-fx-padding: 8; -fx-background-color: #20232be8; "
-                + "-fx-background-radius: 10; -fx-effect: dropshadow(gaussian, #0009, 12, 0, 0, 3);");
+        card.setMinSize(0, 0);
+        card.setMaxSize(178, 168);
         StackPane.setAlignment(card, Pos.BOTTOM_RIGHT);
-        StackPane.setMargin(card, new javafx.geometry.Insets(0, 12, 12, 0));
+        StackPane.setMargin(card, new Insets(10, 12, 12, 12));
         display.getChildren().add(card);
         if (motionAllowed()) {
             card.setScaleX(0.78);
@@ -105,6 +136,18 @@ final class MirrorShotPreview {
         }
         expiry.setOnFinished(e -> dispose());
         expiry.play();
+    }
+
+    private static Button action(String key, String path) {
+        var button = new Button(t(key), ScreenMoorMirror.glyph(path));
+        button.getStyleClass().add("shot-action");
+        button.setMinWidth(0);
+        button.setPrefWidth(0);
+        button.setMaxWidth(Double.MAX_VALUE);
+        HBox.setHgrow(button, Priority.ALWAYS);
+        button.contentDisplayProperty().bind(Bindings.when(button.widthProperty().lessThan(73)
+                .or(button.disabledProperty())).then(ContentDisplay.TEXT_ONLY).otherwise(ContentDisplay.LEFT));
+        return button;
     }
 
     static boolean contains(Object target) {
@@ -183,12 +226,18 @@ final class MirrorShotPreview {
     }
 
     private void save() {
-        if (!Files.isRegularFile(screenshot)) return;
+        if (disposed || !Files.isRegularFile(screenshot)) return;
         FileChooser chooser = new FileChooser();
         chooser.setTitle(t("mw.shotSave"));
         chooser.setInitialFileName(screenshot.getFileName().toString());
         chooser.getExtensionFilters().add(new FileChooser.ExtensionFilter("PNG", "*.png"));
-        var selected = chooser.showSaveDialog(owner);
+        expiry.pause();
+        java.io.File selected;
+        try {
+            selected = chooser.showSaveDialog(owner);
+        } finally {
+            if (!disposed && !copying) expiry.playFromStart();
+        }
         if (selected == null) return;
         try {
             if (!screenshot.equals(selected.toPath())) {

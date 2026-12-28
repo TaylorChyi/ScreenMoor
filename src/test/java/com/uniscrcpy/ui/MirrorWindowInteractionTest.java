@@ -106,7 +106,7 @@ class MirrorWindowInteractionTest {
     }
 
     private static Node previewTarget(StackPane display) {
-        return ((javafx.scene.layout.Pane) display.getChildren().getFirst()).getChildren().getFirst();
+        return display.lookup(".shot-thumb");
     }
 
     private static void captureShot(Path image) throws Exception {
@@ -114,6 +114,8 @@ class MirrorWindowInteractionTest {
         Platform.runLater(() -> {
             Stage stage = new Stage();
             StackPane display = new StackPane();
+            display.getStyleClass().add("mirror");
+            display.getStylesheets().add(ScreenMoorMirror.STYLE);
             stage.setScene(new Scene(display, 300, 300));
             stage.show();
             var preview = new MirrorShotPreview(display, stage, image, ignored -> {});

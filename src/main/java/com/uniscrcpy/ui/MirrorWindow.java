@@ -7,18 +7,26 @@ import com.uniscrcpy.util.I18n;
 import com.uniscrcpy.core.session.MirrorSession;
 import com.uniscrcpy.core.session.SessionManager;
 import com.uniscrcpy.adapter.VideoConfig;
+import javafx.beans.property.SimpleBooleanProperty;
+import javafx.css.PseudoClass;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.Scene;
 import javafx.scene.control.Alert;
+import javafx.scene.control.Button;
 import javafx.scene.control.Label;
+import javafx.scene.control.TextArea;
 import javafx.scene.effect.DropShadow;
 import javafx.scene.image.ImageView;
+import javafx.scene.input.InputMethodEvent;
+import javafx.scene.input.KeyCode;
+import javafx.scene.input.KeyEvent;
 import javafx.scene.layout.Background;
 import javafx.scene.layout.BackgroundFill;
 import javafx.scene.layout.CornerRadii;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
+import javafx.scene.layout.Region;
 import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
 import javafx.scene.paint.Color;
@@ -63,6 +71,7 @@ public final class MirrorWindow {
     private boolean miniMode;
     private boolean pinnedBeforeMini;
     private MirrorShotPreview shotPreview;
+    private Stage textDialog;
     private MirrorTransferConflict transferConflict;
     private MirrorMiniOverlay miniOverlay;
     private double miniDragX;
@@ -271,6 +280,9 @@ public final class MirrorWindow {
     public void setDark(boolean value) {
         dark = value;
         if (mirror != null) mirror.setDark(value);
+        if (textDialog != null) {
+            textDialog.getScene().getRoot().pseudoClassStateChanged(PseudoClass.getPseudoClass("dark"), value);
+        }
     }
 
     private Scene classicScene(ImageView view) {
@@ -1045,79 +1057,88 @@ public final class MirrorWindow {
         return success && current.startsWith(sent) ? current.substring(sent.length()) : current;
     }
 
-    /** 中文/长文本输入对话框：真实 TextArea 完整支持输入法与粘贴，回车整段注入。
-     *  样式与控制中心一致（黑字 + 蓝底圆角主按钮，用户定稿 2026-12-01）。 */
     private void onTextInput() {
-        if (session == null) {
+        if (session == null) return;
+        if (textDialog != null) {
+            textDialog.requestFocus();
             return;
         }
-        javafx.stage.Stage dialog = new javafx.stage.Stage();
+        var dialog = new Stage();
         dialog.initOwner(stage);
-        dialog.setTitle(t("mw.textTitle"));
+        dialog.setTitle("ScreenMoor");
+        dialog.setScene(textInputScene(dark, this::sendText));
+        dialog.setMinWidth(320);
+        dialog.setMinHeight(224);
+        dialog.setOnHidden(e -> textDialog = null);
+        textDialog = dialog;
+        dialog.show();
+        dialog.getScene().lookup(".text-area").requestFocus();
+    }
 
-        var area = new javafx.scene.control.TextArea();
+    static Scene textInputScene(boolean dark, java.util.function.BiConsumer<String,
+            java.util.function.Consumer<Boolean>> submit) {
+        var phone = ScreenMoorMirror.glyph("M4 1H13Q16 1 16 4V19Q16 22 13 22H4Q1 22 1 19V4Q1 1 4 1Z "
+                + "M7 4H10M7 19H10");
+        var title = new Label(t("mw.textTitle"), phone);
+        title.getStyleClass().add("compose-title");
+        var area = new TextArea();
         area.setPromptText(t("mw.textPrompt"));
+        area.setAccessibleText(title.getText());
         area.setWrapText(true);
-        area.setPrefRowCount(4);
-        // 苹方必须用具体字重家族（同 unified-theme.css .root 注释：裸 "PingFang SC"
-        // 走 JavaFX 合成路径在 macOS 26 触发字形图集乱码）
-        area.setStyle("-fx-text-fill: #000000; -fx-font-size: 13px; -fx-font-family: \"PingFang SC Semibold\";");
+        area.setMinSize(0, 0);
+        VBox.setVgrow(area, Priority.ALWAYS);
 
         var hint = new Label(t("mw.textHint"));
-        hint.setTextFill(Color.web("#515154"));
-        hint.setStyle("-fx-font-size: 11px;");
-        hint.setPadding(new Insets(4, 0, 0, 0));
-
-        var send = new javafx.scene.control.Button(t("mw.textSend"));
-        send.setDefaultButton(true);
-        send.getStyleClass().addAll("btn", "btn-primary");
-        send.setStyle("-fx-background-color: #0A84FF; -fx-text-fill: #ffffff;"
-                + " -fx-background-radius: 8; -fx-padding: 7 26 7 26; -fx-font-size: 12px;"
-                + " -fx-font-family: \"PingFang SC Semibold\"; -fx-font-weight: normal; -fx-cursor: hand;");
-        send.setOnMouseEntered(e -> send.setStyle(send.getStyle()
-                + "-fx-background-color: #0071E3;"));
-        send.setOnMouseExited(e -> send.setStyle(send.getStyle()
-                .replace("-fx-background-color: #0071E3;", "-fx-background-color: #0A84FF;")));
+        hint.getStyleClass().add("hint");
+        hint.setWrapText(true);
+        hint.setMinWidth(0);
+        hint.setMaxWidth(Double.MAX_VALUE);
+        HBox.setHgrow(hint, Priority.ALWAYS);
+        var sending = new SimpleBooleanProperty();
+        var composing = new SimpleBooleanProperty();
+        area.addEventFilter(InputMethodEvent.INPUT_METHOD_TEXT_CHANGED,
+                event -> composing.set(!event.getComposed().isEmpty()));
+        var send = new Button(t("mw.textSend"),
+                ScreenMoorMirror.glyph("M1 6L13 1L9 14L6 9ZM6 9L13 1"));
+        send.getStyleClass().addAll("compose-send", "primary");
+        send.setMinWidth(Region.USE_PREF_SIZE);
+        send.disableProperty().bind(sending.or(composing).or(area.lengthProperty().isEqualTo(0)));
         send.setOnAction(e -> {
-            if (send.isDisable()) return;
+            if (send.isDisabled()) return;
             String text = area.getText();
-            if (text.isEmpty()) {
-                return;
-            }
-            send.setDisable(true);
-            sendText(text, success -> {
-                send.setDisable(false);
-                if (!dialog.isShowing()) return;
+            sending.set(true);
+            send.setText(t("mw.textSending"));
+            submit.accept(text, success -> {
+                sending.set(false);
+                send.setText(t("mw.textSend"));
                 if (success) {
-                    area.setText(remainingDraftAfterSend(area.getText(), text, true));
+                    String draft = remainingDraftAfterSend(area.getText(), text, true);
+                    if (!draft.equals(area.getText())) {
+                        area.setText(draft);
+                        area.positionCaret(draft.length());
+                    }
                 }
-                area.requestFocus();
+                if (area.getScene().getWindow() != null && area.getScene().getWindow().isShowing()) {
+                    area.requestFocus();
+                }
             });
         });
-        area.setOnKeyPressed(e -> {
-            if (e.getCode() == javafx.scene.input.KeyCode.ENTER
-                    && !e.isShiftDown()) {
-                send.fire();
-                e.consume();
-            }
+        area.addEventFilter(KeyEvent.KEY_PRESSED, event -> {
+            if (event.getCode() != KeyCode.ENTER) return;
+            event.consume();
+            if (composing.get()) return;
+            if (event.isShiftDown()) area.replaceSelection("\n");
+            else send.fire();
         });
 
-        var root = new javafx.scene.layout.VBox(8, area, send, hint);
-        root.setPadding(new Insets(12));
-        root.setStyle("-fx-background-color: #FFFFFF;");
-        var scene = new javafx.scene.Scene(root, 420, 230);
-        if (mirror != null) {
-            root.setStyle("");
-            area.setStyle("");
-            hint.setStyle("-fx-text-fill: -muted; -fx-font-size: 11px;");
-            hint.getStyleClass().add("hint");
-            root.getStyleClass().add("mirror");
-            root.pseudoClassStateChanged(javafx.css.PseudoClass.getPseudoClass("dark"), dark);
-            scene.getStylesheets().add(ScreenMoorMirror.STYLE);
-        }
-        dialog.setScene(scene);
-        dialog.show();
-        area.requestFocus();
+        var footer = new HBox(12, hint, send);
+        footer.setAlignment(Pos.CENTER_LEFT);
+        var root = new VBox(13, title, area, footer);
+        root.getStyleClass().addAll("mirror", "text-composer");
+        root.pseudoClassStateChanged(PseudoClass.getPseudoClass("dark"), dark);
+        var scene = new Scene(root, 432, 234);
+        scene.getStylesheets().add(ScreenMoorMirror.STYLE);
+        return scene;
     }
 
     private void onToggleTop() {

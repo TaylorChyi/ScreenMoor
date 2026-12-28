@@ -658,11 +658,15 @@ final class ScreenMoorMirror extends VBox {
         if (dark) menu.getStyleClass().add("night");
     }
 
-    private Button tool(String key, String path, Runnable action) {
+    static SVGPath glyph(String path) {
         var glyph = new SVGPath();
         glyph.setContent(path);
         glyph.getStyleClass().add("glyph");
-        var button = new Button("", glyph);
+        return glyph;
+    }
+
+    private Button tool(String key, String path, Runnable action) {
+        var button = new Button("", glyph(path));
         button.getStyleClass().add("mirror-tool");
         button.setFocusTraversable(false);
         String shortcut = entries.stream().filter(e -> e.action() == action && e.shortcutText() != null)
