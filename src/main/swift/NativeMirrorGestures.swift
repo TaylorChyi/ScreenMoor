@@ -10,6 +10,7 @@ final class NativeMirrorGestures {
     private var finger = (x: 0, y: 0)
     private var pendingMove: (x: Int, y: Int)?
     private var moveTimer: Timer?
+    private var lastDirectEvent = 0.0
     private var liftTimer: Timer?
     private var stalledScrollTimer: Timer?
     private var wheelTimer: Timer?
@@ -109,6 +110,7 @@ final class NativeMirrorGestures {
             stalledScrollTimer?.invalidate(); stalledScrollTimer = nil
             if owner != nil { release() }
             wheelPending = 0
+            lastDirectEvent = ProcessInfo.processInfo.systemUptime
             begin(.direct, x, y)
         case "move":
             guard owner == .direct else { return }
@@ -130,8 +132,15 @@ final class NativeMirrorGestures {
 
     private func offer(_ x: Int, _ y: Int) {
         pendingMove = (x, y)
+        // Pace a drag from the last event actually sent. A mouse already
+        // sampling at 60 Hz should not wait another frame for every move.
+        var delay = 0.016
+        if owner == .direct {
+            delay -= ProcessInfo.processInfo.systemUptime - lastDirectEvent
+            if delay <= 0 { flushMove(); return }
+        }
         guard moveTimer == nil else { return }
-        moveTimer = timer(0.016) { [weak self] in self?.flushMove() }
+        moveTimer = timer(delay) { [weak self] in self?.flushMove() }
     }
 
     private func flushMove() {
@@ -140,6 +149,7 @@ final class NativeMirrorGestures {
         self.pendingMove = nil
         guard finger.x != pendingMove.x || finger.y != pendingMove.y else { return }
         finger = pendingMove
+        if owner == .direct { lastDirectEvent = ProcessInfo.processInfo.systemUptime }
         onTouch?("move", finger.x, finger.y)
     }
 

@@ -19,6 +19,10 @@ struct NativeMirrorVideoTest {
     static func nal(_ hex: String) -> Data { Data([0, 0, 0, 1]) + Data(hex: hex) }
 
     @MainActor static func main() throws {
+        if ProcessInfo.processInfo.environment["FRAME_BENCH"] == "1" {
+            benchmarkPush()
+            return
+        }
         let decoder = NativeMirrorDecoder()
         func expectKeyframe(_ data: Data) {
             do { _ = try decoder.decode(data); fatalError("expected IDR gate") }
@@ -35,6 +39,11 @@ struct NativeMirrorVideoTest {
         precondition(next?.width == 160 && next?.height == 96)
         decoder.reset()
         expectKeyframe(delta)
+        let skipped = try decoder.decode(NativeMirrorAccessUnit.parse(wide), render: false)
+        precondition(skipped == nil)
+        let afterSkip = try decoder.decode(delta)
+        precondition(afterSkip?.width == 160 && afterSkip?.height == 96)
+        decoder.reset()
         let recovered = try decoder.decode(wide)
         precondition(recovered?.width == 160)
         let newConfig = try decoder.decode(portrait + pps)
@@ -46,9 +55,34 @@ struct NativeMirrorVideoTest {
             catch NativeMirrorError.invalidPacket { }
             catch { fatalError("wrong error: \(error)") }
         }
+        try testAccessUnit()
         testPlayout()
         testImagePlayout()
         print("NativeMirrorVideoTest PASS: VT decode, reset, rotation, bounded H.264/JPEG/PNG playout")
+    }
+
+    static func testAccessUnit() throws {
+        let mixed = Data([0, 0, 1, 0x09, 0x10]) + landscape + pps
+            + Data([0, 0, 1, 0x06, 0x05, 0x01]) + wide + Data([0, 0, 0])
+        let unit = try NativeMirrorAccessUnit.parse(mixed)
+        precondition(unit.hasPicture && unit.keyframe)
+        precondition(unit.sps != nil && unit.pps != nil)
+        var sample = Data(count: unit.sampleBytes)
+        sample.withUnsafeMutableBytes { unit.writeAVCC(to: $0) }
+        precondition(sample.starts(with: [0, 0, 0, 2, 0x09, 0x10]))
+        precondition(sample.contains(0x65))
+        let deltaUnit = try NativeMirrorAccessUnit.parse(delta)
+        precondition(deltaUnit.sps == nil && deltaUnit.hasPicture && !deltaUnit.keyframe)
+    }
+
+    @MainActor static func benchmarkPush() {
+        let packet = Data([0, 0, 0, 1, 0x41]) + Data(repeating: 0x55, count: 512 * 1024)
+        let pump = NativeMirrorPlayout(onFrame: { _, _, _, _ in }, onKeyframe: {})
+        let start = ProcessInfo.processInfo.systemUptime
+        for _ in 0..<300 { pump.push(packet) }
+        let elapsed = (ProcessInfo.processInfo.systemUptime - start) * 1000
+        pump.close()
+        print(String(format: "push 300 × 512 KiB: %.1f ms", elapsed))
     }
 
     @MainActor static func testImagePlayout() {
@@ -106,6 +140,7 @@ struct NativeMirrorVideoTest {
             requests.increment()
         })
         pump.push(delta)
+        awaitUntil { requests.value > 0 }
         pump.push(landscape)
         pump.push(pps)
         pump.push(wide)

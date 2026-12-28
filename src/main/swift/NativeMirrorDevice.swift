@@ -467,6 +467,10 @@ final class NativeMirrorDevice: @unchecked Sendable {
 
     var supportsDeviceRotation: Bool { lock.withLock { transport != nil || sdk != nil } }
 
+    var canStartSDK: Bool {
+        lock.withLock { sdkURL != nil && !sdkFailed && (!preferExtension || extensionFailed) }
+    }
+
     var backendSuffix: String {
         lock.withLock { sdk != nil ? "-SDK" : (fallback != nil ? "-Snapshot" : "") }
     }

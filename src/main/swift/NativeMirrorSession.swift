@@ -13,7 +13,8 @@ struct MirrorLifecycle {
     private var requested = false
     private var nextAttempt = 0.0
 
-    mutating func check(_ privacy: NativeMirrorDevice.PrivacyState, at now: Double) -> Decision {
+    mutating func check(_ privacy: NativeMirrorDevice.PrivacyState, at now: Double,
+                        startingSDK: Bool = false) -> Decision {
         if privacy != .ready {
             capturing = false
             failures = 0
@@ -28,7 +29,9 @@ struct MirrorLifecycle {
         if !capturing {
             capturing = true
             requested = false
-            deadline = now + 10
+            // Cold SDK startup includes USB validation, the JVM and device negotiation.
+            // The first frame switches back to the normal streaming watchdog.
+            deadline = now + (startingSDK ? 34 : 10)
             return .start
         }
         guard now >= deadline else { return .wait }
@@ -236,7 +239,8 @@ final class NativeMirrorSession {
                 guard self.generation == ticket else { return }
                 if privacy == .ready { self.lastConfirmed = self.now }
                 if verify && privacy != .unknown { self.lastUSBCheck = self.now }
-                let decision = self.life.check(privacy, at: self.now)
+                let decision = self.life.check(privacy, at: self.now,
+                                               startingSDK: !self.life.capturing && device.canStartSDK)
                 self.apply(decision)
                 if self.state == "streaming" {
                     self.checkClipboard()

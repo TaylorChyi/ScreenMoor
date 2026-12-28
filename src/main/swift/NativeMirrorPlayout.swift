@@ -5,7 +5,14 @@ import ImageIO
 // A bounded queue per connection. Independent images and H.264 have different drop policies.
 final class NativeMirrorPlayout: @unchecked Sendable {
     private enum Format { case h264, jpeg, png }
-    private struct Packet { let data: Data; let configuration: Data; let keyframe: Bool; let format: Format }
+    private struct Packet {
+        let data: Data
+        let unit: NativeMirrorAccessUnit?
+        let sps: Data?
+        let pps: Data?
+        let keyframe: Bool
+        let format: Format
+    }
     private struct Presentation {
         let image: CGImage
         let backend: String
@@ -29,6 +36,7 @@ final class NativeMirrorPlayout: @unchecked Sendable {
     private var awaitingIDR = true
     private var requestNeeded = false
     private var lastRequest: UInt64 = 0 // Worker queue only.
+    private var lastRender: UInt64 = 0 // Worker queue only.
     private var decodedCount = 0
     private var droppedCount = 0
     private var latest: Presentation?
@@ -45,7 +53,8 @@ final class NativeMirrorPlayout: @unchecked Sendable {
             pushImage(data, format: imageFormat)
             return
         }
-        guard data.count <= 8 * 1024 * 1024, let contents = Self.inspect(data) else {
+        guard data.count <= 8 * 1024 * 1024,
+              let contents = try? NativeMirrorAccessUnit.parse(data) else {
             lock.lock()
             if !closed {
                 droppedCount += 1 + packets.count
@@ -80,15 +89,16 @@ final class NativeMirrorPlayout: @unchecked Sendable {
             awaitingIDR = true
             generation &+= 1
         }
-        guard contents.picture else { return }
-        let configuration = Self.annexB(sps) + Self.annexB(pps)
+        guard contents.hasPicture else { return }
         if awaitingIDR && !contents.keyframe {
             droppedCount += 1
             requestNeeded = true
             scheduleLocked()
             return
         }
-        if packets.count >= 3 || queuedBytes > 8 * 1024 * 1024 - data.count {
+        // A short USB burst should not break the prediction chain and stall
+        // until the next IDR. Keep the same byte ceiling and skip stale renders.
+        if packets.count >= 8 || queuedBytes > 8 * 1024 * 1024 - data.count {
             droppedCount += packets.count
             packets.removeAll(keepingCapacity: true)
             queuedBytes = 0
@@ -104,7 +114,10 @@ final class NativeMirrorPlayout: @unchecked Sendable {
             return
         }
         if contents.keyframe { awaitingIDR = false }
-        packets.append(Packet(data: data, configuration: configuration, keyframe: contents.keyframe, format: .h264))
+        packets.append(Packet(data: data, unit: contents,
+                              sps: contents.keyframe ? sps : nil,
+                              pps: contents.keyframe ? pps : nil,
+                              keyframe: contents.keyframe, format: .h264))
         queuedBytes += data.count
         scheduleLocked()
     }
@@ -126,7 +139,8 @@ final class NativeMirrorPlayout: @unchecked Sendable {
         // when the device produces frames faster than ImageIO can decode them.
         droppedCount += packets.count
         packets.removeAll(keepingCapacity: true)
-        packets.append(Packet(data: data, configuration: Data(), keyframe: true, format: imageFormat))
+        packets.append(Packet(data: data, unit: nil, sps: nil, pps: nil,
+                              keyframe: true, format: imageFormat))
         queuedBytes = data.count
         requestNeeded = false
         scheduleLocked()
@@ -176,6 +190,7 @@ final class NativeMirrorPlayout: @unchecked Sendable {
             let reset = resetNeeded
             resetNeeded = false
             let packetGeneration = generation
+            let newerPending = !packets.isEmpty
             lock.unlock()
             if needsRequest { requestKeyframe() }
             if reset { decoder.reset() }
@@ -183,8 +198,16 @@ final class NativeMirrorPlayout: @unchecked Sendable {
                 let image: CGImage
                 let backend: String
                 if packet.format == .h264 {
-                    if !packet.configuration.isEmpty { _ = try decoder.decode(packet.configuration) }
-                    guard let decoded = try decoder.decode(packet.data) else { continue }
+                    guard let unit = packet.unit else { throw NativeMirrorError.invalidPacket }
+                    // Always present the tail and maintain progress during a sustained backlog.
+                    let render = !newerPending || reset || packet.keyframe ||
+                        DispatchTime.now().uptimeNanoseconds - lastRender >= 33_000_000
+                    guard let decoded = try decoder.decode(unit, cachedSPS: packet.sps,
+                                                           cachedPPS: packet.pps, render: render) else {
+                        if !render { lock.withLock { droppedCount += 1 } }
+                        continue
+                    }
+                    lastRender = DispatchTime.now().uptimeNanoseconds
                     image = decoded
                     backend = decoder.backend
                 } else {
@@ -264,61 +287,4 @@ final class NativeMirrorPlayout: @unchecked Sendable {
         onKeyframe()
     }
 
-    private static func annexB(_ nal: Data?) -> Data {
-        guard let nal else { return Data() }
-        return Data([0, 0, 0, 1]) + nal
-    }
-
-    private struct Contents {
-        let sps: Data?
-        let pps: Data?
-        let picture: Bool
-        let keyframe: Bool
-    }
-
-    private static func inspect(_ data: Data) -> Contents? {
-        let bytes = [UInt8](data)
-        guard bytes.count >= 4 else { return nil }
-        func marker(_ i: Int) -> Int {
-            guard i + 2 < bytes.count, bytes[i] == 0, bytes[i + 1] == 0 else { return 0 }
-            if bytes[i + 2] == 1 { return 3 }
-            if i + 3 < bytes.count, bytes[i + 2] == 0, bytes[i + 3] == 1 { return 4 }
-            return 0
-        }
-        var index = 0
-        while index < bytes.count && bytes[index] == 0 { index += 1 }
-        guard index >= 2, index < bytes.count else { return nil }
-        index -= 2
-        if index > 0 && bytes[index - 1] == 0 { index -= 1 }
-        var sps: Data?
-        var pps: Data?
-        var picture = false
-        var keyframe = false
-        var count = 0
-        while index < bytes.count {
-            let prefix = marker(index)
-            guard prefix > 0, count < 256 else { return nil }
-            count += 1
-            let start = index + prefix
-            var end = start
-            while end < bytes.count && marker(end) == 0 { end += 1 }
-            while end > start && bytes[end - 1] == 0 { end -= 1 }
-            guard end > start, bytes[start] & 0x80 == 0 else { return nil }
-            let type = bytes[start] & 31
-            guard (1...23).contains(type) else { return nil }
-            if type == 7 || type == 8 {
-                guard end - start <= 65535 else { return nil }
-                if type == 7 { sps = Data(bytes[start..<end]) }
-                else { pps = Data(bytes[start..<end]) }
-            }
-            if (1...5).contains(type) { picture = true }
-            if type == 5 { keyframe = true }
-            index = end
-            while index < bytes.count && bytes[index] == 0 { index += 1 }
-            if index == bytes.count { break }
-            index -= min(index, 2)
-            if index > 0 && bytes[index - 1] == 0 { index -= 1 }
-        }
-        return Contents(sps: sps, pps: pps, picture: picture, keyframe: keyframe)
-    }
 }

@@ -15,6 +15,14 @@ struct NativeMirrorGesturesTest {
         precondition(events.last?.2 == 1399)
 
         events.removeAll()
+        gesture.handle(.touch("down", 0.75, 0.5), width: 1000, height: 2000)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.025))
+        gesture.handle(.touch("move", 0.65, 0.5), width: 1000, height: 2000)
+        precondition(events.map { $0.0 } == ["down", "move"], "A paced mouse move must not wait a second frame")
+        gesture.cancel()
+        precondition(events.last?.0 == "up")
+
+        events.removeAll()
         gesture.handle(.scroll("start", 0.5, 0.5, 0, false), width: 1000, height: 2000)
         gesture.handle(.scroll("move", 0.5, 0.5, 0.1, false), width: 1000, height: 2000)
         RunLoop.current.run(until: Date().addingTimeInterval(0.04))

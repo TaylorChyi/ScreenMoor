@@ -66,7 +66,8 @@ cat > "$stage/bin/ScreenMoorSDK" <<'LAUNCHER'
 #!/bin/sh
 set -eu
 base=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
-exec "$base/runtime/bin/java" -Xmx256m -Djava.awt.headless=true \
+exec "$base/runtime/bin/java" -Xmx256m -XX:ActiveProcessorCount=2 -XX:TieredStopAtLevel=1 -XX:+UseSerialGC \
+    -Djava.awt.headless=true \
     -Dapple.awt.UIElement=true \
     "-Dscreenmoor.sdk.jar=$base/lib/hosScrcpy-1.0.20-beta.jar" \
     -cp "$base/classes" screenmoor.sdk.ScreenMoorSDK "$@"

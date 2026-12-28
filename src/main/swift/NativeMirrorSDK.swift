@@ -158,8 +158,10 @@ final class NativeMirrorSDK: @unchecked Sendable {
                          onReady: @escaping @Sendable () -> Void,
                          onError: @escaping @Sendable (Failure) -> Void) {
         var failure: Failure?
+        var waitingForVideo = true
         loop: while isActive(child) {
-            guard let header = readExactly(reader, child: child, count: 5) else {
+            guard let header = readExactly(reader, child: child, count: 5,
+                                           timeout: waitingForVideo ? 40 : 24) else {
                 if isActive(child) { failure = cancelled() ? .cancelled : .videoUnavailable }
                 break
             }
@@ -171,7 +173,9 @@ final class NativeMirrorSDK: @unchecked Sendable {
             }
             guard isActive(child) else { break }
             switch header[0] {
-            case 1 where length > 0: onPacket(payload)
+            case 1 where length > 0:
+                waitingForVideo = false
+                onPacket(payload)
             case 2 where length == 0: onReady()
             case 3 where length == 0: failure = .videoUnavailable; break loop
             default: failure = .invalidResponse; break loop
@@ -186,10 +190,10 @@ final class NativeMirrorSDK: @unchecked Sendable {
         return process === child && !stopping
     }
 
-    private func readExactly(_ handle: FileHandle, child: Process, count: Int) -> Data? {
+    private func readExactly(_ handle: FileHandle, child: Process, count: Int, timeout: UInt64 = 24) -> Data? {
         var data = Data()
         let fd = handle.fileDescriptor
-        let deadline = DispatchTime.now().uptimeNanoseconds + 24_000_000_000
+        let deadline = DispatchTime.now().uptimeNanoseconds + timeout * 1_000_000_000
         while data.count < count && !cancelled() && isActive(child) {
             guard DispatchTime.now().uptimeNanoseconds < deadline else { return nil }
             var event = pollfd(fd: fd, events: Int16(POLLIN | POLLHUP), revents: 0)
