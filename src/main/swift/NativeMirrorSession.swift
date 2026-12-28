@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 /// A capture attempt is valid only until the next privacy transition, retry or disconnect.
 /// Keep this policy independent of the AppKit run loop so synthetic clocks can exercise it.
 struct MirrorLifecycle {
-    enum Decision: Equatable { case wait, start, cover(String), keyframe, restart, fail }
+    enum Decision: Equatable { case wait, start, cover(String), keyframe, switchBackend, restart, fail }
     private(set) var capturing = false
     private(set) var failures = 0
     private var deadline = 0.0
@@ -58,6 +58,13 @@ struct MirrorLifecycle {
         guard capturing else { return .wait }
         capturing = false
         failures += 1
+        // The failed SDK is retired for this session. Waiting another two
+        // timer ticks cannot repair it. Only skip backoff on that first
+        // transition, before any live frame, never for repeated failures.
+        if awaitingSDK && failures == 1 {
+            nextAttempt = now
+            return .switchBackend
+        }
         nextAttempt = now + Double(failures * 2)
         return failures > 2 ? .fail : .restart
     }
@@ -338,10 +345,23 @@ final class NativeMirrorSession {
         case .keyframe:
             capture.async { [device] in try? device.requestKeyframe() }
             if state != "streaming" { transition("no_video") }
-        case .restart, .fail:
+        case .switchBackend, .restart, .fail:
             device.retireInterruptedStream()
             releaseStream()
-            transition(decision == .restart ? "no_video" : "failed")
+            transition(decision == .fail ? "failed" : "no_video")
+            if decision == .switchBackend {
+                // releaseStream queues stopVideo on capture. Recheck USB
+                // and privacy after cleanup, without reviving a closed or
+                // covered session or competing with a regular monitor tick.
+                let ticket = generation
+                capture.async { [weak self] in
+                    DispatchQueue.main.async {
+                        guard let self, !self.closed, self.generation == ticket,
+                              !self.life.capturing else { return }
+                        self.check()
+                    }
+                }
+            }
         }
     }
 

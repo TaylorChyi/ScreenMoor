@@ -1,7 +1,7 @@
 import Darwin
 import Foundation
 
-/// One SDK subprocess per mirror session. Its input is line-delimited JSON;
+/// One isolated SDK subprocess for an image stream or encoder. Its input is line-delimited JSON;
 /// output is a type byte and a four-byte big-endian payload length.
 final class NativeMirrorSDK: @unchecked Sendable {
     typealias Failure = NativeMirrorDevice.Failure
@@ -16,6 +16,7 @@ final class NativeMirrorSDK: @unchecked Sendable {
     private var input: Pipe?
     private var preparedOutput: Pipe?
     private var portDirectory: URL?
+    private var inspection: (reply: String, at: TimeInterval)?
     typealias Cleanup = @Sendable ([String], TimeInterval) throws -> String
     private let cleanup: Cleanup?
     private var stopping = false
@@ -97,16 +98,34 @@ final class NativeMirrorSDK: @unchecked Sendable {
         return lines
     }
 
-    func supplyToolInfo(_ reply: String) {
+    func supplyToolInfo(_ reply: String, at time: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         guard let lines = Self.toolInfo(reply), !cancelled() else { return }
         lock.withLock {
             guard !stopping, let portDirectory else { return }
-            // The private directory belongs to one process and one target.
-            // The launcher consumes each result at most once.
+            inspection = (reply, time)
+            // The launcher only reads these during initial negotiation, before
+            // it has forwarded a socket or uploaded any SDK component.
             for (name, line) in zip(["tool", "version", "agent"], lines) {
                 try? Data((line + "\n").utf8).write(to: portDirectory.appendingPathComponent(name), options: .atomic)
             }
         }
+    }
+
+    private func marked(_ name: String) -> Bool {
+        guard !stopping, let portDirectory else { return false }
+        return FileManager.default.fileExists(atPath: portDirectory.appendingPathComponent(name).path)
+    }
+
+    var hasImageForward: Bool { lock.withLock { marked("images-ready") } }
+
+    // Only the two children of this one open can share metadata. The encoder
+    // still checks the current USB target and focused window independently.
+    func shareInspection(with encoder: NativeMirrorSDK) -> Bool {
+        guard encoder.serial == serial, encoder.hdc == hdc, !cancelled(),
+              let sample = lock.withLock({ !stopping && marked("images-ready") && !marked("changed") ? inspection : nil }),
+              ProcessInfo.processInfo.systemUptime - sample.at <= 3 else { return false }
+        encoder.supplyToolInfo(sample.reply, at: sample.at)
+        return true
     }
 
     typealias Preview = @Sendable (Data) -> Void
@@ -170,6 +189,7 @@ final class NativeMirrorSDK: @unchecked Sendable {
         guard let child = process else { lock.unlock(); return }
         if let expected, child !== expected { lock.unlock(); return }
         stopping = true
+        inspection = nil
         let held = contact
         let unusedOutput = preparedOutput
         preparedOutput = nil
@@ -384,7 +404,7 @@ final class MirrorSDKStream: @unchecked Sendable {
         encoder = NativeMirrorSDK(serial: serial, hdc: hdc, launcher: launcher, cleanup: cleanup, cancelled: cancelled)
     }
 
-    func open(scale: Int, onImages: NativeMirrorSDK.Preview?, verifyUpgrade: (NativeMirrorSDK) throws -> Void,
+    func open(scale: Int, onImages: NativeMirrorSDK.Preview?, verifyUpgrade: (NativeMirrorSDK?) throws -> Void,
               onPacket: @escaping @Sendable (Data) -> Void,
               onReady: @escaping @Sendable () -> Void,
               onError: @escaping @Sendable (Failure) -> Void) throws {
@@ -410,8 +430,10 @@ final class MirrorSDKStream: @unchecked Sendable {
                 }
                 if report { onError(error) }
             })
-            // Concurrent HDC setup can leave both SDK instances waiting for
-            // the same phone daemon. Give the first JVM priority on busy Macs.
+            // Starting both SDKs before the first daemon is reachable can race
+            // two service starts. A successful image forward is an earlier
+            // handoff point than a decoded image. Bound the wait for devices
+            // with a missing image API or a different socket layout.
             if started != nil {
                 let start = ProcessInfo.processInfo.systemUptime
                 var preparing = false
@@ -420,15 +442,15 @@ final class MirrorSDKStream: @unchecked Sendable {
                     let elapsed = ProcessInfo.processInfo.systemUptime - start
                     // Stagger local class loading, but do not make the encoder
                     // wait for a missing image before it can even initialise.
-                    if !preparing && elapsed >= 0.45 {
+                    if !preparing && elapsed >= 0.25 {
                         preparing = true
                         try encoder.prepare()
                     }
-                    if elapsed >= 1.6 { break }
+                    if initial.hasImageForward || elapsed >= 2.4 { break }
                 }
             }
             try encoder.prepare()
-            try verifyUpgrade(encoder)
+            try verifyUpgrade(initial.shareInspection(with: encoder) ? nil : encoder)
         }
         try video.open(scale: scale, onPacket: onPacket, onReady: onReady, onError: { [weak self] error in
             guard let self else { return }

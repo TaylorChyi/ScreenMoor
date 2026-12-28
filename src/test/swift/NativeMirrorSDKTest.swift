@@ -56,6 +56,18 @@ struct NativeMirrorSDKTest {
         elif mode=='eof':
             sys.stdout.buffer.write(b'\\x01\\x00\\x00')
             sys.exit(0)
+        elif mode in ('signal','changed','expired'):
+            directory=os.environ['SCREENMOOR_PORT_DIR']
+            if config['op']=='images':
+                if mode=='changed': open(directory+'/changed','w').close()
+                open(directory+'/images-ready','w').close()
+                # No image. Upgrade should start from the real forward signal.
+            else:
+                assert config['op']=='open'
+                if mode=='signal':
+                    assert open(directory+'/version').read().strip()=='7.0.0.1'
+                else: assert not os.path.exists(directory+'/version')
+                frame(1,b'video')
         elif mode=='upgrade':
             if config['op']=='images':
                 frame(5,bytes([255,216,255,1,255,217]))
@@ -152,7 +164,8 @@ struct NativeMirrorSDKTest {
             cleanup: { _,_ in preconditionFailure("no forwards to remove") }, cancelled: { false })
         try pair.open(scale: 1, onImages: { _ in images.signal() }, verifyUpgrade: { encoder in
             precondition(images.wait(timeout: .now() + 3) == .success)
-            encoder.supplyToolInfo(metadata)
+            precondition(encoder != nil)
+            encoder?.supplyToolInfo(metadata)
             try pair.touch(.down, x: 7, y: 8)
         }, onPacket: { bytes in
             precondition(bytes == Data("video".utf8))
@@ -169,6 +182,28 @@ struct NativeMirrorSDKTest {
             .split(separator: "\n")
         precondition(contacts.filter { $0.hasPrefix("images ") } == ["images down 7", "images up 7"])
         precondition(contacts.filter { $0.hasPrefix("open ") } == ["open down 9", "open up 9"])
+
+        for scenario in ["signal", "changed", "expired"] {
+            try mode(scenario)
+            let noPorts: NativeMirrorSDK.Cleanup = { _,_ in preconditionFailure("no port ownership") }
+            let initial = NativeMirrorSDK(serial: "SERIAL123", hdc: hdc, launcher: launcher,
+                                          cleanup: noPorts, cancelled: { false })
+            try initial.prepare()
+            let now = ProcessInfo.processInfo.systemUptime
+            initial.supplyToolInfo(metadata, at: scenario == "expired" ? now - 5 : now)
+            let stream = MirrorSDKStream(prepared: initial, serial: "SERIAL123", hdc: hdc,
+                                         launcher: launcher, cleanup: noPorts, cancelled: { false })
+            let received = DispatchSemaphore(value: 0)
+            var verifications = 0
+            try stream.open(scale: 1, onImages: { _ in preconditionFailure() }, verifyUpgrade: { refresh in
+                verifications += 1
+                precondition(initial.hasImageForward && (refresh == nil) == (scenario == "signal"))
+                precondition(ProcessInfo.processInfo.systemUptime - now < 2)
+            }, onPacket: { _ in received.signal() }, onReady: {}, onError: { _ in preconditionFailure() })
+            precondition(verifications == 1 && received.wait(timeout: .now() + 4) == .success)
+            stream.stop()
+            try ended()
+        }
 
         try mode("stress")
         let stress = DispatchSemaphore(value: 0)

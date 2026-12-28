@@ -63,11 +63,12 @@ if [ "${1:-}" = --mirror-sdk ]; then
         -cp "$base/classes" screenmoor.sdk.ScreenMoorSDK "$@"
 fi
 [ "$connector" -eq 1 ] || exit 2
-# Only the three exact read-only SDK queries below may use a batched
-# reply from this launch. All other requests go to the real HDC untouched.
+# The SDK asks for tool metadata more than once before connecting. Reuse only
+# those exact read-only replies until the first forward or component upload.
 consume_probe() {
     [ "$#" -ge 7 ] && [ "$1" = -s ] && [ "$2" = 127.0.0.1:8710 ] &&
-        [ "$3" = -t ] && [ -n "$4" ] && [ "$5" = shell ] || return 1
+        [ "$3" = -t ] && [ -n "$4" ] && [ "$5" = shell ] &&
+        [ ! -e "$ports/images-ready" ] && [ ! -e "$ports/changed" ] || return 1
     shift 5
     case "$#:$*" in
         '2:file /system/bin/uitest') result=tool ;;
@@ -77,10 +78,10 @@ consume_probe() {
     esac
     path="$ports/$result"
     [ -f "$path" ] && [ ! -L "$path" ] && IFS= read -r answer < "$path" && [ -n "$answer" ] || return 1
-    rm -f -- "$path" || return 1
     printf '%s\n' "$answer"
 }
 if consume_probe "$@"; then exit 0; fi
+case " $* " in *' file send '*) : > "$ports/changed" ;; esac
 # Inspect a copy of the arguments. Preserve the SDK's optional HDC server
 # selection, target and command exactly when invoking the real connector.
 identify_rule() {
@@ -104,7 +105,9 @@ reply=$("$real" "$@") || status=$?
 printf '%s\n' "$reply"
 if [ "$status" -eq 0 ]; then
     case "$action:$reply" in
-        add:*'Forwardport result:OK'*) : > "$marker" ;;
+        add:*'Forwardport result:OK'*)
+            : > "$marker"
+            if [ "${marker##*/}" = "$port" ]; then : > "$ports/images-ready"; fi ;;
         remove:*'Remove forward ruler success'*) rm -f -- "$marker" ;;
     esac
 fi
@@ -124,7 +127,8 @@ FAKE_HDC
 chmod 755 "$test_dir/hdc"
 HDC_TEST_LOG="$test_dir/calls" SCREENMOOR_REAL_HDC="$test_dir/hdc" SCREENMOOR_PORT_DIR="$test_dir/ports" \
     "$stage/bin/ScreenMoorSDK" -s 8710 -t test fport tcp:12345 localabstract:uitest_socket
-[[ -f "$test_dir/ports/12345" ]] || { echo 'SDK forward marker missing' >&2; exit 1; }
+[[ -f "$test_dir/ports/12345" && -f "$test_dir/ports/images-ready" ]] || { echo 'SDK forward marker missing' >&2; exit 1; }
+rm "$test_dir/ports/images-ready"
 HDC_TEST_LOG="$test_dir/calls" SCREENMOOR_REAL_HDC="$test_dir/hdc" SCREENMOOR_PORT_DIR="$test_dir/ports" \
     "$stage/bin/ScreenMoorSDK" -t test fport rm tcp:12345 localabstract:uitest_socket
 [[ ! -e "$test_dir/ports/12345" ]] || { echo 'SDK forward marker remained' >&2; exit 1; }
@@ -135,7 +139,7 @@ if HDC_TEST_LOG="$test_dir/calls" SCREENMOOR_REAL_HDC="$test_dir/hdc" SCREENMOOR
     "$stage/bin/ScreenMoorSDK" -t fail fport tcp:12347 localabstract:uitest_socket; then
     echo 'Failed forward was reported as successful' >&2; exit 1
 fi
-[[ ! -e "$test_dir/ports/12347" ]] || { echo 'Failed forward was marked' >&2; exit 1; }
+[[ ! -e "$test_dir/ports/12347" && ! -e "$test_dir/ports/images-ready" ]] || { echo 'Failed forward was marked' >&2; exit 1; }
 HDC_TEST_LOG="$test_dir/calls" SCREENMOOR_REAL_HDC="$test_dir/hdc" SCREENMOOR_PORT_DIR="$test_dir/ports" \
     "$stage/bin/ScreenMoorSDK" -s 8710 -t test fport tcp:12348 localabstract:scrcpy_grpc_socket
 [[ -f "$test_dir/ports/video-12348" ]] || exit 1
@@ -150,11 +154,16 @@ HDC_TEST_LOG="$test_dir/calls" SCREENMOOR_REAL_HDC="$test_dir/hdc" SCREENMOOR_PO
     [[ "$("${query[@]}" /system/bin/uitest --version)" == 7.0.0.1 ]]
     [[ "$("${query[@]}" cat /data/local/tmp/agent.so '|' grep -a UITEST_AGENT_LIBRARY)" == "UITEST_AGENT_LIBRARY@v0.0.0#1.2.3" ]]
     [[ "$(wc -l < "$test_dir/calls")" -eq 5 ]]
-    # Never reuse a consumed result or respond on another HDC server.
-    "${query[@]}" /system/bin/uitest --version > /dev/null
-    printf '7.0.0.1\n' > "$test_dir/ports/version"
+    [[ "$("${query[@]}" /system/bin/uitest --version)" == 7.0.0.1 ]]
+    # Never reuse results on another server, after forwarding, or during a retry after upload.
     "$stage/bin/ScreenMoorSDK" -s 127.0.0.1:8711 -t test shell /system/bin/uitest --version > /dev/null
-    [[ "$(wc -l < "$test_dir/calls")" -eq 7 && -f "$test_dir/ports/version" ]]
+    [[ "$(wc -l < "$test_dir/calls")" -eq 6 ]]
+    touch "$test_dir/ports/images-ready"
+    "${query[@]}" /system/bin/uitest --version > /dev/null
+    rm "$test_dir/ports/images-ready"
+    "$stage/bin/ScreenMoorSDK" -t test file send fixture /data/local/tmp/agent.so > /dev/null
+    "${query[@]}" /system/bin/uitest --version > /dev/null
+    [[ "$(wc -l < "$test_dir/calls")" -eq 9 ]]
 )
 [[ "$mode" == check ]] && exit 0
 

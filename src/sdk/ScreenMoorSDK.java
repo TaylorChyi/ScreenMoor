@@ -73,7 +73,7 @@ public final class ScreenMoorSDK {
             // blocking the command loop. Honour the parent's bounded SIGTERM
             // fallback too, using the same idempotent device cleanup as EOF.
             Runtime.getRuntime().addShutdownHook(new Thread(host::close, "screenmoor-sdk-exit"));
-            // Resolve local API metadata while the parent verifies USB and privacy.
+            // Initialise the local API classes while the parent verifies USB and privacy.
             // No SDK instance, serial or connection exists until the open request.
             host.prepare();
             host.run();
@@ -137,8 +137,8 @@ public final class ScreenMoorSDK {
         if (loader != null) return;
         if (!Files.isRegularFile(jar)) throw new IOException("device SDK unavailable");
         loader = new URLClassLoader(new URL[]{jar.toUri().toURL()}, ClassLoader.getPlatformClassLoader());
-        loader.loadClass(API + "HosRemoteConfig").getMethods();
-        loader.loadClass(API + "HosRemoteDevice").getMethods();
+        Class.forName(API + "HosRemoteConfig", true, loader).getMethods();
+        Class.forName(API + "HosRemoteDevice", true, loader).getMethods();
         loader.loadClass(API + "ScreenCapCallback").getMethods();
     }
 

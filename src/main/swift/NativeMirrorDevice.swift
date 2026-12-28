@@ -19,7 +19,7 @@ final class NativeMirrorDevice: @unchecked Sendable {
         }
     }
     enum PrivacyState { case ready, locked, protected, unknown }
-    enum Key: Int {
+    enum Key: Int, CaseIterable {
         case home = 1, back = 2, volumeUp = 16, volumeDown = 17, power = 18
         case recent = 2720, up = 2012, down = 2013, left = 2014, right = 2015
         case tab = 2049, enter = 2054, backspace = 2055, escape = 2070
@@ -679,8 +679,20 @@ final class MirrorKeyChannel: @unchecked Sendable {
     private var stopped = false
     private var attempted = false
     private var ready = false
+    private var sequence: UInt64 = 0 // Protected by io, unique to this shell.
     private var process: Process?
     private var master: Int32 = -1
+
+    // The phone's interactive shell echoes and edits long command lines. Set
+    // up the fixed command once and send only two decimal fields per key.
+    // Neither the key nor the sequence can be interpreted as shell code.
+    private static let startReader: String = {
+        let codes = NativeMirrorDevice.Key.allCases.filter { $0 != .copy && $0 != .cut }
+            .map { String($0.rawValue) }.joined(separator: "|")
+        return #"printf 'SM%s\n' READY; while read -r k seq; do "# +
+            #"case "$seq" in ''|*[!0-9]*) break;; esac; "# +
+            #"case "$k" in \#(codes)) uinput -K -d "$k" -u "$k"; printf 'SM%s:%s\n' "$seq" "$?";; *) break;; esac; done"#
+    }()
 
     init(hdc: URL, serial: String) { self.hdc = hdc; self.serial = serial }
 
@@ -697,6 +709,7 @@ final class MirrorKeyChannel: @unchecked Sendable {
         if tcsetattr(peer, TCSANOW, &settings) != 0 { close(peer); retire(); return }
         let task = Process()
         task.executableURL = hdc
+        task.qualityOfService = .userInitiated
         task.arguments = ["-t", serial, "shell"]
         let handle = FileHandle(fileDescriptor: peer, closeOnDealloc: false)
         task.standardInput = handle; task.standardOutput = handle; task.standardError = handle
@@ -705,7 +718,7 @@ final class MirrorKeyChannel: @unchecked Sendable {
         close(peer)
         do {
             try awaitPrompt(timeout: 1.5)
-            try exchange("printf 'SM%s\\n' READY", marker: "SMREADY", timeout: 1.5)
+            try exchange(Self.startReader, marker: "SMREADY", timeout: 1.5)
             state.withLock { ready = !stopped }
         }
         catch { retire() }
@@ -724,10 +737,9 @@ final class MirrorKeyChannel: @unchecked Sendable {
         io.lock(); defer { io.unlock() }
         if state.withLock({ stopped }) { throw Failure.cancelled }
         guard let process, process.isRunning, master >= 0 else { return false }
-        let token = UUID().uuidString.replacingOccurrences(of: "-", with: "")
-        let command = "uinput -K -d \(key.rawValue) -u \(key.rawValue); s=$?; printf 'SM\(token):%s\\n' \"$s\""
+        sequence += 1
         do {
-            try exchange(command, marker: "SM\(token):0", timeout: 1.5)
+            try exchange("\(key.rawValue) \(sequence)", marker: "SM\(sequence):0", timeout: 1.5)
             return true
         } catch {
             retire()

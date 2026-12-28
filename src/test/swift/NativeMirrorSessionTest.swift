@@ -19,6 +19,7 @@ struct NativeMirrorSessionTest {
         try checkShots()
         try integration(usingSDK: false)
         try integration(usingSDK: true)
+        try integration(usingSDK: false, stalledSDK: true)
         precondition(NativeMirrorSession.physicalPoint(x: 31, y: 51, width: 1320, rotated: false) == (31, 51))
         precondition(NativeMirrorSession.physicalPoint(x: 0, y: 0, width: 2120, rotated: true) == (0, 2119))
         precondition(NativeMirrorSession.physicalPoint(x: 2119, y: 1319, width: 2120, rotated: true) == (1319, 0))
@@ -47,7 +48,16 @@ struct NativeMirrorSessionTest {
         precondition(cold.check(.ready, at: 29, startingSDK: true) == .start)
         precondition(cold.check(.ready, at: 33) == .keyframe)
         precondition(cold.check(.ready, at: 35.9) == .wait)
-        precondition(cold.check(.ready, at: 36) == .restart)
+        precondition(cold.check(.ready, at: 36) == .switchBackend)
+        precondition(cold.check(.ready, at: 36.1) == .start)
+        precondition(cold.interrupted(at: 37) == .restart)
+        precondition(cold.check(.ready, at: 40.9) == .wait)
+        precondition(cold.check(.ready, at: 41) == .start)
+        precondition(cold.interrupted(at: 42) == .fail)
+        precondition(cold.check(.locked, at: 43) == .cover("locked"))
+        precondition(cold.check(.ready, at: 44, startingSDK: true) == .start)
+        precondition(cold.interrupted(at: 44.5) == .switchBackend)
+        precondition(cold.check(.protected, at: 44.6) == .cover("protected"))
         precondition(cold.check(.ready, at: 71, startingSDK: true) == .start)
         cold.frame(at: 72)
         precondition(cold.check(.ready, at: 83.9) == .wait)
@@ -107,7 +117,7 @@ struct NativeMirrorSessionTest {
 
     /// Exercise the actual helper process with the same private pipe and launcher names as the bundle.
     /// Only this test binary can produce the synthetic phone stream.
-    static func integration(usingSDK: Bool) throws {
+    static func integration(usingSDK: Bool, stalledSDK: Bool = false) throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent("ScreenMoor-test-" + UUID().uuidString + ".app")
         try fm.createDirectory(at: root, withIntermediateDirectories: false)
@@ -119,22 +129,29 @@ struct NativeMirrorSessionTest {
         let binary = macos.appendingPathComponent("ScreenMoorMirror")
         try fm.copyItem(at: Bundle.main.executableURL!, to: binary)
         let info = ["CFBundleExecutable": "ScreenMoorMirror", "CFBundlePackageType": "APPL",
-                    "ScreenMoorCapturePolicy": usingSDK ? "sdk-first" : "native"]
+                    "ScreenMoorCapturePolicy": usingSDK || stalledSDK ? "sdk-first" : "native"]
         try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
             .write(to: root.appendingPathComponent("Contents/Info.plist"))
-        if usingSDK {
+        if usingSDK || stalledSDK {
             let launcher = resources.appendingPathComponent("MirrorSDK/bin/ScreenMoorSDK")
             try fm.createDirectory(at: launcher.deletingLastPathComponent(), withIntermediateDirectories: true)
             let picture = NativeMirrorVideoTest.landscape + NativeMirrorVideoTest.pps + NativeMirrorVideoTest.wide
             try picture.write(to: root.appendingPathComponent("synthetic.h264"))
             try """
             #!/usr/bin/python3
-            import json,pathlib,struct,sys
+            import json,os,pathlib,struct,sys
             assert sys.argv[1:]==['--mirror-sdk']
             root=pathlib.Path(__file__).parents[4]
             first=sys.stdin.readline()
             if not first: sys.exit(0)
             config=json.loads(first)
+            if \(stalledSDK ? "True" : "False"):
+                # Both channels forward successfully but neither delivers any data.
+                with open(root/'attempts','a') as log: log.write(config['op']+'\\n')
+                (pathlib.Path(os.environ['SCREENMOOR_PORT_DIR'])/'images-ready').touch()
+                for line in sys.stdin:
+                    if json.loads(line)['op']=='close': break
+                sys.exit(0)
             if config['op']=='images':
                 image=(root/'frame.jpg').read_bytes()
                 sys.stdout.buffer.write(struct.pack('>BI',5,len(image))+image)
@@ -280,7 +297,13 @@ struct NativeMirrorSessionTest {
         let until = Date().addingTimeInterval(8)
         while child.isRunning && Date() < until { usleep(20_000) }
         precondition(!child.isRunning && child.terminationStatus == 0, "mirror must exit on EOF")
-        precondition(states == ["protected","connecting","streaming","protected","connecting","streaming"], "states: \(states)")
+        let initial = stalledSDK ? ["protected", "connecting", "no_video"] : ["protected"]
+        precondition(states == initial + ["connecting","streaming","protected","connecting","streaming"], "states: \(states)")
+        if stalledSDK {
+            let attempts = try String(contentsOf: root.appendingPathComponent("attempts"), encoding: .utf8)
+            precondition(attempts == "images\nopen\n", "a silent service must not be initialised again")
+            print("Silent SDK, single negotiation and failover to UiTest passed")
+        }
         precondition(upgrades == (usingSDK ? 2 : 0))
         precondition(decoded == (usingSDK ? [1,2,3,4] : [1,2]), "frame counts must survive a protected interval")
         let log = try String(contentsOf: root.appendingPathComponent("lifetime"), encoding: .utf8)

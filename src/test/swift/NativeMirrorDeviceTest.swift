@@ -294,15 +294,22 @@ struct NativeMirrorDeviceTest {
             open(log+'.warming','w').close()
             time.sleep(1.25)
         sys.stdout.write('$ ');sys.stdout.flush()
-        for line in sys.stdin:
-            sys.stdout.write(line+'\\r\\n');sys.stdout.flush()
-            if line.startswith("printf 'SM%s"):
-                sys.stdout.write('SMREADY\\r\\n');sys.stdout.flush()
-            elif line.startswith('uinput -K '):
-                with open(log,'a') as f:f.write(line.split(';')[0]+'\\n')
-                marker=line.split('SM')[1].split(':')[0]
-                if os.environ.get('MIRROR_KEY_TEST_HANG')=='1':time.sleep(3)
-                else:sys.stdout.write('SM'+marker+':0\\r\\n');sys.stdout.flush()
+        line=sys.stdin.readline()
+        assert line.startswith("printf 'SM%s") and 'while read -r' in line
+        sys.stdout.write(line+'\\r\\n');sys.stdout.flush()
+        if os.environ.get('MIRROR_KEY_TEST_HANG')=='1':
+            sys.stdout.write('SMREADY\\r\\n');sys.stdout.flush()
+            assert sys.stdin.readline().strip()=='1 1'
+            with open(log,'a') as f:f.write('uinput -K -d 1 -u 1\\n')
+            time.sleep(3)
+        elif os.environ.get('MIRROR_KEY_TEST_STALE')=='1':
+            sys.stdout.write('SMREADY\\r\\n');sys.stdout.flush()
+            assert sys.stdin.readline().strip()=='1 1'
+            sys.stdout.write('SM0:0\\r\\n');sys.stdout.flush()
+        else:
+            # Exercise the actual shell loop, including the exit status and command arguments.
+            fake='uinput() { echo "uinput $*" >> "$MIRROR_KEY_TEST_LOG"; }; '
+            os.execl('/bin/sh','sh','-c',fake+line)
         """.write(to: fake, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fake.path)
         setenv("MIRROR_KEY_TEST_LOG", log.path, 1)
@@ -334,6 +341,13 @@ struct NativeMirrorDeviceTest {
         let sentWithoutShell = try unavailable.send(.home)
         precondition(!sentWithoutShell)
         unavailable.stop()
+        setenv("MIRROR_KEY_TEST_STALE", "1", 1)
+        let stale = MirrorKeyChannel(hdc: fake, serial: "synthetic")
+        stale.prepare()
+        do { _ = try stale.send(.home); preconditionFailure("stale acknowledgement accepted") }
+        catch MirrorKeyChannel.Failure.rejected {}
+        stale.stop()
+        unsetenv("MIRROR_KEY_TEST_STALE")
         setenv("MIRROR_KEY_TEST_HANG", "1", 1)
         defer { unsetenv("MIRROR_KEY_TEST_HANG") }
         let hanging = MirrorKeyChannel(hdc: fake, serial: "synthetic")
