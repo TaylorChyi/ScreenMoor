@@ -59,12 +59,33 @@ check_previous() {
 check_previous
 mkdir -p "$HOME/Applications" target
 build="$(mktemp -d "$PWD/target/install.XXXXXX")"
+stage=""
+# Only discard newly created candidates. Stop automatic cleanup before moving the old app.
+discard_candidates() {
+    python3 - "$build" "$stage" <<'PY'
+import shutil, sys
+for directory in sys.argv[1:]:
+    if directory:
+        shutil.rmtree(directory)
+PY
+}
+trap discard_candidates EXIT
 scripts/build-puralink.sh "$build"
 stage="$(mktemp -d "$HOME/Applications/.puralink-update.XXXXXX")"
 ditto "$build/ScreenMoor.app" "$stage/ScreenMoor.app"
 codesign --verify --deep --strict "$stage/ScreenMoor.app"
 diff -qr "$stage/ScreenMoor.app" "$build/ScreenMoor.app"
 check_previous
+if [[ -d "$previous" ]] && ! codesign -dv "$previous" 2>&1 | grep -Fx 'Signature=adhoc' >/dev/null; then
+    requirement="$(codesign -d -r- "$previous" 2>&1 | sed -n 's/^designated => //p')"
+    team="$(codesign -dv "$previous" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
+    [[ -n "$requirement" && "$team" =~ ^[A-Z0-9]{10}$ ]] || exit 3
+    codesign --verify -R="($requirement) and certificate leaf[subject.OU] = \"$team\"" "$stage/ScreenMoor.app" || {
+        echo 'The signing identity changed. Keeping the existing ScreenMoor app.' >&2
+        exit 3
+    }
+fi
+trap - EXIT
 if [[ -d "$previous" ]]; then mv "$previous" "$stage/previous.app"; fi
 if ! mv "$stage/ScreenMoor.app" "$app"; then
   if [[ -d "$stage/previous.app" ]]; then mv "$stage/previous.app" "$previous"; fi

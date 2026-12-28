@@ -88,9 +88,9 @@ The build looks for the native SDK in DevEco Studio. Set `SCREENMOOR_OHOS_NATIVE
 
 ## 3　安装与接入 / Install and connect
 
-结束传输并退出旧版后执行安装。可将 Apple Development 证书的 40 位十六进制指纹写入 `~/.puralink/signing-identity`，让后续更新沿用同一签名。未配置时使用临时签名。脚本验证签名和安装副本，更新到 `~/Applications/ScreenMoor.app` 并静默启动。安装完成后打开 ScreenMoor 或重新插入手机。脚本名和本地配置沿用早期项目标识 PuraLink。
+结束传输并退出旧版后执行安装。默认使用钥匙串中唯一有效的 Apple Development 证书。若有多张，用 `~/.puralink/signing-identity` 指定 40 位十六进制证书指纹。证书不可用或不满足旧版开发者签名要求时会保留原应用。脚本验证签名和安装副本，更新到 `~/Applications/ScreenMoor.app` 并静默启动。安装完成后打开 ScreenMoor 或重新插入手机。脚本名和本地配置沿用早期项目标识 PuraLink。
 
-Finish transfers and quit any previous instance. To keep a consistent signing identity across updates, put the 40-digit hexadecimal fingerprint of an Apple Development certificate in `~/.puralink/signing-identity`. Without it the installer uses ad hoc signing. It verifies the app, installs to `~/Applications/ScreenMoor.app` and starts it quietly. Open ScreenMoor or reconnect the phone to begin. Scripts and data paths retain the original PuraLink identifier.
+Finish transfers and quit any previous instance. The build uses the sole valid Apple Development certificate in the keychain. If several are available, specify the 40-digit hexadecimal fingerprint in `~/.puralink/signing-identity`. An unavailable certificate or a build incompatible with the previous developer signature stops the update before replacement. The installer verifies the app, installs to `~/Applications/ScreenMoor.app` and starts it quietly. Open ScreenMoor or reconnect the phone to begin. Scripts and data paths retain the original PuraLink identifier.
 
 ```sh
 scripts/install-puralink.sh

@@ -4,13 +4,23 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/workspace-sources.sh
 if [[ "$(uname -sm)" != "Darwin arm64" ]]; then echo '需要 Apple Silicon Mac' >&2; exit 2; fi
-# Keep a consistent local signing identity across updates when configured.
-identity=-
+# Pin a specific Apple Development identity, or require one unambiguous choice.
 config="$HOME/.puralink/signing-identity"
-if [[ -f "$config" ]]; then
-    identity="$(cat "$config")"
-    [[ "$identity" =~ ^[[:xdigit:]]{40}$ ]] || { echo "Invalid signing identity in $config" >&2; exit 2; }
+preferred=""
+if [[ -e "$config" || -L "$config" ]]; then
+    [[ -f "$config" ]] || exit 2
+    preferred="$(cat "$config")"
+    [[ "$preferred" =~ ^[[:xdigit:]]{40}$ ]] || { echo "Invalid signing identity in $config" >&2; exit 2; }
 fi
+identity="$(security find-identity -v -p codesigning | awk -v pin="$preferred" '
+    /"Apple Development: [^"]+"[[:space:]]*$/ && length($2) == 40 && $2 ~ /^[[:xdigit:]]+$/ &&
+    (pin == "" || toupper(pin) == toupper($2)) { valid[toupper($2)] = 1 }
+    END { for (id in valid) print id }
+')"
+[[ "$identity" =~ ^[[:xdigit:]]{40}$ ]] || {
+    echo "Select one valid Apple Development certificate in $config." >&2
+    exit 2
+}
 dest="${1:-$PWD/target/pura-app}"
 if [[ -e "$dest/ScreenMoor.app" ]]; then echo "已有 ScreenMoor.app，请指定新的输出目录" >&2; exit 2; fi
 for input in hdc/mac-arm64/hdc hdc/mac-arm64/libusb_shared.dylib; do
@@ -83,7 +93,7 @@ xcrun swiftc -O -target arm64-apple-macosx27.0 src/main/swift/PuraPhotos.swift s
 plutil -insert NSPhotoLibraryUsageDescription -string 'ScreenMoor 需要核对已有原件，避免重复导入，并将华为手机里的照片和视频添加到“华为手机”相簿。不会删除或更改已有照片。' "$app/Contents/Info.plist"
 codesign --force --sign "$identity" --identifier com.taylorchyi.puralink.photos "$app/Contents/Helpers/PuraPhotos"
 codesign --force --sign "$identity" --identifier com.taylorchyi.puralink "$app"
-codesign --verify --deep --strict "$app"
+codesign --verify --deep --strict -R="anchor apple generic and identifier \"com.taylorchyi.puralink\" and certificate leaf = H\"$identity\"" "$app"
 # Enforce the native packaging boundary before touching the installed copy.
 python3 scripts/check-backend-package.py "$app"
 python3 scripts/check-puralink-mcp.py "$app/Contents/MacOS/ScreenMoor"
