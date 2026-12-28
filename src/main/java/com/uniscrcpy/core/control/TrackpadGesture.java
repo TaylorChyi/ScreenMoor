@@ -14,10 +14,9 @@ final class TrackpadGesture {
     private static final Logger log = LoggerFactory.getLogger(TrackpadGesture.class);
     private static final long FRAME_NS = TimeUnit.MILLISECONDS.toNanos(16);
     private static final int EDGE_PAD_PX = 340;
-    // Hold still before lifting, as for the wheel, so the phone does not fling on release.
-    private static final long HOLD_MS = 120;
-    // Permit a queued first frame to survive brief CPU contention during startup.
-    private static final long FIRST_FRAME_STALE_MS = 500;
+    // Only devices without gesture boundaries need an idle timeout.
+    static final long FALLBACK_NS = TimeUnit.MILLISECONDS.toNanos(120);
+    private static final long STALE_NS = TimeUnit.MILLISECONDS.toNanos(500);
 
     private final ControlChannel controller;
     private final ScheduledExecutorService queue;
@@ -27,9 +26,10 @@ final class TrackpadGesture {
     private double pixels;
     private boolean horizontal;
     private int x, y, width, height;
-    private long lastInput, nextFrame, generation;
+    private long lastInput, nextFrame, generation, cancelledThrough;
     private ScheduledFuture<?> frame;
-    private CompletableFuture<Void> cancelled = CompletableFuture.completedFuture(null);
+    private boolean phaseActive;
+    private CompletableFuture<Void> released = CompletableFuture.completedFuture(null);
 
     // Only accessed on the serial control queue.
     private boolean down;
@@ -44,8 +44,9 @@ final class TrackpadGesture {
     }
 
     synchronized void begin() {
-        // Never change the axis of a pending frame from the previous gesture.
-        if (frame == null) pixels = 0;
+        // A new physical contact must not inherit the previous phone contact.
+        finish();
+        phaseActive = true;
     }
 
     synchronized void move(int x, int y, int width, int height, double dy) {
@@ -56,7 +57,7 @@ final class TrackpadGesture {
         if (width < 4 || height < 4 || !Double.isFinite(delta) || delta == 0 || queue.isShutdown()) return;
         long now = System.nanoTime();
         if (width != this.width || height != this.height || horizontal != this.horizontal ||
-                now - lastInput > TimeUnit.MILLISECONDS.toNanos(HOLD_MS)) {
+                (!phaseActive && now - lastInput > FALLBACK_NS)) {
             pixels = 0;
         }
         this.horizontal = horizontal;
@@ -74,43 +75,61 @@ final class TrackpadGesture {
         }
     }
 
+    private record Motion(int x, int y, int width, int height, int step, boolean horizontal) {
+        int pad() { return Math.min(EDGE_PAD_PX, Math.min(width, height) / 4); }
+        int bottom() { return (horizontal ? width : height) - 1 - pad(); }
+        // About 8 vp on a 412 vp wide display. Once pressed, allow single-pixel corrections.
+        int threshold() { return Math.max(4, Math.round(Math.min(width, height) * 8f / 412)); }
+    }
+
+    private Motion pendingMotion() {
+        int step = (int) Math.round(pixels);
+        if (step == 0) return null;
+        return new Motion(x, y, width, height, step, horizontal);
+    }
+
+    private boolean startsContact(Motion motion) {
+        int target = (motion.horizontal() ? fingerX : fingerY) + motion.step();
+        return !down || activeHorizontal != motion.horizontal()
+                || motion.width() != screenWidth || motion.height() != screenHeight
+                || target < motion.pad() || target > motion.bottom();
+    }
+
     private void flush(long token) {
-        int step, startX, startY, w, h;
-        boolean axisX;
-        boolean start;
+        Motion motion;
+        boolean fallback;
         synchronized (this) {
             if (token != generation) return;
             frame = null;
             long now = System.nanoTime();
-            long staleAfter = down ? HOLD_MS : FIRST_FRAME_STALE_MS;
-            if (now - lastInput > TimeUnit.MILLISECONDS.toNanos(staleAfter)) {
+            fallback = !phaseActive;
+            if (now - lastInput > (fallback && down ? FALLBACK_NS : STALE_NS)) {
                 pixels = 0;
                 return;
             }
-            w = width;
-            h = height;
-            axisX = horizontal;
-            int length = axisX ? w : h;
-            int pad = Math.min(EDGE_PAD_PX, Math.min(w, h) / 4);
-            int bottom = length - 1 - pad;
-            step = (int) Math.round(pixels);
-            if (step == 0) return;
-            start = !down || activeHorizontal != axisX || w != screenWidth || h != screenHeight
-                    || (axisX ? fingerX : fingerY) + step < pad
-                    || (axisX ? fingerX : fingerY) + step > bottom;
-            // About 8 vp on a 412 vp wide display. Once pressed, allow single-pixel corrections.
-            int threshold = Math.max(4, Math.round(Math.min(w, h) * 8f / 412));
-            if (start && Math.abs(step) < threshold) return;
-            pixels -= step;
+            motion = pendingMotion();
+            if (motion == null) return;
+            if (startsContact(motion) && Math.abs(motion.step()) < motion.threshold()) return;
+            pixels -= motion.step();
             nextFrame = now + FRAME_NS;
-            // Leave room for further motion, including after reaching a screen edge.
-            int room = Math.min(bottom - pad, Math.max(Math.abs(step), (bottom - pad) / 3));
-            int startAxis = step < 0 ? Math.clamp(axisX ? x : y, pad + room, bottom)
-                    : Math.clamp(axisX ? x : y, pad, bottom - room);
-            startX = axisX ? startAxis : Math.clamp(x, pad, w - 1 - pad);
-            startY = axisX ? Math.clamp(y, pad, h - 1 - pad) : startAxis;
-            step = Math.clamp(step, pad - bottom, bottom - pad);
         }
+        sendMove(motion, fallback);
+    }
+
+    private void sendMove(Motion motion, boolean fallback) {
+        int w = motion.width(), h = motion.height();
+        boolean axisX = motion.horizontal();
+        int step = motion.step();
+        int pad = motion.pad(), bottom = motion.bottom();
+        boolean start = startsContact(motion);
+        if (start && Math.abs(step) < motion.threshold()) return;
+        // Leave room for further motion, including after reaching a screen edge.
+        int room = Math.min(bottom - pad, Math.max(Math.abs(step), (bottom - pad) / 3));
+        int startAxis = step < 0 ? Math.clamp(axisX ? motion.x() : motion.y(), pad + room, bottom)
+                : Math.clamp(axisX ? motion.x() : motion.y(), pad, bottom - room);
+        int startX = axisX ? startAxis : Math.clamp(motion.x(), pad, w - 1 - pad);
+        int startY = axisX ? Math.clamp(motion.y(), pad, h - 1 - pad) : startAxis;
+        step = Math.clamp(step, pad - bottom, bottom - pad);
         try {
             activity.run();
             if (start) {
@@ -127,11 +146,33 @@ final class TrackpadGesture {
             if (axisX) fingerX += step;
             else fingerY += step;
             if (lift != null) lift.cancel(false);
-            lift = queue.schedule(this::release, HOLD_MS, TimeUnit.MILLISECONDS);
+            lift = fallback ? queue.schedule(this::release, FALLBACK_NS, TimeUnit.NANOSECONDS) : null;
         } catch (RuntimeException ex) {
             release();
             log.warn("trackpad drag failed: {}", ex.toString());
         }
+    }
+
+    synchronized CompletableFuture<Void> finish() {
+        phaseActive = false;
+        if (lastInput == 0 || queue.isShutdown()) return released;
+        long token = ++generation, last = lastInput;
+        if (frame != null) frame.cancel(false);
+        frame = null;
+        Motion remaining = pendingMotion();
+        lastInput = nextFrame = 0;
+        pixels = 0;
+        // Snapshot the final displacement before JavaFX can start the next gesture.
+        // Only cancellation (e.g. a privacy cover) invalidates an ordinary finish.
+        released = CompletableFuture.runAsync(() -> {
+            boolean stale;
+            synchronized (this) {
+                stale = token <= cancelledThrough || System.nanoTime() - last > STALE_NS;
+            }
+            if (!stale && remaining != null) sendMove(remaining, false);
+            release();
+        }, queue);
+        return released;
     }
 
     private void release() {
@@ -147,13 +188,15 @@ final class TrackpadGesture {
     }
 
     synchronized CompletableFuture<Void> cancel() {
-        if (lastInput == 0 || queue.isShutdown()) return cancelled;
+        phaseActive = false;
+        cancelledThrough = generation;
+        if (lastInput == 0 || queue.isShutdown()) return released;
         generation++;
         lastInput = nextFrame = 0;
         pixels = 0;
         if (frame != null) frame.cancel(false);
         frame = null;
-        cancelled = CompletableFuture.runAsync(this::release, queue);
-        return cancelled;
+        released = CompletableFuture.runAsync(this::release, queue);
+        return released;
     }
 }

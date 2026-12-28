@@ -211,7 +211,6 @@ class InputForwarderTest {
                 scroll(ScrollEvent.SCROLL_FINISHED, 0, 0, 0, false));
         assertThat(log).startsWith("touchDown:600,1400;touchMove:600," + toY + ";")
                 .doesNotContain("shell:");
-        awaitLift();
         assertThat(StubJar.log()).endsWith("touchUp:600," + toY + ";");
     }
 
@@ -231,6 +230,23 @@ class InputForwarderTest {
                 scroll(ScrollEvent.SCROLL, 0, -40, 0, true));
         awaitLift();
         assertThat(StubJar.log()).isEqualTo("touchDown:600,1400;touchMove:600,1368;touchUp:600,1368;");
+    }
+
+    @Test
+    void firstInertiaReleasesUnphasedContactBeforeNewGesture() throws Exception {
+        DeviceController ctl = stubController();
+        Pane pane = paneWith(new InputForwarder(ctl, new CoordinateMapper(1272, 2860),
+                () -> 636, () -> 1430, controlExecutor));
+        onFx(scroll(ScrollEvent.SCROLL, 0, -40, 2, false), pane);
+        drainControlExecutor();
+        onFx(scroll(ScrollEvent.SCROLL, 0, -80, 0, true), pane);
+        drainControlExecutor();
+        onFx(scroll(ScrollEvent.SCROLL_STARTED, 0, 0, 0, false), pane);
+        onFx(scroll(ScrollEvent.SCROLL, 0, 30, 0, false), pane);
+        onFx(scroll(ScrollEvent.SCROLL_FINISHED, 0, 0, 0, false), pane);
+        drainControlExecutor();
+        assertThat(StubJar.log()).isEqualTo("touchDown:600,1400;touchMove:600,1320;touchUp:600,1320;"
+                + "touchDown:600,1400;touchMove:600,1460;touchUp:600,1460;");
     }
 
     @Test

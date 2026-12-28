@@ -140,22 +140,30 @@ public final class InputForwarder {
         node.setOnMouseDragged(this::onDragged);
         node.setOnMouseReleased(this::onReleased);
         node.setOnScrollStarted(e -> {
+            if (e.isInertia()) return;
             scrollPhase = ScrollPhase.ACTIVE;
             scrollAxis = ScrollAxis.UNDECIDED;
             scrollX = scrollY = 0;
             trackpad.begin();
             if (e.getDeltaX() != 0 || e.getDeltaY() != 0) onScroll(e);
         });
-        node.setOnScrollFinished(e -> {
-            scrollPhase = ScrollPhase.IDLE;
-            scrollAxis = ScrollAxis.UNDECIDED;
-        });
+        node.setOnScrollFinished(e -> finishScroll());
         node.setOnScroll(this::onScroll);
+    }
+
+    private void finishScroll() {
+        scrollPhase = ScrollPhase.IDLE;
+        scrollAxis = ScrollAxis.UNDECIDED;
+        scrollX = scrollY = 0;
+        lastTouchScrollNs = 0;
+        trackpad.finish();
     }
 
     public CompletableFuture<Void> cancelScroll() {
         if (scrollPhase == ScrollPhase.ACTIVE) scrollPhase = ScrollPhase.CANCELLED;
         scrollAxis = ScrollAxis.UNDECIDED;
+        scrollX = scrollY = 0;
+        lastTouchScrollNs = 0;
         return trackpad.cancel();
     }
 
@@ -246,7 +254,11 @@ public final class InputForwarder {
     private void onScroll(ScrollEvent e) {
         if (scrollGuard.getAsBoolean()) return;
         // 松手后 macOS 仍会产生惯性事件，不能再转成新一轮手机拖动。
-        if (e.isInertia() || scrollPhase == ScrollPhase.CANCELLED) return;
+        if (e.isInertia()) {
+            if (scrollPhase == ScrollPhase.ACTIVE || lastTouchScrollNs != 0) finishScroll();
+            return;
+        }
+        if (scrollPhase == ScrollPhase.CANCELLED) return;
         double delta = e.getDeltaY();
         double width = viewWidth.getAsDouble(), height = viewHeight.getAsDouble();
         if (!(width > 0 && height > 0) || !Double.isFinite(delta) || !Double.isFinite(e.getDeltaX())) return;
@@ -254,7 +266,7 @@ public final class InputForwarder {
         if (scrollPhase == ScrollPhase.ACTIVE || e.getTouchCount() > 0) {
             if (pressing) return;
             long now = System.nanoTime();
-            if (scrollPhase == ScrollPhase.IDLE && now - lastTouchScrollNs > 200_000_000L) {
+            if (scrollPhase == ScrollPhase.IDLE && now - lastTouchScrollNs > TrackpadGesture.FALLBACK_NS) {
                 scrollAxis = ScrollAxis.UNDECIDED;
                 scrollX = scrollY = 0;
             }

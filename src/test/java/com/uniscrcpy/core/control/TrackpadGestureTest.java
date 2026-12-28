@@ -47,7 +47,46 @@ class TrackpadGestureTest {
     void horizontalDragFollowsDeltaAndReleasesAtLastPosition() throws Exception {
         gesture.begin();
         gesture.move(600, 1400, 1272, 2860, -80, true);
+        gesture.finish().get(2, TimeUnit.SECONDS);
         expect("touchDown:600,1400", "touchMove:520,1400", "touchUp:520,1400");
+    }
+
+    @Test
+    void explicitContactSurvivesPauseAndLiftsOnFinish() throws Exception {
+        gesture.begin();
+        move(-40);
+        expect("touchDown:600,1400", "touchMove:600,1360");
+        assertThat(events.poll(180, TimeUnit.MILLISECONDS)).isNull();
+        move(-10);
+        expect("touchMove:600,1350");
+        gesture.finish().get(2, TimeUnit.SECONDS);
+        expect("touchUp:600,1350");
+        assertThat(events).isEmpty();
+    }
+
+    @Test
+    void finishFlushesQueuedNetMotionBeforeLiftAndNextContact() throws Exception {
+        gesture.begin();
+        move(-40);
+        expect("touchDown:600,1400", "touchMove:600,1360");
+        var unblock = new CountDownLatch(1);
+        queue.submit(() -> unblock.await(2, TimeUnit.SECONDS));
+        move(-25);
+        move(5);
+        var finished = gesture.finish();
+        gesture.begin();
+        move(40);
+        var second = gesture.finish();
+        try {
+            assertThat(events).isEmpty();
+        } finally {
+            unblock.countDown();
+        }
+        finished.get(2, TimeUnit.SECONDS);
+        expect("touchMove:600,1340", "touchUp:600,1340",
+                "touchDown:600,1400", "touchMove:600,1440");
+        second.get(2, TimeUnit.SECONDS);
+        expect("touchUp:600,1440");
     }
 
     @Test
@@ -86,6 +125,34 @@ class TrackpadGestureTest {
         } while (!event.endsWith(",1368"));
         move(1);
         expect("touchMove:600,1369", "touchUp:600,1369");
+    }
+
+    @Test
+    void separateSmallFramesAccumulateUntilContactThreshold() throws Exception {
+        gesture.begin();
+        for (int i = 0; i < 7; i++) {
+            move(-4);
+            Thread.sleep(25);
+        }
+        expect("touchDown:600,1400", "touchMove:600,1372");
+        gesture.finish().get(2, TimeUnit.SECONDS);
+        expect("touchUp:600,1372");
+    }
+
+    @Test
+    void cancelAfterFinishDropsQueuedLastMotion() throws Exception {
+        gesture.begin();
+        move(-40);
+        expect("touchDown:600,1400", "touchMove:600,1360");
+        var unblock = new CountDownLatch(1);
+        queue.submit(() -> unblock.await(2, TimeUnit.SECONDS));
+        move(-20);
+        gesture.finish();
+        var cancelled = gesture.cancel();
+        unblock.countDown();
+        cancelled.get(2, TimeUnit.SECONDS);
+        expect("touchUp:600,1360");
+        assertThat(events).isEmpty();
     }
 
     @Test
