@@ -46,7 +46,8 @@ public final class StubJar {
     private static final String DEVICE_SRC = """
             package com.huawei.hosscrcpy.api;
             public class HosRemoteDevice {
-                private static void log(String s) {
+                // Wheel gestures and synchronous controls can append concurrently.
+                private static synchronized void log(String s) {
                     System.setProperty("stub.log", System.getProperty("stub.log", "") + s + ";");
                 }
                 public HosRemoteDevice(HosRemoteConfig c) { log("init"); }

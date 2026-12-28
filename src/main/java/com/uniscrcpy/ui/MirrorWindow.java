@@ -184,7 +184,7 @@ public final class MirrorWindow {
                 javafx.scene.input.KeyCode.M, javafx.scene.input.KeyCombination.SHORTCUT_DOWN,
                 javafx.scene.input.KeyCombination.SHIFT_DOWN), this::toggleMini);
         scene.addEventFilter(javafx.scene.input.MouseEvent.MOUSE_CLICKED, e -> {
-            if (miniMode && !MirrorShotPreview.contains(e.getTarget())) {
+            if (miniMode && !resolvingTransfer() && !MirrorShotPreview.contains(e.getTarget())) {
                 if (e.getClickCount() >= 2) leaveMini();
                 if (e.getTarget() == view) e.consume();
             }
@@ -538,7 +538,7 @@ public final class MirrorWindow {
             keyForwarder.setFailureHook(() -> javafx.application.Platform.runLater(() -> {
                 if (!windowClosed && session == s) status("mw.textFailed");
             }));
-            keyForwarder.attach(scene);
+            keyForwarder.attach(scene, () -> !resolvingTransfer());
             s.textInjector().setTypingResultListener(ok -> {
                 if (!ok) javafx.application.Platform.runLater(() -> {
                     if (!windowClosed && session == s) status("mw.textFailed");
@@ -711,10 +711,16 @@ public final class MirrorWindow {
         };
     }
 
+    private boolean resolvingTransfer() {
+        return transferConflict != null && transferConflict.isShowing();
+    }
+
     private void registerAccelerators(Scene scene, java.util.List<SideToolbar.MenuEntry> entries) {
         for (var entry : entries) {
             if (entry.shortcut() != null) {
-                scene.getAccelerators().put(entry.shortcut(), entry.action());
+                scene.getAccelerators().put(entry.shortcut(), () -> {
+                    if (!resolvingTransfer()) entry.action().run();
+                });
             }
         }
     }

@@ -106,3 +106,114 @@
     -fx-max-height: 1;
     -fx-max-width: 16;
 }
+
+/* Transfer decisions follow the workspace's paper, graphite and monochrome buttons. */
+.mirror {
+    -sheet-dim: rgba(16,16,14,0.28);
+    -sheet-danger: #b3322c;
+    -sheet-focus: #1963a1;
+    -sheet-input: white;
+    -sheet-strong-hover: #424240;
+}
+.mirror:dark {
+    -sheet-dim: rgba(10,10,9,0.51);
+    -sheet-danger: #ff978f;
+    -sheet-focus: #70d9ef;
+    -sheet-input: #1d1d1d;
+    -sheet-strong-hover: #dbdbd6;
+}
+.mirror .conflict-shade { -fx-background-color: -sheet-dim; }
+.mirror .conflict-sheet {
+    -fx-background-color: -paper;
+    -fx-background-insets: 0;
+    -fx-background-radius: 18;
+    -fx-border-color: -rule;
+    -fx-border-radius: 18;
+    -fx-padding: 1;
+    -fx-effect: dropshadow(gaussian, rgba(0,0,0,0.21), 24, 0, 0, 6);
+}
+.mirror .conflict-sheet > .viewport, .mirror .conflict-sheet .scroll-bar {
+    -fx-background-color: transparent;
+}
+.mirror .conflict-sheet .conflict-content { -fx-padding: 17 17 9; }
+.mirror .conflict-sheet .scroll-bar:vertical { -fx-pref-width: 8; -fx-padding: 9 2 9 1; }
+.mirror .conflict-sheet .scroll-bar .increment-button,
+.mirror .conflict-sheet .scroll-bar .decrement-button,
+.mirror .conflict-sheet .scroll-bar .increment-arrow,
+.mirror .conflict-sheet .scroll-bar .decrement-arrow { -fx-padding: 0; }
+.mirror .conflict-sheet .scroll-bar .thumb {
+    -fx-background-color: -muted;
+    -fx-opacity: 0.5;
+    -fx-background-insets: 0;
+    -fx-background-radius: 4;
+}
+.mirror .conflict-sheet:narrow .conflict-content { -fx-padding: 8 9; -fx-spacing: 8; }
+.mirror .conflict-sheet:narrow .conflict-options { -fx-spacing: 7; }
+.mirror .conflict-sheet:narrow .conflict-editor { -fx-spacing: 4; }
+.mirror .conflict-sheet:narrow .conflict-title { -fx-font-size: 13px; }
+.mirror .conflict-sheet:narrow .button { -fx-padding: 3 4; -fx-font-size: 11px; -fx-min-height: 26; }
+.mirror .conflict-title {
+    -fx-font-family: "PingFang SC Semibold";
+    -fx-font-size: 15px;
+    -fx-text-fill: -ink;
+}
+.mirror .conflict-file { -fx-text-fill: -muted; }
+.mirror .conflict-sheet .check-box {
+    -fx-text-fill: -ink;
+    -fx-font-size: 12px;
+    -fx-label-padding: 0 0 0 7;
+    -fx-cursor: hand;
+}
+.mirror .conflict-sheet .check-box .box {
+    -fx-background-color: -sheet-input;
+    -fx-background-insets: 0;
+    -fx-background-radius: 4;
+    -fx-border-color: derive(-muted,35%);
+    -fx-border-radius: 4;
+    -fx-padding: 2;
+}
+.mirror .conflict-sheet .check-box .mark {
+    -fx-padding: 4.5;
+    -fx-background-color: transparent;
+}
+.mirror .conflict-sheet .check-box:selected .box { -fx-background-color: -ink; -fx-border-color: -ink; }
+.mirror .conflict-sheet .check-box:selected .mark { -fx-background-color: -paper; }
+.mirror .conflict-sheet .button {
+    -fx-text-fill: -ink;
+    -fx-font-size: 12px;
+    -fx-cursor: hand;
+    -fx-padding: 4 7;
+    -fx-min-height: 30;
+    -fx-background-color: -hover;
+    -fx-background-insets: 0;
+    -fx-background-radius: 9;
+    -fx-border-radius: 9;
+    -fx-border-color: transparent;
+}
+.mirror .conflict-sheet .button:hover { -fx-background-color: -pressed; }
+.mirror .conflict-sheet .primary { -fx-background-color: -ink; -fx-text-fill: -paper; -fx-font-family: "PingFang SC Semibold"; }
+.mirror .conflict-sheet .primary:hover { -fx-background-color: -sheet-strong-hover; }
+.mirror .conflict-sheet .button:armed { -fx-opacity: 0.78; }
+.mirror .conflict-sheet .button:disabled { -fx-opacity: 0.48; -fx-cursor: default; }
+.mirror .conflict-footer { -fx-padding: 6 -5 0; -fx-border-width: 1 0 0 0; -fx-border-color: -rule; }
+.mirror .conflict-sheet .stop, .mirror .conflict-sheet .later {
+    -fx-padding: 3 5;
+    -fx-background-color: transparent;
+    -fx-min-height: 26;
+    -fx-text-fill: -muted;
+}
+.mirror .conflict-sheet .stop { -fx-text-fill: -sheet-danger; }
+.mirror .conflict-sheet .text-field {
+    -fx-font-size: 13px;
+    -fx-text-fill: -ink;
+    -fx-prompt-text-fill: -muted;
+    -fx-background-color: -sheet-input;
+    -fx-background-radius: 8;
+    -fx-border-color: -rule;
+    -fx-border-radius: 8;
+    -fx-padding: 6 9;
+}
+.mirror .conflict-sheet .text-field:focused, .mirror .conflict-sheet .button:focus-visible,
+.mirror .conflict-sheet .check-box:focus-visible .box { -fx-border-color: -sheet-focus; }
+.mirror .conflict-sheet .text-field:invalid { -fx-border-color: -sheet-danger; }
+.mirror .conflict-error { -fx-text-fill: -sheet-danger; -fx-font-size: 12px; }

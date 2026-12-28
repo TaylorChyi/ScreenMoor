@@ -10,6 +10,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.concurrent.ExecutorService;
+import java.util.function.BooleanSupplier;
 
 /**
  * 电脑键盘 → 设备输入转发。
@@ -54,11 +55,25 @@ public final class KeyInputForwarder {
     }
 
     public void attach(Scene scene) {
-        scene.addEventFilter(KeyEvent.KEY_TYPED, this::onTyped);
-        scene.addEventFilter(KeyEvent.KEY_PRESSED, this::onPressed);
+        attach(scene, () -> true);
+    }
+
+    /** Local mirror dialogs own their keystrokes, including committed IME text. */
+    public void attach(Scene scene, BooleanSupplier forwardToDevice) {
+        scene.addEventFilter(KeyEvent.KEY_TYPED, event -> {
+            if (forwardToDevice.getAsBoolean()) onTyped(event);
+            else composing = false;
+        });
+        scene.addEventFilter(KeyEvent.KEY_PRESSED, event -> {
+            if (forwardToDevice.getAsBoolean()) onPressed(event);
+            else composing = false;
+        });
         // IME 上屏文本（中文输入法确认后的整段文字）不走 KEY_TYPED，必须单独监听
         scene.addEventFilter(javafx.scene.input.InputMethodEvent.INPUT_METHOD_TEXT_CHANGED,
-                this::onInputMethod);
+                event -> {
+                    if (forwardToDevice.getAsBoolean()) onInputMethod(event);
+                    else composing = false;
+                });
         log.debug("KeyInputForwarder attached to scene");
     }
 

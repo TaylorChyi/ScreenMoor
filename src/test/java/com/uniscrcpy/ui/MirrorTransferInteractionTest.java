@@ -1,9 +1,20 @@
 package com.uniscrcpy.ui;
 
+import com.uniscrcpy.adapter.TextChannel;
+import com.uniscrcpy.core.control.KeyInputForwarder;
+import com.uniscrcpy.util.I18n;
 import javafx.application.Platform;
+import javafx.css.PseudoClass;
 import javafx.scene.Scene;
 import javafx.scene.SnapshotParameters;
 import javafx.scene.control.Button;
+import javafx.scene.control.CheckBox;
+import javafx.scene.control.Label;
+import javafx.scene.control.ScrollPane;
+import javafx.scene.control.TextField;
+import javafx.scene.input.InputMethodEvent;
+import javafx.scene.input.KeyCode;
+import javafx.scene.input.KeyEvent;
 import javafx.scene.image.Image;
 import javafx.scene.image.ImageView;
 import javafx.scene.image.WritableImage;
@@ -28,59 +39,147 @@ import static org.assertj.core.api.Assertions.assertThat;
 class MirrorTransferInteractionTest {
     @TempDir Path folder;
 
-    @Test void conflictRepliesOnceAndStaleClearDoesNotDismissNextToken() throws Exception {
+    private static void onMirror(int width, int height, java.util.function.Consumer<StackPane> check)
+            throws Exception {
         SideToolbarTest.initToolkit();
         Platform.setImplicitExit(false);
         var task = new FutureTask<Void>(() -> {
             Stage stage = new Stage();
-            StackPane host = new StackPane();
-            stage.setScene(new Scene(host, 282, 520));
-            stage.show();
-            AtomicInteger calls = new AtomicInteger();
-            var conflict = new MirrorTransferConflict(host, ignored -> {});
+            var host = new StackPane();
+            host.getStyleClass().add("mirror");
+            host.getStylesheets().add(ScreenMoorMirror.STYLE);
+            stage.setScene(new Scene(host, width, height));
+            var initial = I18n.lang();
             try {
-                conflict.show(11, "example.jpg", true, (decision, all) -> {
-                    assertThat(decision).isEqualTo("keep");
-                    calls.incrementAndGet();
-                });
-                assertThat(conflict.isShowing()).isTrue();
-                review(host, "mirror-conflict.png");
-                var card = (VBox) host.getChildren().getLast();
-                var rename = (javafx.scene.control.TextField) card.getChildren().get(3);
-                var hint = (javafx.scene.control.Label) card.getChildren().get(4);
-                var actions = (HBox) card.getChildren().get(5);
-                var renamed = (Button) actions.getChildren().get(2);
-                assertThat(renamed.isDisabled()).isTrue();
-                rename.setText("../bad");
-                assertThat(renamed.isDisabled()).isTrue();
-                assertThat(hint.getText()).isNotBlank();
-                rename.setText("example.jpg");
-                assertThat(renamed.isDisabled()).isTrue();
-                rename.setText("renamed.jpg");
-                assertThat(renamed.isDisabled()).isFalse();
-                assertThat(card.getWidth()).isLessThanOrEqualTo(host.getWidth());
-                var keep = (Button) actions.getChildren().get(1);
-                keep.fire();
-                keep.fire();
-                assertThat(calls.get()).isEqualTo(1);
-                conflict.show(12, "another.jpg", false, (decision, all) -> calls.incrementAndGet());
-                keep.fire();
-                assertThat(calls.get()).isEqualTo(1);
-                conflict.clear(11);
-                assertThat(conflict.isShowing()).isTrue();
-                conflict.clear(12);
-                assertThat(conflict.isShowing()).isFalse();
-                for (String invalid : List.of("../bad", ".hidden", "bad:name", "bad\nname", "照".repeat(86)))
-                    assertThat(MirrorTransferConflict.validName(invalid)).isFalse();
-                assertThat(MirrorTransferConflict.validName("new photo.jpg")).isTrue();
+                stage.show();
+                check.accept(host);
             } finally {
-                conflict.dispose();
+                I18n.setLang(initial);
                 stage.hide();
             }
             return null;
         });
         Platform.runLater(task);
-        task.get(15, TimeUnit.SECONDS);
+        task.get(20, TimeUnit.SECONDS);
+    }
+
+    private static Button action(StackPane host, String id) {
+        return (Button) host.lookup("#conflict" + id);
+    }
+
+    @Test void conflictRepliesOnceAndStaleClearDoesNotDismissNextToken() throws Exception {
+        onMirror(282, 520, host -> {
+            var replies = new java.util.ArrayList<String>();
+            var conflict = new MirrorTransferConflict(host, replies::add);
+            conflict.show(11, "example.jpg", true, (decision, all) -> replies.add(decision + all));
+            host.applyCss(); host.layout();
+            assertThat(host.lookup(".text-field")).isNull();
+            var keep = action(host, "Keep");
+            ((CheckBox) host.lookup(".check-box")).fire();
+            assertThat(action(host, "Rename").isDisabled()).isTrue();
+            keep.fire();
+            keep.fire();
+            assertThat(replies).containsExactly("keeptrue");
+            conflict.show(12, "another.jpg", false, (decision, all) -> replies.add(decision));
+            host.applyCss(); host.layout();
+            assertThat(host.lookup(".check-box").isVisible()).isFalse();
+            keep.fire();
+            conflict.clear(11);
+            assertThat(conflict.isShowing()).isTrue();
+            action(host, "Later").fire();
+            assertThat(replies).containsExactly("keeptrue", I18n.t("mw.conflictInWorkspace"));
+            assertThat(host.getChildren()).isEmpty();
+            for (int i = 0; i < 100; i++) {
+                conflict.show(20 + i, "x", false, (decision, all) -> replies.add(decision));
+                assertThat(host.getChildren()).hasSize(2);
+            }
+            conflict.clear(119);
+            assertThat(host.getChildren()).isEmpty();
+            assertThat(replies).hasSize(2);
+        });
+    }
+
+    @Test void saveAsValidatesAndKeepsLocalTypingOutOfPhoneSession() throws Exception {
+        onMirror(282, 520, host -> {
+            var replies = new java.util.ArrayList<String>();
+            var conflict = new MirrorTransferConflict(host, replies::add);
+            var activities = new AtomicInteger();
+            var text = (TextChannel) java.lang.reflect.Proxy.newProxyInstance(
+                    TextChannel.class.getClassLoader(), new Class<?>[]{TextChannel.class},
+                    (proxy, method, args) -> { replies.add("phone:" + args[0]); return null; });
+            var keys = new KeyInputForwarder(null, text, null);
+            keys.setActivityHook(activities::incrementAndGet);
+            keys.attach(host.getScene(), () -> !conflict.isShowing());
+            conflict.show(1, "example.jpg", true, (decision, all) -> replies.add(decision + all));
+            host.applyCss(); host.layout();
+            action(host, "Rename").fire();
+            host.applyCss(); host.layout();
+            var field = (TextField) host.lookup(".text-field");
+            assertThat(field.getSelectedText()).isEqualTo("example 2");
+            assertThat(field.getText()).isEqualTo("example 2.jpg");
+            field.fireEvent(new KeyEvent(KeyEvent.KEY_TYPED, "a", "", KeyCode.UNDEFINED,
+                    false, false, false, false));
+            field.fireEvent(new InputMethodEvent(InputMethodEvent.INPUT_METHOD_TEXT_CHANGED, List.of(), "相片", 0));
+            field.fireEvent(new KeyEvent(KeyEvent.KEY_PRESSED, "", "", KeyCode.LEFT,
+                    false, false, false, false));
+            assertThat(activities.get()).isZero();
+            assertThat(replies).isEmpty();
+            var save = action(host, "Save");
+            for (String invalid : List.of("../bad", ".hidden", "bad:name", "example.jpg", "照".repeat(86))) {
+                field.setText(invalid);
+                assertThat(save.isDisabled()).isTrue();
+                assertThat(host.lookup(".conflict-error").isVisible()).isTrue();
+            }
+            assertThat(MirrorTransferConflict.validName("bad\nname")).isFalse();
+            action(host, "Cancel").fire();
+            assertThat(replies).isEmpty();
+            action(host, "Rename").fire();
+            field.setText("新照片.jpg");
+            assertThat(save.isDisabled()).isFalse();
+            save.fire();
+            assertThat(replies).containsExactly("name:新照片.jpgfalse");
+            host.fireEvent(new InputMethodEvent(InputMethodEvent.INPUT_METHOD_TEXT_CHANGED, List.of(), "恢复", 0));
+            assertThat(activities.get()).isEqualTo(1);
+            assertThat(replies).endsWith("phone:恢复");
+        });
+    }
+
+    @Test void conflictFitsBothThemesAndNarrowScreensWithoutLosingActions() throws Exception {
+        onMirror(278, 205, host -> {
+            var conflict = new MirrorTransferConflict(host, ignored -> {});
+            for (var language : I18n.Lang.values()) {
+                I18n.setLang(language);
+                conflict.show(1, "Long ".repeat(30) + "photo.jpg", true, (decision, all) -> {});
+                for (boolean dark : List.of(false, true)) {
+                    host.pseudoClassStateChanged(PseudoClass.getPseudoClass("dark"), dark);
+                    for (int width : List.of(278, 180, 278)) {
+                        host.resize(width, width == 180 ? 160 : 205);
+                        host.applyCss(); host.layout(); host.applyCss(); host.layout();
+                        var panel = (ScrollPane) host.lookup(".conflict-sheet");
+                        assertThat(panel.getWidth()).isLessThanOrEqualTo(width - 24.0);
+                        assertThat(panel.getHeight()).isLessThanOrEqualTo(host.getHeight() - 20);
+                        var title = (Label) host.lookup(".conflict-title");
+                        assertThat(title.getWidth()).isGreaterThanOrEqualTo(title.prefWidth(-1) - 1);
+                        for (var id : List.of("Skip", "Keep", "Rename", "Stop", "Later")) {
+                            var button = action(host, id);
+                            assertThat(button.getWidth()).as(id).isGreaterThanOrEqualTo(button.prefWidth(-1) - 1);
+                        }
+                        if (width == 180) {
+                            panel.setVvalue(1);
+                            panel.layout();
+                            // The scroll offset lives on the viewport's intermediate content pane.
+                            var stop = action(host, "Stop");
+                            var bounds = stop.localToScene(stop.getLayoutBounds());
+                            var viewport = panel.localToScene(panel.getLayoutBounds());
+                            assertThat(bounds.getMaxY()).isLessThanOrEqualTo(viewport.getMaxY());
+                            assertThat(bounds.getMinY()).isGreaterThanOrEqualTo(viewport.getMinY());
+                            panel.setVvalue(0);
+                        }
+                    }
+                }
+                conflict.dispose();
+            }
+        });
     }
 
     @Test void imageZonesAndMiniRestoreKeepTargetsVisible() throws Exception {
