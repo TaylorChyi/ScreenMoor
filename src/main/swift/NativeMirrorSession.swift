@@ -372,7 +372,16 @@ final class NativeMirrorSession {
                     self.openingSize = panel
                     return true
                 }) else { return }
-                try device.startVideo(panel: panel, singleFrame: probe, onHeartbeat: { [weak self] in
+                try device.startVideo(panel: panel, singleFrame: probe, onPreview: { [weak self] data in
+                    player.preview(data) { [weak self] image in
+                        guard let self, !self.closed, self.generation == ticket, self.state == "connecting",
+                              self.now - self.lastConfirmed < 3.5 else { return }
+                        self.window.presentPreview(image)
+                        // Keep live frame metrics and the input/clipboard gate
+                        // tied to the first decoded video frame.
+                        if probe { self.emit(["event": "preview"]) }
+                    }
+                }, onHeartbeat: { [weak self] in
                     DispatchQueue.main.async {
                         guard let self, self.generation == ticket, self.state == "streaming" else { return }
                         // Static pages send heartbeats. Never count them as decoded frames.

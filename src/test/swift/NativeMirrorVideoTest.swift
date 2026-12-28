@@ -93,7 +93,15 @@ struct NativeMirrorVideoTest {
         }, onKeyframe: { requests.increment() })
         let jpeg = image(width: 32, height: 24, type: .jpeg)
         let png = image(width: 24, height: 32, type: .png)
+        var previews = 0
+        pump.preview(png) { _ in preconditionFailure("invalid preview") }
+        pump.preview(jpeg) { image in
+            precondition(image.width == 32 && image.height == 24 && frames.isEmpty)
+            previews += 1
+        }
+        awaitUntil { previews == 1 }
         pump.push(jpeg)
+        pump.preview(jpeg) { _ in preconditionFailure("late preview") }
         awaitUntil { frames.contains { $0.0 == 32 && $0.1 == 24 && $0.2 == "ImageIO-JPEG" } }
         for _ in 0..<500 { pump.push(jpeg) }
         pump.push(png)
@@ -102,6 +110,7 @@ struct NativeMirrorVideoTest {
         precondition(requests.value == 0, "independent images must not request IDR")
         let before = frames.count
         pump.close()
+        pump.preview(jpeg) { _ in preconditionFailure("closed preview") }
         pump.push(jpeg)
         RunLoop.current.run(until: Date().addingTimeInterval(0.05))
         precondition(frames.count == before)

@@ -429,6 +429,7 @@ final class NativeMirrorDevice: @unchecked Sendable {
     }
 
     func startVideo(panel: Size? = nil, singleFrame: Bool = false,
+                    onPreview: NativeMirrorSDK.Preview? = nil,
                     onHeartbeat: @escaping @Sendable () -> Void = {}, onPacket: @escaping @Sendable (Data) -> Void, onReady: @escaping @Sendable () -> Void,
                     onError: @escaping @Sendable (Failure) -> Void) throws {
         let ticket = generation()
@@ -469,7 +470,8 @@ final class NativeMirrorDevice: @unchecked Sendable {
             // Publish before open so even an immediate ready callback can request an IDR.
             lock.withLock { sdk = bridge }
             do {
-                try bridge.open(scale: panel?.encoderScale ?? 1, onPacket: onPacket, onReady: onReady,
+                try bridge.open(scale: panel?.encoderScale ?? 1, onPreview: onPreview,
+                    onPacket: onPacket, onReady: onReady,
                     onError: { [weak self, weak bridge] error in
                         guard let self, let bridge, self.generation() == ticket else { return }
                         let current = self.lock.withLock {

@@ -50,6 +50,23 @@ final class NativeMirrorPlayout: @unchecked Sendable {
         worker.async { [weak self] in _ = self?.decoder }
     }
 
+    // Decode startup JPEGs separately. The first live packet supersedes
+    // pending previews, including a decode already in flight on this queue.
+    func preview(_ data: Data, show: @escaping @MainActor @Sendable (CGImage) -> Void) {
+        guard data.count <= 2 * 1024 * 1024, Self.imageFormat(data) == .jpeg else { return }
+        worker.async { [weak self] in
+            guard let self, self.awaitingStream, let image = Self.decodeImage(data) else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard self?.awaitingStream == true else { return }
+                show(image)
+            }
+        }
+    }
+
+    private var awaitingStream: Bool {
+        lock.withLock { !closed && format == nil }
+    }
+
     func push(_ data: Data) {
         if let imageFormat = Self.imageFormat(data) {
             pushImage(data, format: imageFormat)

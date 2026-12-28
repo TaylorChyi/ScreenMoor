@@ -60,6 +60,38 @@ public final class ScreenMoorSDKTest {
                     "video scale upper bound");
             expect(error(run(open.replace("}\n", ",\"scale\":\"2\"}\n"), jar)),
                     "video scale integer type");
+            String imageOpen = open.replace("}\n", ",\"preview\":1}\n");
+            System.clearProperty("mirror.test.log");
+            List<Record> images = run(imageOpen + "{\"op\":\"close\"}\n", jar);
+            expect(images.size() == 5 && images.get(0).type == 4 && images.get(1).type == 4 &&
+                    images.get(2).type == 4 && images.get(3).type == 2 && images.get(4).type == 1,
+                    "three JPEG previews precede ready and video");
+            for (int i = 0; i < 3; i++) expect(images.get(i).payload.length == 6 &&
+                    images.get(i).payload[0] == (byte) 0xff && images.get(i).payload[3] == i + 1 &&
+                    images.get(i).payload[5] == (byte) 0xd9,
+                    "complete JPEG preview framing");
+            String imageLog = System.getProperty("mirror.test.log", "");
+            expect(imageLog.contains("imageScale:0.35;previewStart;start;") &&
+                    imageLog.contains("previewStop;stop;"), "preview starts and stops in order");
+            expect(!log.contains("previewStart;") && !log.contains("previewStop;"),
+                    "default open does not start preview");
+            expect(error(run(open.replace("}\n", ",\"preview\":2}\n"), jar)),
+                    "preview mode range");
+            expect(error(run(open.replace("}\n", ",\"preview\":-1}\n"), jar)),
+                    "negative preview mode rejected");
+            expect(error(run(open.replace("}\n", ",\"preview\":true}\n"), jar)),
+                    "preview boolean rejected");
+            expect(error(run(open.replace("}\n", ",\"preview\":\"1\"}\n"), jar)),
+                    "preview string rejected");
+            expect(run(open.replace("}\n", ",\"preview\":0}\n"), jar).size() == 2,
+                    "explicitly disabled preview");
+            expect(run(imageOpen.replace("TEST12345", "PREVIEWERROR12345"), jar).size() == 3,
+                    "preview callback error leaves video running");
+            expect(run(imageOpen.replace("TEST12345", "PREVIEWTHROW12345"), jar).size() == 2,
+                    "preview start failure leaves video running");
+            Path withoutImageApi = fakeSdk(temp.resolve("no-image-api"), false);
+            expect(run(imageOpen, withoutImageApi).size() == 2,
+                    "missing image capture API leaves video running");
             expect(error(run("{\"op\":\"move\",\"x\":1,\"y\":1}\n", jar)),
                     "first command validation");
             expect(error(run(open + "{\"op\":\"down\",\"x\":-1,\"y\":1}\n", jar)),
@@ -98,6 +130,26 @@ public final class ScreenMoorSDKTest {
                     "vendor stdout cannot enter the binary protocol");
             expect(process.getErrorStream().readAllBytes().length == 0,
                     "vendor stderr is suppressed");
+            // The SDK may still be negotiating when the user closes the
+            // preview. The bridge cannot read a close command in this case.
+            Path stopped = temp.resolve("stopped");
+            Process blocked = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                    "-Dscreenmoor.sdk.jar=" + jar, "-Dmirror.test.stop=" + stopped,
+                    "-cp", System.getProperty("java.class.path"), "screenmoor.sdk.ScreenMoorSDK", "--mirror-sdk").start();
+            try {
+                blocked.getOutputStream().write(imageOpen.replace("TEST12345", "BLOCK12345")
+                        .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                blocked.getOutputStream().flush();
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                while (blocked.isAlive() && blocked.getInputStream().available() < 33 && System.nanoTime() < deadline)
+                    Thread.sleep(10);
+                expect(blocked.getInputStream().available() >= 33, "preview delivered during blocking open");
+                blocked.destroy();
+                expect(blocked.waitFor(5, TimeUnit.SECONDS) && Files.readString(stopped).equals("both"),
+                        "termination during startup releases both capture paths");
+            } finally {
+                if (blocked.isAlive()) blocked.destroyForcibly().waitFor();
+            }
             System.out.println("ScreenMoorSDK protocol tests passed");
         } finally {
             try (var entries = Files.walk(temp)) {
@@ -133,7 +185,9 @@ public final class ScreenMoorSDKTest {
         if (!condition) throw new AssertionError(detail);
     }
 
-    private static Path fakeSdk(Path root) throws Exception {
+    private static Path fakeSdk(Path root) throws Exception { return fakeSdk(root, true); }
+
+    private static Path fakeSdk(Path root, boolean imageApi) throws Exception {
         Path sources = root.resolve("api");
         Path compiled = root.resolve("classes");
         Files.createDirectories(sources);
@@ -150,6 +204,9 @@ public final class ScreenMoorSDKTest {
                     public void setScale(int value) {
                         System.setProperty("mirror.test.log", System.getProperty("mirror.test.log", "") + "scale:" + value + ";");
                     }
+                    public void setImageScaleSize(float value) {
+                        System.setProperty("mirror.test.log", System.getProperty("mirror.test.log", "") + "imageScale:" + value + ";");
+                    }
                 }
                 """);
         Files.writeString(sources.resolve("ScreenCapCallback.java"), """
@@ -160,18 +217,37 @@ public final class ScreenMoorSDKTest {
                     void onException(Throwable error);
                 }
                 """);
-        Files.writeString(sources.resolve("HosRemoteDevice.java"), """
+        String deviceSource = """
                 package com.huawei.hosscrcpy.api;
                 public class HosRemoteDevice {
                     private final HosRemoteConfig config;
                     private ScreenCapCallback callback;
+                    private ScreenCapCallback imageCallback;
                     private static void log(String text) {
                         System.setProperty("mirror.test.log", System.getProperty("mirror.test.log", "") + text + ";");
                     }
                     public HosRemoteDevice(HosRemoteConfig config) { this.config = config; }
+                    public void startImageScreenCapture(ScreenCapCallback callback) {
+                        this.imageCallback = callback;
+                        log("previewStart");
+                        if (config.serial.startsWith("PREVIEWTHROW")) throw new IllegalStateException("preview unavailable");
+                        callback.onData(java.nio.ByteBuffer.wrap("header of exactly thirty six bytes!!".getBytes()));
+                        callback.onData(java.nio.ByteBuffer.wrap(new byte[]{(byte) 0xff, (byte) 0xd8, (byte) 0xff, 1, (byte) 0xff, (byte) 0xd9, 0}));
+                        if (config.serial.startsWith("PREVIEWERROR")) {
+                            callback.onException(new Exception("preview failed"));
+                            return;
+                        }
+                        callback.onData(java.nio.ByteBuffer.wrap(new byte[]{(byte) 0xff, (byte) 0xd8, (byte) 0xff, 2}));
+                        for (int i = 2; i <= 4; i++) callback.onData(java.nio.ByteBuffer.wrap(
+                                new byte[]{(byte) 0xff, (byte) 0xd8, (byte) 0xff, (byte) i, (byte) 0xff, (byte) 0xd9}));
+                    }
+                    public void stopImageScreenCapture() { log("previewStop"); }
                     public void startCaptureScreen(ScreenCapCallback callback) {
                         this.callback = callback;
                         log("start");
+                        if (config.serial.startsWith("BLOCK")) {
+                            try { Thread.sleep(15000); } catch (InterruptedException ignored) { }
+                        }
                         if (config.serial.startsWith("NOISY")) {
                             System.out.println("vendor stdout");
                             System.err.println("vendor stderr");
@@ -179,9 +255,17 @@ public final class ScreenMoorSDKTest {
                         if (config.serial.startsWith("ERROR")) { callback.onException(new Exception()); return; }
                         callback.onReady();
                         callback.onData(java.nio.ByteBuffer.wrap(new byte[]{0, 0, 0, 1, 0x67}));
+                        if (imageCallback != null) imageCallback.onData(java.nio.ByteBuffer.wrap(
+                                new byte[]{(byte) 0xff, (byte) 0xd8, (byte) 0xff, 9, (byte) 0xff, (byte) 0xd9}));
                     }
                     public void stopCaptureScreen() {
                         log("stop");
+                        if (config.serial.startsWith("BLOCK") &&
+                                System.getProperty("mirror.test.log", "").contains("previewStop;stop;")) {
+                            try { java.nio.file.Files.writeString(java.nio.file.Path.of(
+                                    System.getProperty("mirror.test.stop")), "both"); }
+                            catch (java.io.IOException e) { throw new IllegalStateException(e); }
+                        }
                         callback.onReady();
                         if (config.serial.startsWith("STOPERROR")) throw new IllegalStateException("stop failed");
                     }
@@ -192,7 +276,14 @@ public final class ScreenMoorSDKTest {
                     public void setRotationHorizontal() { log("horizontal"); }
                     public void setRotationVertical() { log("vertical"); }
                 }
-                """);
+                """;
+        if (!imageApi) {
+            int first = deviceSource.indexOf("public void startImageScreenCapture");
+            int after = deviceSource.indexOf("public void startCaptureScreen", first);
+            expect(first >= 0 && after > first, "test fixture image API boundary");
+            deviceSource = deviceSource.substring(0, first) + deviceSource.substring(after);
+        }
+        Files.writeString(sources.resolve("HosRemoteDevice.java"), deviceSource);
         var compiler = ToolProvider.getSystemJavaCompiler();
         if (compiler == null) throw new IOException("JDK compiler unavailable");
         int result = compiler.run(null, null, null, "-d", compiled.toString(),

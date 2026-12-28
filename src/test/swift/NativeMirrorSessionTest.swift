@@ -132,9 +132,12 @@ struct NativeMirrorSessionTest {
             root=pathlib.Path(__file__).parents[4]
             first=sys.stdin.readline()
             if not first: sys.exit(0)
-            assert json.loads(first)['op']=='open'
+            config=json.loads(first)
+            assert config['op']=='open' and config['preview']==1
             with open(root/'lifetime','a') as log: log.write('open\\n')
             frame=(root/'synthetic.h264').read_bytes()
+            preview=(root/'frame.jpg').read_bytes()
+            sys.stdout.buffer.write(struct.pack('>BI',4,len(preview))+preview)
             # The encoder is announced before it will accept an IDR.
             sys.stdout.buffer.write(struct.pack('>BI',2,0))
             sys.stdout.buffer.flush()
@@ -228,6 +231,7 @@ struct NativeMirrorSessionTest {
         let fd = output.fileHandleForReading.fileDescriptor
         var line = Data()
         var states: [String] = []
+        var previews = 0
         var decoded: [Int] = []
         let deadline = Date().addingTimeInterval(30)
         while Date() < deadline, child.isRunning, states.filter({ $0 == "streaming" }).count < 2 {
@@ -238,6 +242,10 @@ struct NativeMirrorSessionTest {
             if byte != 10 { line.append(byte); continue }
             let event = try JSONSerialization.jsonObject(with: line) as! [String: Any]
             line.removeAll()
+            if event["event"] as? String == "preview" {
+                precondition(states.last == "connecting" && event["decoded"] == nil)
+                previews += 1
+            }
             if let frames = event["decoded"] as? Int {
                 let backend = event["backend"] as? String ?? ""
                 precondition(usingSDK ? backend.hasPrefix("videotoolbox-") && backend.hasSuffix("-SDK")
@@ -256,6 +264,7 @@ struct NativeMirrorSessionTest {
         while child.isRunning && Date() < until { usleep(20_000) }
         precondition(!child.isRunning && child.terminationStatus == 0, "mirror must exit on EOF")
         precondition(states == ["protected","connecting","streaming","protected","connecting","streaming"], "states: \(states)")
+        precondition(previews == (usingSDK ? 2 : 0))
         precondition(decoded == [1,2], "frame counts must survive a protected interval")
         let log = try String(contentsOf: root.appendingPathComponent("lifetime"), encoding: .utf8)
         precondition(log == "open\nclose\nopen\nclose\n", "no overlapping camera or device sessions")

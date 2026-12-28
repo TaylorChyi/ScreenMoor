@@ -1,6 +1,6 @@
 # THIRD-PARTY NOTICES — 第三方组件声明
 
-## ScreenMoor 2.0.0-dev.7 的变更说明
+## ScreenMoor 2.0.0-dev.8 的变更说明
 
 本项目从 [taxiao213/uniscrcpy](https://github.com/taxiao213/uniscrcpy/tree/850da232bde10332403071f3490d6f0f25acb160) 派生，早期版本使用上游 Apache-2.0 代码。ScreenMoor 新增 macOS SwiftUI 工作台、IOKit 接入检测、PhotoKit 原件导入、文件浏览和 MCP，修改投屏窗口、会话清理、鸿蒙适配层、构建与版本读取。Mac 应用的启动入口为 ScreenMoor。
 

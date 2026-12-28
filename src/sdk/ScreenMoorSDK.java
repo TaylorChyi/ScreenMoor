@@ -29,6 +29,7 @@ public final class ScreenMoorSDK {
     private static final String API = "com.huawei.hosscrcpy.api.";
     private static final int MAX_COMMAND = 4096;
     private static final int MAX_VIDEO_PACKET = 8 * 1024 * 1024;
+    private static final int MAX_PREVIEW_PACKET = 2 * 1024 * 1024;
 
     private final InputStream input;
     private final DataOutputStream output;
@@ -37,7 +38,13 @@ public final class ScreenMoorSDK {
     private final AtomicBoolean closed = new AtomicBoolean();
     private URLClassLoader loader;
     private Object device;
-    private Method stop;
+    private volatile Method stop;
+    private Method stopPreview;
+    private volatile boolean previewStarted;
+    private boolean previewFirst = true;
+    private volatile boolean previewFailed;
+    private boolean videoStarted;
+    private int previewCount;
     private boolean open;
     private boolean contactHeld;
     private int contactX;
@@ -60,7 +67,12 @@ public final class ScreenMoorSDK {
             Path jar = Path.of(configured);
             if (!jar.isAbsolute() || !Files.isRegularFile(jar))
                 throw new IOException("device SDK unavailable");
-            run(System.in, protocol, jar);
+            ScreenMoorSDK host = new ScreenMoorSDK(System.in, protocol, jar);
+            // A user can close the preview while startCaptureScreen is still
+            // blocking the command loop. Honour the parent's bounded SIGTERM
+            // fallback too, using the same idempotent device cleanup as EOF.
+            Runtime.getRuntime().addShutdownHook(new Thread(host::close, "screenmoor-sdk-exit"));
+            host.run();
         } catch (Throwable failure) {
             try { writeRecord(protocol, 3, null); } catch (IOException ignored) { }
         }
@@ -75,7 +87,7 @@ public final class ScreenMoorSDK {
 
     private void run() throws IOException {
         try {
-            while (!failed.get()) {
+            while (!closed.get() && !failed.get()) {
                 String line = readLine();
                 if (line == null) return;
                 Command command = Command.parse(line);
@@ -126,19 +138,54 @@ public final class ScreenMoorSDK {
             throw new IOException("invalid device connector");
         int scale = command.scale() == null ? 1 : command.scale();
         if (scale < 1 || scale > 8) throw new IOException("invalid video scale");
+        int preview = command.preview() == null ? 0 : command.preview();
+        if (preview != 0 && preview != 1) throw new IOException("invalid preview mode");
         if (!Files.isRegularFile(jar)) throw new IOException("device SDK unavailable");
         loader = new URLClassLoader(new URL[]{jar.toUri().toURL()}, ClassLoader.getPlatformClassLoader());
         Class<?> configClass = loader.loadClass(API + "HosRemoteConfig");
+        Class<?> deviceClass = loader.loadClass(API + "HosRemoteDevice");
+        Class<?> callbackClass = loader.loadClass(API + "ScreenCapCallback");
+        Method startPreview = null;
+        if (preview == 1) {
+            try {
+                startPreview = deviceClass.getMethod("startImageScreenCapture", callbackClass);
+                stopPreview = deviceClass.getMethod("stopImageScreenCapture");
+                configClass.getMethod("setImageScaleSize", float.class);
+            } catch (NoSuchMethodException unavailable) {
+                startPreview = null;
+                stopPreview = null;
+            }
+        }
         Object config = configClass.getConstructor(String.class).newInstance(serial);
         configClass.getMethod("setHdcPath", String.class).invoke(config, hdcPath.toString());
         configClass.getMethod("setFrameRate", int.class).invoke(config, 60);
         configClass.getMethod("setBitRate", int.class).invoke(config, 30);
         configClass.getMethod("setIFrameInterval", int.class).invoke(config, 2000);
         configClass.getMethod("setScale", int.class).invoke(config, scale);
-        Class<?> deviceClass = loader.loadClass(API + "HosRemoteDevice");
+        if (startPreview != null) {
+            try { configClass.getMethod("setImageScaleSize", float.class).invoke(config, 0.35f); }
+            catch (ReflectiveOperationException | RuntimeException unavailable) {
+                startPreview = null;
+                stopPreview = null;
+            }
+        }
         device = deviceClass.getConstructor(configClass).newInstance(config);
         stop = deviceClass.getMethod("stopCaptureScreen");
-        Class<?> callbackClass = loader.loadClass(API + "ScreenCapCallback");
+        if (startPreview != null) {
+            Object imageCallback = Proxy.newProxyInstance(loader, new Class<?>[]{callbackClass},
+                    (proxy, method, arguments) -> {
+                        switch (method.getName()) {
+                            case "onData" -> preview((ByteBuffer) arguments[0]);
+                            case "onException" -> previewFailed = true;
+                            default -> { }
+                        }
+                        return null;
+                    });
+            previewStarted = true;
+            if (closed.get()) return;
+            try { startPreview.invoke(device, imageCallback); }
+            catch (ReflectiveOperationException | RuntimeException unavailable) { previewFailed = true; }
+        }
         Object callback = Proxy.newProxyInstance(loader, new Class<?>[]{callbackClass},
                 (proxy, method, arguments) -> {
                     switch (method.getName()) {
@@ -149,6 +196,7 @@ public final class ScreenMoorSDK {
                     }
                     return null;
                 });
+        if (closed.get()) return;
         deviceClass.getMethod("startCaptureScreen", callbackClass).invoke(device, callback);
         open = true;
     }
@@ -180,7 +228,32 @@ public final class ScreenMoorSDK {
         }
     }
 
-    private void video(ByteBuffer encoded) {
+    private synchronized void preview(ByteBuffer encoded) {
+        if (previewFirst) {
+            previewFirst = false;
+            if (encoded != null && encoded.remaining() == 36) return;
+        }
+        if (previewFailed || videoStarted || closed.get() || failed.get() ||
+                previewCount >= 3 || encoded == null || encoded.remaining() < 5 ||
+                encoded.remaining() > MAX_PREVIEW_PACKET) return;
+        ByteBuffer frame = encoded.duplicate();
+        int start = frame.position(), end = frame.limit();
+        // Some SDK builds append one transport byte after the JPEG EOI.
+        // Strip exactly that byte, keeping the wire format a complete JPEG.
+        if ((frame.get(end - 3) & 0xff) == 0xff && (frame.get(end - 2) & 0xff) == 0xd9) {
+            frame.limit(--end);
+        }
+        if ((frame.get(start) & 0xff) != 0xff || (frame.get(start + 1) & 0xff) != 0xd8 ||
+                (frame.get(start + 2) & 0xff) != 0xff || (frame.get(end - 2) & 0xff) != 0xff ||
+                (frame.get(end - 1) & 0xff) != 0xd9) return;
+        byte[] bytes = new byte[frame.remaining()];
+        frame.get(bytes);
+        previewCount++;
+        record(4, bytes);
+    }
+
+    private synchronized void video(ByteBuffer encoded) {
+        videoStarted = true;
         if (encoded == null || encoded.remaining() < 1 || encoded.remaining() > MAX_VIDEO_PACKET) {
             error();
             return;
@@ -220,9 +293,10 @@ public final class ScreenMoorSDK {
 
     private void close() {
         if (!closed.compareAndSet(false, true)) return;
-        if (device != null && stop != null) {
+        if (stop != null && device != null) {
             Object currentDevice = device;
             Method stopCapture = stop;
+            Method stopImage = previewStarted ? stopPreview : null;
             boolean releaseContact = contactHeld;
             int releaseX = contactX;
             int releaseY = contactY;
@@ -231,6 +305,9 @@ public final class ScreenMoorSDK {
                     try { currentDevice.getClass().getMethod("onTouchUp", int.class, int.class)
                             .invoke(currentDevice, releaseX, releaseY); }
                     catch (Throwable ignored) { }
+                }
+                if (stopImage != null) {
+                    try { stopImage.invoke(currentDevice); } catch (Throwable ignored) { }
                 }
                 try { stopCapture.invoke(currentDevice); } catch (Throwable ignored) { }
             }, "screenmoor-sdk-stop");
@@ -248,24 +325,26 @@ public final class ScreenMoorSDK {
         try { output.close(); } catch (IOException ignored) { }
     }
 
-    private record Command(String op, String serial, String hdc, Integer x, Integer y, Integer scale) {
+    private record Command(String op, String serial, String hdc, Integer x, Integer y,
+                           Integer scale, Integer preview) {
         static Command parse(String json) throws IOException {
             Parser parser = new Parser(json);
             Map<String, Object> fields = parser.object();
             Object operation = fields.get("op");
             if (!(operation instanceof String op)) throw new IOException("missing operation");
             for (String name : fields.keySet())
-                if (!List.of("op", "serial", "hdc", "x", "y", "scale").contains(name))
+                if (!List.of("op", "serial", "hdc", "x", "y", "scale", "preview").contains(name))
                     throw new IOException("unknown command field");
             if (fields.get("serial") != null && !(fields.get("serial") instanceof String) ||
                     fields.get("hdc") != null && !(fields.get("hdc") instanceof String) ||
                     fields.get("x") != null && !(fields.get("x") instanceof Integer) ||
                     fields.get("y") != null && !(fields.get("y") instanceof Integer) ||
-                    fields.get("scale") != null && !(fields.get("scale") instanceof Integer))
+                    fields.get("scale") != null && !(fields.get("scale") instanceof Integer) ||
+                    fields.get("preview") != null && !(fields.get("preview") instanceof Integer))
                 throw new IOException("wrong command field type");
             return new Command(op, (String) fields.get("serial"), (String) fields.get("hdc"),
                     (Integer) fields.get("x"), (Integer) fields.get("y"),
-                    (Integer) fields.get("scale"));
+                    (Integer) fields.get("scale"), (Integer) fields.get("preview"));
         }
     }
 

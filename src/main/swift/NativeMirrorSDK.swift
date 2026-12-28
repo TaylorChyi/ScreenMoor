@@ -58,7 +58,9 @@ final class NativeMirrorSDK: @unchecked Sendable {
         lock.unlock()
     }
 
-    func open(scale: Int, onPacket: @escaping @Sendable (Data) -> Void,
+    typealias Preview = @Sendable (Data) -> Void
+
+    func open(scale: Int, onPreview: Preview? = nil, onPacket: @escaping @Sendable (Data) -> Void,
               onReady: @escaping @Sendable () -> Void,
               onError: @escaping @Sendable (Failure) -> Void) throws {
         guard (1...8).contains(scale) else { throw Failure.invalidConfiguration }
@@ -71,7 +73,9 @@ final class NativeMirrorSDK: @unchecked Sendable {
         preparedOutput = nil
         lock.unlock()
         do {
-            try send(["op": "open", "serial": serial, "hdc": hdc.path, "scale": scale])
+            var command: [String: Any] = ["op": "open", "serial": serial, "hdc": hdc.path, "scale": scale]
+            if onPreview != nil { command["preview"] = 1 }
+            try send(command)
         } catch {
             stop()
             throw error
@@ -81,7 +85,7 @@ final class NativeMirrorSDK: @unchecked Sendable {
             // never let poll/read observe a descriptor reused by a new session.
             defer { try? stdout.fileHandleForReading.close() }
             self?.receive(child, from: stdout.fileHandleForReading,
-                          onPacket: onPacket, onReady: onReady, onError: onError)
+                          onPreview: onPreview, onPacket: onPacket, onReady: onReady, onError: onError)
         }
     }
 
@@ -173,12 +177,13 @@ final class NativeMirrorSDK: @unchecked Sendable {
         }
     }
 
-    private func receive(_ child: Process, from reader: FileHandle,
+    private func receive(_ child: Process, from reader: FileHandle, onPreview: Preview?,
                          onPacket: @escaping @Sendable (Data) -> Void,
                          onReady: @escaping @Sendable () -> Void,
                          onError: @escaping @Sendable (Failure) -> Void) {
         var failure: Failure?
         var waitingForVideo = true
+        var previews = 0
         loop: while isActive(child) {
             guard let header = readExactly(reader, child: child, count: 5,
                                            timeout: waitingForVideo ? 40 : 24) else {
@@ -198,6 +203,14 @@ final class NativeMirrorSDK: @unchecked Sendable {
                 onPacket(payload)
             case 2 where length == 0: onReady()
             case 3 where length == 0: failure = .videoUnavailable; break loop
+            case 4:
+                // A preview must never reset the video watchdog, join the AVC
+                // prediction chain, or replace a frame from the live encoder.
+                guard waitingForVideo, let onPreview, previews < 3, length <= 2 * 1024 * 1024,
+                      payload.starts(with: [0xff, 0xd8, 0xff]), payload.suffix(2).elementsEqual([0xff, 0xd9])
+                else { continue }
+                previews += 1
+                onPreview(payload)
             default: failure = .invalidResponse; break loop
             }
         }
@@ -240,7 +253,9 @@ final class NativeMirrorSDK: @unchecked Sendable {
         let grace = DispatchTime.now().uptimeNanoseconds + 2_250_000_000
         while child.isRunning && DispatchTime.now().uptimeNanoseconds < grace { usleep(10_000) }
         if child.isRunning { child.terminate() }
-        let forced = DispatchTime.now().uptimeNanoseconds + 500_000_000
+        // If the SDK was blocking inside open, only SIGTERM could start
+        // its shutdown hook. Give that hook the same two-second stop budget.
+        let forced = DispatchTime.now().uptimeNanoseconds + 2_250_000_000
         while child.isRunning && DispatchTime.now().uptimeNanoseconds < forced { usleep(10_000) }
         if child.isRunning { kill(child.processIdentifier, SIGKILL) }
         child.waitUntilExit()

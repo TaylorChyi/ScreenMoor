@@ -38,6 +38,14 @@ struct NativeMirrorSDKTest {
         elif mode=='eof':
             sys.stdout.buffer.write(b'\\x01\\x00\\x00')
             sys.exit(0)
+        elif mode=='preview':
+            assert config['preview']==1
+            jpg=bytes([255,216,255,1,255,217])
+            frame(4,b'bad')
+            for _ in range(5): frame(4,jpg)
+            frame(2)
+            frame(1,b'video')
+            frame(4,jpg)
         elif mode=='error': frame(3)
         elif mode=='empty': frame(1)
         elif mode=='oversize':
@@ -94,6 +102,20 @@ struct NativeMirrorSDKTest {
         precondition(log.contains("\"op\": \"keyframe\""))
         precondition(log.contains("\"op\": \"horizontal\""))
         precondition(log.components(separatedBy: "\"op\": \"close\"").count == 5)
+
+        try mode("preview")
+        let bridge = NativeMirrorSDK(serial: "SERIAL123", hdc: hdc, launcher: launcher, cancelled: { false })
+        let previews = AtomicCount()
+        let live = DispatchSemaphore(value: 0)
+        try bridge.open(scale: 1, onPreview: { data in
+            precondition(data == Data([255,216,255,1,255,217]) && previews.advance() <= 3)
+        }, onPacket: { data in
+            precondition(data == Data("video".utf8) && previews.advance() == 4)
+            live.signal()
+        }, onReady: {}, onError: { _ in preconditionFailure("preview stream failed") })
+        precondition(live.wait(timeout: .now() + 5) == .success)
+        bridge.stop()
+        try ended()
 
         try mode("stress")
         let stress = DispatchSemaphore(value: 0)

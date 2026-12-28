@@ -26,6 +26,7 @@ final class NativeMirrorWindow: NSObject, NSWindowDelegate {
     private var eventMonitor: Any?
     private var hideTask: DispatchWorkItem?
     private var pendingClear = false
+    private var hasPreview = false
     private var firstFit = false
     private var lastFitRatio = 0.0
     private var lastFitLandscape = false
@@ -142,7 +143,9 @@ final class NativeMirrorWindow: NSObject, NSWindowDelegate {
             } else if action == "longPress" {
                 self.setStatus(self.isEnglish ? "Long press · release to finish" : "正在长按手机，松开结束")
             } else {
-                self.onAction?(action)
+                if self.controlEnabled && self.state == "streaming" && !self.pendingClear {
+                    self.onAction?(action)
+                }
             }
         }
         buildToolbar()
@@ -166,7 +169,10 @@ final class NativeMirrorWindow: NSObject, NSWindowDelegate {
     func show() {
         guard !isClosing else { return }
         if !window.isVisible { window.orderFront(nil) }
-        if !isMini { setChromeVisible(true); scheduleChromeHide() }
+        if !isMini {
+            setChromeVisible(true)
+            if state == "streaming" && !pendingClear { scheduleChromeHide() }
+        }
     }
 
     // Only an explicit user command should use this path.
@@ -217,12 +223,14 @@ final class NativeMirrorWindow: NSObject, NSWindowDelegate {
         if pendingClear || state == "waiting" || state == "connecting" || state == "no_video" {
             state = "streaming"
             pendingClear = false
+            hasPreview = false
             surface.blocked = isMini
             surface.isHidden = false
             cover.isHidden = true
             refreshControls()
             textComposer?.setAvailable(controlEnabled && state == "streaming" && !pendingClear)
             refreshStatusText()
+            root.needsLayout = true
             if !isMini && hideTask == nil {
                 let task = DispatchWorkItem { [weak self] in self?.setChromeVisible(false); self?.hideTask = nil }
                 hideTask = task
@@ -231,17 +239,41 @@ final class NativeMirrorWindow: NSObject, NSWindowDelegate {
         }
     }
 
+    /// A current-session still may be shown while the video stream connects.
+    /// It remains view-only until a real stream frame reaches present(_:).
+    func presentPreview(_ image: CGImage) {
+        guard !isClosing, state == "connecting" else { return }
+        let size = CGSize(width: image.width, height: image.height)
+        if size != lastVideoSize { setVideoSize(width: image.width, height: image.height) }
+        surface.cancelInput()
+        surface.blocked = true
+        surface.present(image)
+        surface.isHidden = false
+        cover.isHidden = true
+        hasPreview = true
+        pendingClear = false
+        hideTask?.cancel()
+        hideTask = nil
+        if !isMini { setChromeVisible(true) }
+        overlay.clearScreenshot()
+        refreshControls()
+        refreshStatusText()
+        root.needsLayout = true
+    }
+
     func setState(_ value: String) {
         guard !isClosing else { return }
         let known: Set<String> = ["waiting", "connecting", "streaming", "locked", "protected", "no_video", "failed"]
         state = known.contains(value) ? value : "waiting"
         if state == "streaming" {
             // A fresh decoded and presented frame must clear a privacy cover.
-            pendingClear = surface.isHidden
+            pendingClear = surface.isHidden || hasPreview
         } else {
             pendingClear = false
+            hasPreview = false
             surface.cancelInput()
             surface.blocked = true
+            surface.discardFrame()
             surface.isHidden = true
             cover.isHidden = false
             coverIcon.image = NSImage(systemSymbolName: state == "locked" ? "lock.fill" :
@@ -285,7 +317,8 @@ final class NativeMirrorWindow: NSObject, NSWindowDelegate {
     private func refreshStatusText() {
         let labels: [String: (String, String)] = [
             "waiting": ("USB · 等待手机", "USB · Waiting for phone"),
-            "connecting": ("USB · 正在连接", "USB · Connecting"),
+            "connecting": hasPreview ? ("USB · 预览 · 正在连接", "USB · Preview · Connecting") :
+                ("USB · 正在连接", "USB · Connecting"),
             "streaming": pendingClear ? ("USB · 等待新画面", "USB · Waiting for a fresh frame") :
                 ("USB · 投屏中", "USB · Streaming"),
             "locked": ("USB · 手机已锁定", "USB · Phone locked"),
@@ -425,6 +458,11 @@ final class NativeMirrorWindow: NSObject, NSWindowDelegate {
             button.toolTip = (isEnglish ? spec.en : spec.zh) + (spec.shortcut.map { "  \($0)" } ?? "")
             button.target = self
             button.action = #selector(toolPressed(_:))
+            // Send a single navigation key on press, like the keyboard shortcut.
+            // Other actions retain AppKit's release-to-confirm behaviour.
+            if ["home", "back", "recent"].contains(spec.action) {
+                button.sendAction(on: .leftMouseDown)
+            }
             button.identifier = NSUserInterfaceItemIdentifier(spec.action)
             tools.addArrangedSubview(button)
             buttons[spec.action] = button
@@ -446,6 +484,8 @@ final class NativeMirrorWindow: NSObject, NSWindowDelegate {
     }
 
     private func perform(_ action: String) {
+        guard ["pin", "mini", "menu", "about", "close"].contains(action) ||
+                (controlEnabled && state == "streaming" && !pendingClear) else { return }
         switch action {
         case "pin": togglePin()
         case "mini": toggleMini()
@@ -610,6 +650,8 @@ final class NativeMirrorWindow: NSObject, NSWindowDelegate {
 
     private func scheduleChromeHide() {
         hideTask?.cancel()
+        hideTask = nil
+        guard !hasPreview, state != "connecting" else { return }
         let task = DispatchWorkItem { [weak self] in
             self?.setChromeVisible(false)
             self?.hideTask = nil
@@ -817,7 +859,11 @@ final class NativeMirrorWindow: NSObject, NSWindowDelegate {
         coverTitle.frame = NSRect(x: 12, y: video.height / 2 - 19, width: max(1, video.width - 24), height: 28)
         coverHint.frame = NSRect(x: 12, y: video.height / 2 - 47, width: max(1, video.width - 24), height: 22)
         status.frame = NSRect(x: inset + 4, y: 3, width: max(1, bounds.width - inset * 2 - 8), height: 18)
-        status.isHidden = isMini
+        status.isHidden = isMini && !hasPreview
+        status.wantsLayer = isMini && hasPreview
+        status.layer?.backgroundColor = isMini && hasPreview ? NSColor.black.withAlphaComponent(0.72).cgColor : nil
+        status.textColor = isMini && hasPreview ? .white : .secondaryLabelColor
+        status.layer?.cornerRadius = isMini && hasPreview ? 5 : 0
         let horizontal = dock == .top || dock == .bottom
         let availableLength = horizontal ? bounds.width : bounds.height
         let compact = availableLength < 410
@@ -842,10 +888,19 @@ final class NativeMirrorWindow: NSObject, NSWindowDelegate {
         miniRestore.frame = NSRect(x: max(8, bounds.midX - 42), y: max(8, bounds.height - 40), width: 84, height: 29)
     }
 
-    fileprivate func dragEntered(_ sender: NSDraggingInfo) -> NSDragOperation { overlay.dragEntered(sender) }
-    fileprivate func dragUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { overlay.dragUpdated(sender) }
+    fileprivate func dragEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard controlEnabled, state == "streaming", !pendingClear else { return [] }
+        return overlay.dragEntered(sender)
+    }
+    fileprivate func dragUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard controlEnabled, state == "streaming", !pendingClear else { return [] }
+        return overlay.dragUpdated(sender)
+    }
     fileprivate func dragExited(_ sender: NSDraggingInfo) { overlay.dragExited(sender) }
-    fileprivate func performDrop(_ sender: NSDraggingInfo) -> Bool { overlay.performDrop(sender) }
+    fileprivate func performDrop(_ sender: NSDraggingInfo) -> Bool {
+        guard controlEnabled, state == "streaming", !pendingClear else { return false }
+        return overlay.performDrop(sender)
+    }
 }
 
 @MainActor

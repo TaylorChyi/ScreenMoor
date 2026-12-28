@@ -7,6 +7,7 @@ struct NativeMirrorWindowTest {
         NSApplication.shared.setActivationPolicy(.prohibited)
         checkTextComposer()
         try checkChromeLogic()
+        try checkConnectingPreview()
         let output = URL(fileURLWithPath: CommandLine.arguments.dropFirst().first ?? "target/native-mirror-window-test")
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
         try capture(name: "zh-portrait", dark: true, english: false,
@@ -167,6 +168,59 @@ struct NativeMirrorWindowTest {
         mirror.toggleMini()
         precondition(!mirror.isMini)
         mirror.close()
+    }
+
+    private static func checkConnectingPreview() throws {
+        let mirror = NativeMirrorWindow(dark: true, english: false, persistPlacement: false)
+        let image = try sampleImage(width: 320, height: 680, english: false)
+        mirror.setState("connecting")
+        mirror.setControlEnabled(false)
+        mirror.presentPreview(image)
+        precondition(mirror.state == "connecting" && mirror.statusText.contains("预览 · 正在连接"))
+        precondition(!mirror.surface.isHidden && mirror.surface.blocked)
+        precondition(!mirror.isVisible, "preview must not open or focus a window")
+        let disabled = mirror.window.contentView!.subviews.flatMap { descendants(of: $0) }
+            .compactMap { $0 as? NSButton }
+            .filter { button in
+                guard let action = button.identifier?.rawValue else { return false }
+                return !["pin", "mini", "menu"].contains(action)
+            }
+        precondition(!disabled.isEmpty && disabled.allSatisfy { !$0.isEnabled }, "preview controls must stay disabled")
+        for action in ["home", "back", "recent"] {
+            let key = disabled.first { $0.identifier?.rawValue == action }!
+            let previous = key.sendAction(on: .leftMouseDown)
+            precondition(UInt(previous) == NSEvent.EventTypeMask.leftMouseDown.rawValue, "send navigation once on press")
+        }
+        mirror.setVideoSize(width: 320, height: 680)
+        mirror.toggleMini()
+        precondition(mirror.isMini && mirror.surface.blocked)
+        mirror.window.contentView?.layoutSubtreeIfNeeded()
+        precondition(mirror.statusText.contains("正在连接"), "mini preview still identifies connecting")
+        precondition(mirror.window.contentView!.subviews.flatMap { descendants(of: $0) }
+            .compactMap { $0 as? NSTextField }
+            .contains { $0.stringValue == mirror.statusText && !$0.isHidden },
+            "mini preview must display its connecting status")
+        mirror.toggleMini()
+        mirror.setState("streaming")
+        mirror.setControlEnabled(true)
+        precondition(mirror.surface.blocked && !mirror.surface.isHidden,
+                     "preview must remain view-only until a stream frame arrives")
+        mirror.present(image)
+        precondition(mirror.state == "streaming" && !mirror.surface.blocked)
+        mirror.setState("protected")
+        precondition(mirror.surface.blocked && mirror.surface.isHidden)
+        mirror.presentPreview(image)
+        precondition(mirror.state == "protected" && mirror.surface.isHidden,
+                     "late preview cannot reveal a protected screen")
+        mirror.setState("connecting")
+        precondition(mirror.surface.isHidden, "new connection must clear the previous frame")
+        mirror.presentPreview(image)
+        precondition(mirror.surface.blocked && !mirror.surface.isHidden)
+        mirror.close()
+    }
+
+    private static func descendants(of view: NSView) -> [NSView] {
+        [view] + view.subviews.flatMap { descendants(of: $0) }
     }
 
     private static func sampleImage(width: Int, height: Int, english: Bool) throws -> CGImage {
