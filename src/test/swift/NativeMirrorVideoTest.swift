@@ -93,6 +93,21 @@ struct NativeMirrorVideoTest {
         }, onKeyframe: { requests.increment() })
         let jpeg = image(width: 32, height: 24, type: .jpeg)
         let png = image(width: 24, height: 32, type: .png)
+        let starting = DispatchSemaphore(value: 0)
+        let resume = DispatchSemaphore(value: 0)
+        var early = false
+        let duringSetup = NativeMirrorPlayout(onFrame: { _, backend, _, _ in
+            early = backend == "ImageIO-JPEG"
+        }, onKeyframe: { preconditionFailure() }, makeVideo: {
+            starting.signal()
+            precondition(resume.wait(timeout: .now() + 8) == .success)
+            return NativeMirrorDecoder()
+        })
+        precondition(starting.wait(timeout: .now() + 3) == .success)
+        duringSetup.pushStartupImage(jpeg)
+        awaitUntil { early }
+        duringSetup.close()
+        resume.signal()
         var previews = 0
         pump.preview(png) { _ in preconditionFailure("invalid preview") }
         pump.preview(jpeg) { image in

@@ -21,7 +21,10 @@ final class NativeMirrorPlayout: @unchecked Sendable {
     }
     private let lock = NSLock()
     private let worker = DispatchQueue(label: "screenmoor.native-mirror.decode", qos: .userInteractive)
-    private lazy var decoder = NativeMirrorDecoder() // Worker queue only.
+    // A single writer publishes through this group. All subsequent access
+    // is on the decode worker, including reset and final release.
+    private let videoReady = DispatchGroup()
+    private var preparedVideo: NativeMirrorDecoder?
     private let onFrame: @MainActor (CGImage, String, Int, Int) -> Void
     private let onKeyframe: () -> Void
     private var packets: [Packet] = []
@@ -45,11 +48,15 @@ final class NativeMirrorPlayout: @unchecked Sendable {
     private var presentationScheduled = false
 
     init(onFrame: @escaping @MainActor (CGImage, String, Int, Int) -> Void,
-         onKeyframe: @escaping () -> Void) {
+         onKeyframe: @escaping () -> Void,
+         makeVideo: @escaping @Sendable () -> NativeMirrorDecoder = { NativeMirrorDecoder() }) {
         self.onFrame = onFrame
         self.onKeyframe = onKeyframe
-        // Initialise Metal concurrently with device negotiation, off the main actor.
-        worker.async { [weak self] in _ = self?.decoder }
+        // Building the Metal context can take longer than the first JPEG.
+        // Do not occupy the JPEG decoder's serial queue with that work.
+        DispatchQueue.global(qos: .userInitiated).async(group: videoReady) { [weak self] in
+            self?.preparedVideo = makeVideo()
+        }
     }
 
     // Decode startup JPEGs separately. The first live packet supersedes
@@ -197,7 +204,7 @@ final class NativeMirrorPlayout: @unchecked Sendable {
         requestNeeded = false
         lock.unlock()
         // A decode already in progress finishes on the worker, then releases its session.
-        worker.async { [weak self] in self?.decoder.reset() }
+        videoReady.notify(queue: worker) { [weak self] in self?.preparedVideo = nil }
     }
 
     private func scheduleLocked() {
@@ -234,12 +241,13 @@ final class NativeMirrorPlayout: @unchecked Sendable {
             let newerPending = !packets.isEmpty
             lock.unlock()
             if needsRequest { requestKeyframe() }
-            if reset { decoder.reset() }
+            if reset && videoReady.wait(timeout: .now()) == .success { preparedVideo?.reset() }
             do {
                 let image: CGImage
                 let backend: String
                 if packet.format == .h264 {
-                    guard let unit = packet.unit else { throw NativeMirrorError.invalidPacket }
+                    videoReady.wait()
+                    guard let decoder = preparedVideo, let unit = packet.unit else { throw NativeMirrorError.invalidPacket }
                     // Always present the tail and maintain progress during a sustained backlog.
                     let render = !newerPending || reset || packet.keyframe ||
                         DispatchTime.now().uptimeNanoseconds - lastRender >= 33_000_000

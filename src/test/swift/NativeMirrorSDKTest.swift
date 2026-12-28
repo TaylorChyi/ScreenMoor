@@ -4,6 +4,13 @@ import Foundation
 @main
 struct NativeMirrorSDKTest {
     static func main() throws {
+        let metadata = "/system/bin/uitest: ELF shared object, 64-bit\n7.0.0.1\nUITEST_AGENT_LIBRARY@v0.0.0#1.2.3\n"
+        precondition(NativeMirrorSDK.toolInfo(metadata)?.count == 3)
+        for unexpected in ["", metadata + "trailing", metadata.replacingOccurrences(of: "7.0.0.1", with: "[Fail]"),
+                           metadata.replacingOccurrences(of: "UITEST_AGENT_LIBRARY", with: "other"),
+                           metadata.replacingOccurrences(of: "ELF", with: String(repeating: "A", count: 600))] {
+            precondition(NativeMirrorSDK.toolInfo(unexpected) == nil)
+        }
         let rules = """
         DEMO12345 tcp:3000 localabstract:uitest_socket [Forward]
         OTHER1234 tcp:3001 localabstract:uitest_socket [Forward]
@@ -49,6 +56,12 @@ struct NativeMirrorSDKTest {
         elif mode=='eof':
             sys.stdout.buffer.write(b'\\x01\\x00\\x00')
             sys.exit(0)
+        elif mode=='upgrade':
+            if config['op']=='images':
+                frame(5,bytes([255,216,255,1,255,217]))
+            else:
+                assert config['op']=='open'
+                frame(1,b'video')
         elif mode=='preview':
             assert config['preview']==1
             jpg=bytes([255,216,255,1,255,217])
@@ -68,6 +81,8 @@ struct NativeMirrorSDKTest {
                 frame(1,b'\\x00\\x00\\x00\\x01'+bytes([index%256]))
         for line in sys.stdin.buffer:
             value=json.loads(line)
+            if mode=='upgrade' and value['op'] in ('down','up'):
+                with open('contacts','a') as log: log.write('%s %s %d\\n'%(config['op'],value['op'],value['x']))
             with open('controls','a') as log: log.write(json.dumps(value)+'\\n')
             if value.get('op')=='close': break
         """.write(to: phone, atomically: true, encoding: .utf8)
@@ -128,6 +143,33 @@ struct NativeMirrorSDKTest {
         bridge.stop()
         try ended()
 
+        // An encoder may still be negotiating when a user starts a drag.
+        // Finish that contact on the image stream, even across HD handover.
+        try mode("upgrade")
+        let images = DispatchSemaphore(value: 0)
+        let video = DispatchSemaphore(value: 0)
+        let pair = MirrorSDKStream(prepared: nil, serial: "SERIAL123", hdc: hdc, launcher: launcher,
+            cleanup: { _,_ in preconditionFailure("no forwards to remove") }, cancelled: { false })
+        try pair.open(scale: 1, onImages: { _ in images.signal() }, verifyUpgrade: { encoder in
+            precondition(images.wait(timeout: .now() + 3) == .success)
+            encoder.supplyToolInfo(metadata)
+            try pair.touch(.down, x: 7, y: 8)
+        }, onPacket: { bytes in
+            precondition(bytes == Data("video".utf8))
+            video.signal()
+        }, onReady: {}, onError: { _ in preconditionFailure("unexpected upgrade failure") })
+        precondition(video.wait(timeout: .now() + 5) == .success)
+        pair.confirmVideo()
+        try pair.touch(.up, x: 7, y: 8)
+        try pair.touch(.down, x: 9, y: 10)
+        try pair.touch(.up, x: 9, y: 10)
+        pair.stop()
+        try ended()
+        let contacts = try String(contentsOf: root.appendingPathComponent("contacts"), encoding: .utf8)
+            .split(separator: "\n")
+        precondition(contacts.filter { $0.hasPrefix("images ") } == ["images down 7", "images up 7"])
+        precondition(contacts.filter { $0.hasPrefix("open ") } == ["open down 9", "open up 9"])
+
         try mode("stress")
         let stress = DispatchSemaphore(value: 0)
         let count = AtomicCount()
@@ -153,7 +195,7 @@ struct NativeMirrorSDKTest {
             preconditionFailure("expected bounded pipe backpressure")
         } catch NativeMirrorDevice.Failure.videoUnavailable {}
         sdk.stop()
-        precondition(DispatchTime.now() < start + 8)
+        precondition(DispatchTime.now() < start + 5)
         try ended()
         try mode("normal")
         let reopened = DispatchSemaphore(value: 0)

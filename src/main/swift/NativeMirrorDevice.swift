@@ -113,8 +113,11 @@ final class NativeMirrorDevice: @unchecked Sendable {
             if process.isRunning { process.terminate() }
             let grace = Date().addingTimeInterval(0.5)
             while process.isRunning && Date() < grace { usleep(10_000) }
-            if process.isRunning { kill(process.processIdentifier, SIGKILL) }
-            process.waitUntilExit()
+            if process.isRunning {
+                kill(process.processIdentifier, SIGKILL)
+                let exit = DispatchTime.now() + .milliseconds(500)
+                while process.isRunning && .now() < exit { usleep(10_000) }
+            }
             commandLock.lock()
             commands.removeValue(forKey: ObjectIdentifier(process))
             commandLock.unlock()
@@ -149,7 +152,6 @@ final class NativeMirrorDevice: @unchecked Sendable {
                 _ = poll(&descriptor, 1, 50)
             } else { throw Failure.commandFailed }
         }
-        process.waitUntilExit()
         if !releasingPort { try checkGeneration(expected) }
         guard process.terminationStatus == 0 else { throw Failure.commandFailed }
         return output
@@ -192,6 +194,16 @@ final class NativeMirrorDevice: @unchecked Sendable {
         }
     }
 
+    private func inspectTools(for bridge: NativeMirrorSDK, ticket: Int) {
+        DispatchQueue.global(qos: .userInitiated).async { [self, weak bridge] in
+            guard generation() == ticket,
+                  let info = try? run(["-t", serial, "shell", NativeMirrorSDK.inspectTools],
+                                      timeout: 1.5, limit: 1024, generation: ticket),
+                  generation() == ticket else { return }
+            bridge?.supplyToolInfo(String(decoding: info, as: UTF8.self))
+        }
+    }
+
     // The first SDK attempt already performs a complete USB and focus check.
     // Overlap local JVM initialisation and display discovery with the two WMS
     // queries. No serial or capture command enters the bridge at this point.
@@ -210,6 +222,7 @@ final class NativeMirrorDevice: @unchecked Sendable {
         try verifySingleUSB()
         let verifiedUSB = ProcessInfo.processInfo.systemUptime
         let size = StartupPanel()
+        inspectTools(for: bridge, ticket: ticket)
         DispatchQueue.global(qos: .userInitiated).async(group: size.group) { [self] in
             if generation() == ticket { size.value = try? displaySize() }
         }
@@ -217,7 +230,7 @@ final class NativeMirrorDevice: @unchecked Sendable {
         let verifiedFocus = resuming ? checked : ProcessInfo.processInfo.systemUptime
         // A slow panel query must not stall a verified stream. A missing size
         // is refreshed from the first frame before enabling touch injection.
-        if privacy == .ready && !resuming { _ = size.group.wait(timeout: .now() + .milliseconds(120)) }
+        if privacy == .ready && !resuming { _ = size.group.wait(timeout: .now() + .milliseconds(20)) }
         guard privacy == .ready, generation() == ticket else {
             bridge.stop()
             return privacy == .ready ? .unknown : privacy
@@ -465,9 +478,10 @@ final class NativeMirrorDevice: @unchecked Sendable {
         stale?.bridge.stop()
         // Recheck the actual USB target and privacy before each new capture process.
         // A rejected extension can take several seconds to return.
-        func authoriseCapture() throws {
+        func authoriseCapture(for bridge: NativeMirrorSDK? = nil) throws {
             try checkGeneration(ticket)
             try verifySingleUSB()
+            if let bridge { inspectTools(for: bridge, ticket: ticket) }
             guard try privacyState() == .ready else { throw Failure.videoUnavailable }
             try checkGeneration(ticket)
         }
@@ -488,7 +502,7 @@ final class NativeMirrorDevice: @unchecked Sendable {
             if let channel { DispatchQueue.global(qos: .userInitiated).async { channel.prepare() } }
             do {
                 try bridge.open(scale: panel?.encoderScale ?? 1, onImages: onPreview,
-                    verifyUpgrade: authoriseCapture, onPacket: onPacket, onReady: onReady,
+                    verifyUpgrade: { try authoriseCapture(for: $0) }, onPacket: onPacket, onReady: onReady,
                     onError: { [weak self, weak bridge] error in
                         guard let self, let bridge, self.generation() == ticket else { return }
                         let current = self.lock.withLock {
@@ -664,6 +678,7 @@ final class MirrorKeyChannel: @unchecked Sendable {
     private let io = NSLock()
     private var stopped = false
     private var attempted = false
+    private var ready = false
     private var process: Process?
     private var master: Int32 = -1
 
@@ -691,6 +706,7 @@ final class MirrorKeyChannel: @unchecked Sendable {
         do {
             try awaitPrompt(timeout: 1.5)
             try exchange("printf 'SM%s\\n' READY", marker: "SMREADY", timeout: 1.5)
+            state.withLock { ready = !stopped }
         }
         catch { retire() }
     }
@@ -699,6 +715,12 @@ final class MirrorKeyChannel: @unchecked Sendable {
     /// Any error after a write is terminal and must never trigger a resend.
     func send(_ key: NativeMirrorDevice.Key) throws -> Bool {
         guard key != .copy && key != .cut else { return false }
+        // Never queue the first key behind a shell waiting for its prompt.
+        // Falling back is safe here because no part of this key was written.
+        guard try state.withLock({
+            if stopped { throw Failure.cancelled }
+            return ready
+        }) else { return false }
         io.lock(); defer { io.unlock() }
         if state.withLock({ stopped }) { throw Failure.cancelled }
         guard let process, process.isRunning, master >= 0 else { return false }
@@ -787,6 +809,7 @@ final class MirrorKeyChannel: @unchecked Sendable {
     }
 
     private func retire() {
+        state.withLock { ready = false }
         if master >= 0 { close(master); master = -1 }
         if let process {
             if process.isRunning { process.terminate() }

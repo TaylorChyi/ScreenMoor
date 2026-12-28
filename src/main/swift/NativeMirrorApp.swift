@@ -18,9 +18,19 @@ private final class MirrorDelegate: NSObject, NSApplicationDelegate {
     private let output = DispatchQueue(label: "mirror.events")
     private var pending = 0
 
-    init(probe: Bool) { self.probe = probe }
+    private let first: MirrorCommand
+    private let device: NativeMirrorDevice
+    private let startup: MirrorStartup?
+
+    init(probe: Bool, first: MirrorCommand, device: NativeMirrorDevice, startup: MirrorStartup?) {
+        self.probe = probe
+        self.first = first
+        self.device = device
+        self.startup = startup
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        open(first, device: device, startup: startup)
         // The pipe is private and ordered. Back-pressure the reader instead of queueing unbounded work.
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let decoder = JSONDecoder()
@@ -41,24 +51,17 @@ private final class MirrorDelegate: NSObject, NSApplicationDelegate {
             session.command(command)
             return
         }
-        guard command.op == "open", let serial = command.serial, let path = command.hdc, path.first == "/",
-              let binary = Bundle.main.executableURL else { finish(); return }
-        let resources = binary.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Resources")
-        // A pipe client may select the phone, never a bridge executable or build policy.
-        let policy = Bundle.main.object(forInfoDictionaryKey: "ScreenMoorCapturePolicy") as? String
-        let hasSDK = policy == "sdk-first" || policy == "extension-first"
-        guard let device = try? NativeMirrorDevice(serial: serial, hdc: URL(fileURLWithPath: path),
-            extensionURL: resources.appendingPathComponent("ScreenMoorCapture.so"),
-            sdkURL: hasSDK ? resources.appendingPathComponent("MirrorSDK/bin/ScreenMoorSDK") : nil,
-            preferExtension: policy == "extension-first") else { finish(); return }
+        finish()
+    }
 
+    private func open(_ command: MirrorCommand, device: NativeMirrorDevice, startup: MirrorStartup?) {
         let english = command.english == true
         if !probe { menu(english) }
         let active = NativeMirrorSession(device: device, dark: command.dark == true, english: english,
             automatic: command.automatic != false, probe: probe, emit: { [weak self] in self?.send($0) })
         session = active
         active.onClose = { [weak self] in self?.finish() }
-        active.start()
+        active.start(startup: startup)
     }
 
     private func send(_ event: [String: Any]) {
@@ -119,13 +122,35 @@ private final class MirrorDelegate: NSObject, NSApplicationDelegate {
 @main
 #endif
 struct MirrorApp {
+    private static func target(_ command: MirrorCommand) -> NativeMirrorDevice? {
+        guard command.op == "open", let serial = command.serial, let path = command.hdc, path.first == "/",
+              let binary = Bundle.main.executableURL else { return nil }
+        let resources = binary.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Resources")
+        // A pipe client may select the phone, never a bridge executable or build policy.
+        let policy = Bundle.main.object(forInfoDictionaryKey: "ScreenMoorCapturePolicy") as? String
+        let hasSDK = policy == "sdk-first" || policy == "extension-first"
+        guard let device = try? NativeMirrorDevice(serial: serial, hdc: URL(fileURLWithPath: path),
+            extensionURL: resources.appendingPathComponent("ScreenMoorCapture.so"),
+            sdkURL: hasSDK ? resources.appendingPathComponent("MirrorSDK/bin/ScreenMoorSDK") : nil,
+            preferExtension: policy == "extension-first") else { return nil }
+
+        return device
+    }
+
     @MainActor static func main() {
         let args = CommandLine.arguments.dropFirst()
         guard args == ["--session"] || args == ["--probe"] else { return }
         signal(SIGPIPE, SIG_IGN)
+        // This is a dedicated pipe helper. Overlap the first, read-only checks
+        // and local runtime startup with AppKit initialisation. Capture and
+        // input still require a fresh successful check in the session.
+        guard let line = readLine(), line.utf8.count <= 65536,
+              let first = try? JSONDecoder().decode(MirrorCommand.self, from: Data(line.utf8)),
+              let device = target(first) else { return }
+        let startup = device.canStartSDK ? MirrorStartup(device: device) : nil
         let app = NSApplication.shared
         app.setActivationPolicy(.prohibited)
-        let delegate = MirrorDelegate(probe: args.first == "--probe")
+        let delegate = MirrorDelegate(probe: args.first == "--probe", first: first, device: device, startup: startup)
         app.delegate = delegate
         withExtendedLifetime(delegate) { app.run() }
     }

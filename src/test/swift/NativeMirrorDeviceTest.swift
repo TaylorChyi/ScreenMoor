@@ -290,6 +290,9 @@ struct NativeMirrorDeviceTest {
         #!/usr/bin/env python3
         import os,sys,time
         log=os.environ.get('MIRROR_KEY_TEST_LOG')
+        if os.environ.get('MIRROR_KEY_TEST_SLOW')=='1':
+            open(log+'.warming','w').close()
+            time.sleep(1.25)
         sys.stdout.write('$ ');sys.stdout.flush()
         for line in sys.stdin:
             sys.stdout.write(line+'\\r\\n');sys.stdout.flush()
@@ -303,6 +306,18 @@ struct NativeMirrorDeviceTest {
         """.write(to: fake, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fake.path)
         setenv("MIRROR_KEY_TEST_LOG", log.path, 1)
+        setenv("MIRROR_KEY_TEST_SLOW", "1", 1)
+        let warming = MirrorKeyChannel(hdc: fake, serial: "synthetic")
+        let warmingSignal = log.path + ".warming"
+        DispatchQueue.global().async { warming.prepare() }
+        let timeout = Date().addingTimeInterval(3)
+        while !FileManager.default.fileExists(atPath: warmingSignal) && Date() < timeout { usleep(10_000) }
+        precondition(FileManager.default.fileExists(atPath: warmingSignal))
+        let start = DispatchTime.now()
+        let warmSent = try warming.send(.home)
+        precondition(!warmSent && DispatchTime.now() < start + .milliseconds(300))
+        warming.stop()
+        unsetenv("MIRROR_KEY_TEST_SLOW")
         let channel = MirrorKeyChannel(hdc: fake, serial: "synthetic")
         channel.prepare()
         let homeSent = try channel.send(.home)

@@ -311,7 +311,14 @@ public final class ScreenMoorSDK {
     }
 
     private void close() {
-        if (!closed.compareAndSet(false, true)) return;
+        // EOF and the JVM shutdown hook can overlap. The hook must not return
+        // while the command loop is still releasing the phone's encoder.
+        synchronized (closed) {
+            if (closed.compareAndSet(false, true)) stopDevice();
+        }
+    }
+
+    private void stopDevice() {
         if (stop != null && device != null) {
             Object currentDevice = device;
             Method stopCapture = stop;

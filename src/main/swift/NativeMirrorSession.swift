@@ -11,6 +11,7 @@ struct MirrorLifecycle {
     private(set) var failures = 0
     private var deadline = 0.0
     private var requested = false
+    private var awaitingSDK = false
     private var nextAttempt = 0.0
 
     mutating func check(_ privacy: NativeMirrorDevice.PrivacyState, at now: Double,
@@ -31,13 +32,14 @@ struct MirrorLifecycle {
             requested = false
             // Cold SDK startup includes USB validation, the JVM and device negotiation.
             // The first frame switches back to the normal streaming watchdog.
-            deadline = now + (startingSDK ? 12 : 10)
+            awaitingSDK = startingSDK
+            deadline = now + (startingSDK ? 4 : 10)
             return .start
         }
         guard now >= deadline else { return .wait }
         if !requested {
             requested = true
-            deadline = now + 6
+            deadline = now + (awaitingSDK ? 3 : 6)
             return .keyframe
         }
         return interrupted(at: now)
@@ -46,6 +48,7 @@ struct MirrorLifecycle {
     mutating func frame(at now: Double) {
         guard capturing else { return }
         requested = false
+        awaitingSDK = false
         // The phone may emit no frames for a static page. Ask for a keyframe before reconnecting.
         deadline = now + 12
         failures = 0
@@ -106,6 +109,24 @@ final class MirrorTypingBatch: @unchecked Sendable {
             defer { pending.removeAll() }
             return pending
         }
+    }
+}
+
+// One writer, consumed once on the session monitor. No device permission
+// or frame survives this helper's lifetime.
+final class MirrorStartup: @unchecked Sendable {
+    private let group = DispatchGroup()
+    private var result = NativeMirrorDevice.PrivacyState.unknown
+
+    init(device: NativeMirrorDevice) {
+        DispatchQueue.global(qos: .userInitiated).async(group: group) { [self] in
+            result = (try? device.checkSDKStartup()) ?? .unknown
+        }
+    }
+
+    func wait() -> NativeMirrorDevice.PrivacyState {
+        group.wait()
+        return result
     }
 }
 
@@ -196,9 +217,9 @@ final class NativeMirrorSession {
         gestures.onTouch = { [weak self] op, x, y in self?.touch(op, x, y) }
     }
 
-    func start() {
+    func start(startup: MirrorStartup? = nil) {
         guard !closed, tick == nil else { return }
-        check()
+        check(startup: startup)
         let timer = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.check() }
         }
@@ -245,7 +266,7 @@ final class NativeMirrorSession {
         }
     }
 
-    private func check() {
+    private func check(startup: MirrorStartup? = nil) {
         guard !closed else { return }
         // A stuck HDC query must not leave old privacy permission in effect indefinitely.
         if checking {
@@ -262,7 +283,9 @@ final class NativeMirrorSession {
         monitor.async { [device, weak self] in
             let privacy: Device.PrivacyState
             do {
-                if startingSDK {
+                if let startup {
+                    privacy = startup.wait()
+                } else if startingSDK {
                     privacy = try device.checkSDKStartup(resuming: resuming)
                 } else {
                     if verify { try device.verifySingleUSB() }

@@ -80,6 +80,35 @@ final class NativeMirrorSDK: @unchecked Sendable {
         lock.unlock()
     }
 
+    // These are read-only tool metadata queries made by the bundled SDK.
+    // Batch them during negotiation, without ever caching USB, focus, process
+    // state or permissions. Invalid replies simply use the SDK's normal calls.
+    static let inspectTools = "file /system/bin/uitest; /system/bin/uitest --version; " +
+        "cat /data/local/tmp/agent.so | grep -a UITEST_AGENT_LIBRARY"
+
+    static func toolInfo(_ text: String) -> [String]? {
+        let lines = text.split(separator: "\n").map(String.init)
+        guard lines.count == 3, text.utf8.count <= 512,
+              lines[0].hasPrefix("/system/bin/uitest: ELF "),
+              lines[0].utf8.allSatisfy({ (32...126).contains($0) }),
+              lines[1].range(of: #"^[0-9]{1,4}(\.[0-9]{1,4}){2,3}$"#, options: .regularExpression) != nil,
+              lines[2].range(of: #"^UITEST_AGENT_LIBRARY@v[0-9]+\.[0-9]+\.[0-9]+#[0-9]+\.[0-9]+\.[0-9]+$"#,
+                             options: .regularExpression) != nil else { return nil }
+        return lines
+    }
+
+    func supplyToolInfo(_ reply: String) {
+        guard let lines = Self.toolInfo(reply), !cancelled() else { return }
+        lock.withLock {
+            guard !stopping, let portDirectory else { return }
+            // The private directory belongs to one process and one target.
+            // The launcher consumes each result at most once.
+            for (name, line) in zip(["tool", "version", "agent"], lines) {
+                try? Data((line + "\n").utf8).write(to: portDirectory.appendingPathComponent(name), options: .atomic)
+            }
+        }
+    }
+
     typealias Preview = @Sendable (Data) -> Void
 
     func open(scale: Int, liveImages: Bool = false, onPreview: Preview? = nil, onPacket: @escaping @Sendable (Data) -> Void,
@@ -172,7 +201,8 @@ final class NativeMirrorSDK: @unchecked Sendable {
     private func releasePorts(in directory: URL) {
         defer { try? FileManager.default.removeItem(at: directory) }
         guard let cleanup, let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path),
-              !names.isEmpty, let rules = try? cleanup(["fport", "ls"], 1) else { return }
+              names.contains(where: { $0.hasPrefix("video-") || UInt16($0) != nil }),
+              let rules = try? cleanup(["fport", "ls"], 1) else { return }
         // A successful add from this child AND a matching current forward are required.
         let deadline = ProcessInfo.processInfo.systemUptime + 2
         for (port, endpoint) in Self.ownedPorts(names, rules: rules, serial: serial).prefix(12) {
@@ -239,9 +269,13 @@ final class NativeMirrorSDK: @unchecked Sendable {
         var failure: Failure?
         var waitingForVideo = true
         var previews = 0
+        // The session watchdog covers a missing first image. Once the image
+        // stream is interactive, let the SDK finish its own encoder retries.
+        // Cancelling during an agent restart would strand the session on JPEG.
+        let startupTimeout: UInt64 = liveImages ? 12 : 40
         loop: while isActive(child) {
             guard let header = readExactly(reader, child: child, count: 5,
-                                           timeout: waitingForVideo ? 40 : 24) else {
+                                           timeout: waitingForVideo ? startupTimeout : 24) else {
                 if isActive(child) { failure = cancelled() ? .cancelled : .videoUnavailable }
                 break
             }
@@ -256,6 +290,7 @@ final class NativeMirrorSDK: @unchecked Sendable {
             case 5 where liveImages:
                 guard length <= 2 * 1024 * 1024, payload.starts(with: [0xff, 0xd8, 0xff]),
                       payload.suffix(2).elementsEqual([0xff, 0xd9]) else { continue }
+                waitingForVideo = false
                 onPacket(payload)
             case 1 where !liveImages && length > 0:
                 waitingForVideo = false
@@ -307,17 +342,22 @@ final class NativeMirrorSDK: @unchecked Sendable {
     }
 
     private static func terminate(_ child: Process) {
-        // The bridge grants stopCaptureScreen up to two seconds to release
-        // the phone. Give it time to finish before escalating to termination.
-        let grace = DispatchTime.now().uptimeNanoseconds + 2_250_000_000
+        // A blocked open cannot consume EOF. Start the JVM shutdown hook
+        // promptly, retaining the full device-stop grace period below.
+        let grace = DispatchTime.now().uptimeNanoseconds + 500_000_000
         while child.isRunning && DispatchTime.now().uptimeNanoseconds < grace { usleep(10_000) }
         if child.isRunning { child.terminate() }
         // If the SDK was blocking inside open, only SIGTERM could start
         // its shutdown hook. Give that hook the same two-second stop budget.
         let forced = DispatchTime.now().uptimeNanoseconds + 2_250_000_000
         while child.isRunning && DispatchTime.now().uptimeNanoseconds < forced { usleep(10_000) }
-        if child.isRunning { kill(child.processIdentifier, SIGKILL) }
-        child.waitUntilExit()
+        if child.isRunning {
+            kill(child.processIdentifier, SIGKILL)
+            let exit = DispatchTime.now() + .milliseconds(500)
+            while child.isRunning && .now() < exit { usleep(10_000) }
+        }
+        // Foundation reaps the child. waitUntilExit() on a different queue
+        // can pump an unrelated run loop even after the child has exited.
     }
 }
 
@@ -344,7 +384,7 @@ final class MirrorSDKStream: @unchecked Sendable {
         encoder = NativeMirrorSDK(serial: serial, hdc: hdc, launcher: launcher, cleanup: cleanup, cancelled: cancelled)
     }
 
-    func open(scale: Int, onImages: NativeMirrorSDK.Preview?, verifyUpgrade: () throws -> Void,
+    func open(scale: Int, onImages: NativeMirrorSDK.Preview?, verifyUpgrade: (NativeMirrorSDK) throws -> Void,
               onPacket: @escaping @Sendable (Data) -> Void,
               onReady: @escaping @Sendable () -> Void,
               onError: @escaping @Sendable (Failure) -> Void) throws {
@@ -373,14 +413,22 @@ final class MirrorSDKStream: @unchecked Sendable {
             // Concurrent HDC setup can leave both SDK instances waiting for
             // the same phone daemon. Give the first JVM priority on busy Macs.
             if started != nil {
-                let until = ProcessInfo.processInfo.systemUptime + 3.5
+                let start = ProcessInfo.processInfo.systemUptime
+                var preparing = false
                 while ready.wait(timeout: .now() + .milliseconds(50)) == .timedOut {
                     if cancelled() { throw Failure.cancelled }
-                    if ProcessInfo.processInfo.systemUptime >= until { break }
+                    let elapsed = ProcessInfo.processInfo.systemUptime - start
+                    // Stagger local class loading, but do not make the encoder
+                    // wait for a missing image before it can even initialise.
+                    if !preparing && elapsed >= 0.45 {
+                        preparing = true
+                        try encoder.prepare()
+                    }
+                    if elapsed >= 1.6 { break }
                 }
             }
             try encoder.prepare()
-            try verifyUpgrade()
+            try verifyUpgrade(encoder)
         }
         try video.open(scale: scale, onPacket: onPacket, onReady: onReady, onError: { [weak self] error in
             guard let self else { return }
@@ -425,7 +473,11 @@ final class MirrorSDKStream: @unchecked Sendable {
 
     func stop() {
         gate.withLock { stopped = true; held = nil }
-        initial.stop()
+        // Each bridge owns a distinct process and exact forwarding rules.
+        // Avoid adding two full shutdown budgets on an early close.
+        let retired = DispatchGroup()
+        DispatchQueue.global(qos: .userInitiated).async(group: retired) { [initial] in initial.stop() }
         encoder.stop()
+        retired.wait()
     }
 }
