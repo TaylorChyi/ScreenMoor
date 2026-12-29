@@ -126,8 +126,8 @@ struct HelpArticle {
              ui("拖动框选，按 ⌘ 多选、⇧ 连选，跨相册保留选择。拖动选中项到访达可批量保存。点「存到 Mac」存到「下载/ScreenMoor」，或点旁边的箭头另选文件夹。",
                 "Drag to select, ⌘-click or ⇧-click a range. Selections persist across albums. Drag the selection to Finder. Click Save to Mac to use Downloads/ScreenMoor or click the arrow to choose another folder.")),
             (.add, "square.and.arrow.up", ui("怎样把照片传到手机？", "How do I send photos to my phone?"),
-             ui("先选目标相册，点「发到手机」，从照片图库或 Finder 选取图片。若选中「全部相册」，图片会存入手机的 ScreenMoor 相册。",
-                "Choose a phone album, click Send to Phone and select pictures from Photos or Finder. With All albums selected, pictures go into the ScreenMoor album on your phone.")),
+             ui("选好相册，点「发到手机」选择图片。已选中照片时，先点数量旁的 × 取消选择。若选中「全部相册」，图片会存入手机的 ScreenMoor 相册。",
+                "Choose an album and click Send to Phone. If photos are selected, click × beside the count to clear the selection. With All albums selected, pictures go into the ScreenMoor album on your phone.")),
             (.latest, "arrow.clockwise", ui("为什么看不到刚拍的照片？", "Where are my latest photos?"),
              ui("把指针移到侧栏的「手机图库」，点刷新按钮重新读取相册。刷新不会触发导入。仅存云端、隐藏或应用私有的项目可能无法显示。",
                 "Hover over Phone gallery and click the refresh arrow to reload the albums without importing. Cloud-only, hidden or private items may be unavailable.")),
@@ -146,8 +146,8 @@ struct HelpArticle {
     private static var files: Self {
         Self(topics: [
             (.upload, "square.and.arrow.up", ui("怎样发文件到手机？", "How do I send files to my phone?"),
-             ui("从访达拖到投屏，默认发到 Download，纯图片可选 ScreenMoor 相册。在手机文件里拖到文件夹上停留即可进入。",
-                "Drop onto the mirror to send to Download, or choose the ScreenMoor album for images. Hover over folders in Phone files to open them.")),
+             ui("点「发到手机」选择文件。已选中手机文件时，点底部数量旁的 × 取消选择。也可以直接从访达拖到目标文件夹。",
+                "Click Send to phone. If files are selected, click × beside the count at the bottom first. You can also drag files from Finder onto a folder.")),
             (.download, "square.and.arrow.down", ui("怎样把文件存到 Mac？", "How do I save files to my Mac?"),
              ui("点「存到 Mac」或拖回访达。侧栏顶部可调整队列、重试失败项。一小时内重连同一台手机可继续传输。退出应用会清除待续任务。",
                 "Click Save to Mac or drag to Finder. Reorder or retry in the sidebar queue. Reconnect the same phone within an hour to resume. Quitting clears pending work.")),

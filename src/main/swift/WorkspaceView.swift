@@ -524,38 +524,48 @@ private struct SidebarPreferences: View {
             .background { SidebarHighlight(namespace: namespace, selected: model.showingHelp) }
             .accessibilityAddTraits(model.showingHelp ? .isSelected : [])
             ink.line.frame(height: 1).padding(.horizontal, 10).padding(.vertical, 5)
-            MenuTrigger(title: ui("语言", "Language"), width: 166) {
-                InterfaceLanguage.allCases.map { option in
-                    MenuChoice(title: option.title, selected: settings.language == option) {
-                        settings.language = option
+            HStack(spacing: 4) {
+                MenuTrigger(title: ui("语言", "Language"), width: 166) {
+                    InterfaceLanguage.allCases.map { option in
+                        MenuChoice(title: option.title, selected: settings.language == option) {
+                            settings.language = option
+                        }
                     }
+                } label: {
+                    preferenceLabel("globe", language.title)
                 }
-            } label: {
-                row("globe", language.title, menu: true)
-            }
-            .accessibilityValue(language.title)
-            MenuTrigger(title: ui("主题", "Theme"), width: 188) {
-                InterfaceTheme.allCases.map { option in
-                    MenuChoice(title: option.title, icon: option.icon, selected: settings.theme == option) {
-                        settings.theme = option
+                .accessibilityValue(language.title)
+                MenuTrigger(title: ui("主题", "Theme"), width: 188) {
+                    InterfaceTheme.allCases.map { option in
+                        MenuChoice(title: option.title, icon: option.icon, selected: settings.theme == option) {
+                            settings.theme = option
+                        }
                     }
+                } label: {
+                    preferenceLabel(theme.icon, theme.title)
+                        .contentTransition(.opacity)
                 }
-            } label: {
-                row(theme.icon, theme.title, menu: true)
-                    .contentTransition(.opacity)
+                .accessibilityValue(theme.title)
             }
-            .accessibilityValue(theme.title)
         }
         .buttonStyle(HoverRow())
         .foregroundStyle(ink.muted)
     }
 
-    private func row(_ symbol: String, _ title: String, menu: Bool = false) -> some View {
+    private func preferenceLabel(_ symbol: String, _ title: String) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: symbol)
+            Text(title).lineLimit(1).minimumScaleFactor(0.9)
+            Image(systemName: "chevron.down").font(.system(size: 9, weight: .medium))
+        }
+        .font(.system(size: 12)).frame(maxWidth: .infinity, minHeight: 32).contentShape(Rectangle())
+    }
+
+    private func row(_ symbol: String, _ title: String) -> some View {
         HStack(spacing: 11) {
             Image(systemName: symbol).frame(width: 19)
             Text(title).lineLimit(1).minimumScaleFactor(0.9)
             Spacer(minLength: 0)
-            if menu { Image(systemName: "chevron.up.chevron.down").font(.caption) }
         }
         .font(.system(size: 13)).padding(.horizontal, 12).frame(height: 32).contentShape(Rectangle())
     }
@@ -668,6 +678,7 @@ struct PhotoSyncRow: View {
 }
 
 struct WorkspaceView: View {
+    @State private var detailsExpanded = false
     @State private var pinTarget = false
     @Namespace private var selection
     private var refreshID: UUID { model.refreshID }
@@ -780,6 +791,7 @@ struct WorkspaceView: View {
                 }
             }
         }
+        .onChange(of: model.cacheID) { detailsExpanded = false }
         .animation(motionActive && !reduceMotion ? .smooth(duration: 0.24) : nil, value: model.sidebar)
         .menuLayer()
         .environment(\.workspaceMotionActive, motionActive)
@@ -824,9 +836,7 @@ struct WorkspaceView: View {
                 }
                 SidebarToggle(visible: $model.sidebar)
             }.frame(height: 46).padding(.trailing, 6)
-            WorkspaceBrand().padding(.leading, 6).padding(.top, 12).padding(.bottom, 23)
-            Text(ui("工作区", "Workspace")).font(.system(size: 12, weight: .medium)).foregroundStyle(ink.muted)
-                .padding(.leading, 12).padding(.bottom, 6)
+            WorkspaceBrand().padding(.leading, 6).padding(.top, 8).padding(.bottom, 18)
             ForEach(Page.allCases, id: \.self) { item in
                 SidebarItem(item: item, namespace: selection, selected: !model.showingHelp && model.page == item, available: item == .overview || phone.online,
                             loading: item == .overview ? model.updatingOverview : loadingBrowser == item,
@@ -867,10 +877,18 @@ struct WorkspaceView: View {
     ) -> some View {
         VStack(spacing: 0) {
             WorkspaceToolbar {
-                Text(phone.name)
-                    .font(.system(size: 24, weight: .semibold))
-                    .lineLimit(1).truncationMode(.middle).minimumScaleFactor(0.8)
-                    .textSelection(.enabled).help(phone.name)
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(phone.name)
+                        .font(.system(size: 24, weight: .semibold))
+                        .lineLimit(1).truncationMode(.middle).minimumScaleFactor(0.8)
+                        .textSelection(.enabled).help(phone.name)
+                    if phone.online {
+                        HStack(spacing: 6) {
+                            Circle().fill(ink.green).frame(width: 7, height: 7)
+                            Text(connection)
+                        }.font(.callout).foregroundStyle(ink.muted)
+                    }
+                }
                 Spacer(minLength: 0)
                 actions()
             }
@@ -887,70 +905,50 @@ struct WorkspaceView: View {
 
     private var overview: some View {
         devicePage {
-            if phone.online {
-                HStack(spacing: 7) {
-                    Circle().fill(ink.green).frame(width: 7, height: 7)
-                    Text(connection).foregroundStyle(ink.green)
-                }.fixedSize()
-            }
+            if phone.online { mirrorActions }
         } content: {
             if phone.online {
-                VStack(alignment: .leading, spacing: 12) {
-                    if model.needsFileTransferGuide {
-                        Label(ui("请在手机的 USB 连接方式中选择「传输文件」。若无法更改，请拔线重连。",
-                                 "Select File transfer on your phone. Reconnect the cable if necessary."),
-                              systemImage: "cable.connector").foregroundStyle(ink.blue)
-                        Divider()
-                    }
-                    HStack(spacing: 12) {
-                        Image(systemName: Page.mirror.symbol).foregroundStyle(ink.muted).frame(width: 20)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(ui("手机投屏", "Screen mirror")).fontWeight(.medium)
-                            Text(mirrorSummary).font(.callout).foregroundStyle(ink.muted)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        Spacer(minLength: 0)
-                        Button(phone.inSession ? ui("查看投屏", "View Mirror") : ui("开始投屏", "Start Mirroring")) {
-                            model.action("start")
-                        }.buttonStyle(WorkspaceAction()).fixedSize().disabled(!canOpenMirror)
-                    }
-                    if phone.supported {
-                        Divider()
-                        PhotoSyncRow(model: model, ink: ink)
-                    }
+                if let hint = mirrorNotice {
+                    Label(hint, systemImage: Page.mirror.symbol)
+                        .foregroundStyle(ink.muted).fixedSize(horizontal: false, vertical: true)
                 }
-                .padding(.horizontal, 16).padding(.vertical, 14)
-                .background(ink.side, in: RoundedRectangle(cornerRadius: 14))
+                if model.needsFileTransferGuide {
+                    Label(ui("请在手机的 USB 连接方式中选择「传输文件」。若无法更改，请拔线重连。",
+                             "Select File transfer on your phone. Reconnect the cable if necessary."),
+                          systemImage: "cable.connector").foregroundStyle(ink.blue)
+                }
+                if phone.supported {
+                    PhotoSyncRow(model: model, ink: ink)
+                        .padding(.horizontal, 16).padding(.vertical, 14)
+                        .background(ink.side, in: RoundedRectangle(cornerRadius: 12))
+                }
                 if model.waitingForOverview {
                     PhoneLoading(title: ui("正在读取设备信息", "Loading device details"))
                         .frame(maxWidth: .infinity, minHeight: 120)
                 }
                 if let metrics = model.metrics, metrics.hasResources { resources(metrics) }
-                if let details = phone.details {
-                    HStack(alignment: .top, spacing: 20) {
-                        hardware(details)
-                        if let metrics = model.metrics { display(metrics) }
+                if phone.details != nil || model.metrics?.hasDisplay == true || model.metrics?.diagnostics != nil {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Divider()
+                        Button { detailsExpanded.toggle() } label: {
+                            HStack(spacing: 9) {
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .rotationEffect(.degrees(detailsExpanded ? 90 : 0))
+                                Text(ui("设备与系统信息", "Device and system details")).fontWeight(.medium)
+                                Spacer()
+                                if !detailsExpanded, let details = phone.details {
+                                    Text([details.system, model.metrics?.systemVersion ?? details.osVersion]
+                                        .filter { !$0.isEmpty }.joined(separator: " "))
+                                        .foregroundStyle(ink.muted).lineLimit(1).truncationMode(.middle)
+                                }
+                            }.padding(.horizontal, 10).frame(height: 38).contentShape(Rectangle())
+                        }.buttonStyle(HoverRow())
+                            .accessibilityValue(detailsExpanded ? ui("已展开", "Expanded") : ui("已收起", "Collapsed"))
+                        if detailsExpanded { deviceDetails }
                     }
-                    section(ui("系统信息", "System information")) {
-                        status("square.stack.3d.up", ui("操作系统", "System"), details.system)
-                        let version = model.metrics?.systemVersion ?? details.osVersion
-                        if !version.isEmpty { versionRow(version) }
-                        if model.developerMode {
-                            if !details.osVersion.isEmpty && details.osVersion != version {
-                                status("hammer", ui("构建版本", "Build"), details.osVersion)
-                            }
-                            if let extra = model.metrics?.diagnostics {
-                                if let patch = extra.securityPatch { status("checkmark.shield", ui("安全补丁", "Security patch"), patch) }
-                                if let kernel = extra.kernel { status("gearshape.2", ui("系统内核", "Kernel"), kernel) }
-                                if let api = extra.apiVersion { status("chevron.left.forwardslash.chevron.right", ui("API 版本", "API level"), String(api)) }
-                                if let hdc = extra.hdcVersion { status("cable.connector", ui("HDC 版本", "HDC version"), hdc) }
-                                if let system = extra.performance?.system { status("square.stack.3d.down.right", ui("底层系统", "System base"), system) }
-                                if let version = extra.performance?.version { status("gauge.with.dots.needle.50percent", "SmartPerf", version) }
-                            }
-                        }
-                    }
+                    .animation(motionActive && !reduceMotion ? .easeInOut(duration: 0.18) : nil, value: detailsExpanded)
                 }
-                if model.developerMode, let extra = model.metrics?.diagnostics { diagnostics(extra) }
             }
         }
         .onChange(of: model.developerMode) { model.refreshID = UUID() }
@@ -960,6 +958,34 @@ struct WorkspaceView: View {
                 try? await Task.sleep(for: .seconds(model.waitingForOverview || model.refreshingMetrics ? 1 : 30))
             }
         }
+    }
+
+    @ViewBuilder private var deviceDetails: some View {
+        HStack(alignment: .top, spacing: 20) {
+            if let details = phone.details { hardware(details) }
+            if let metrics = model.metrics { display(metrics) }
+        }
+        if let details = phone.details {
+            section(ui("系统信息", "System information")) {
+                status("square.stack.3d.up", ui("操作系统", "System"), details.system)
+                let version = model.metrics?.systemVersion ?? details.osVersion
+                if !version.isEmpty { versionRow(version) }
+                if model.developerMode {
+                    if !details.osVersion.isEmpty && details.osVersion != version {
+                        status("hammer", ui("构建版本", "Build"), details.osVersion)
+                    }
+                    if let extra = model.metrics?.diagnostics {
+                        if let patch = extra.securityPatch { status("checkmark.shield", ui("安全补丁", "Security patch"), patch) }
+                        if let kernel = extra.kernel { status("gearshape.2", ui("系统内核", "Kernel"), kernel) }
+                        if let api = extra.apiVersion { status("chevron.left.forwardslash.chevron.right", ui("API 版本", "API level"), String(api)) }
+                        if let hdc = extra.hdcVersion { status("cable.connector", ui("HDC 版本", "HDC version"), hdc) }
+                        if let system = extra.performance?.system { status("square.stack.3d.down.right", ui("底层系统", "System base"), system) }
+                        if let version = extra.performance?.version { status("gauge.with.dots.needle.50percent", "SmartPerf", version) }
+                    }
+                }
+            }
+        }
+        if model.developerMode, let extra = model.metrics?.diagnostics { diagnostics(extra) }
     }
 
     @ViewBuilder private func hardware(_ details: PhoneStatus.Details) -> some View {
@@ -1104,8 +1130,8 @@ struct WorkspaceView: View {
                       fraction: Double(level) / 100, tint: level < 20 ? .orange : ink.green)
             }
             if let used = metrics.storageUsedKiB, let total = metrics.storageTotalKiB, total > 0 {
-                gauge("internaldrive", ui("存储总量", "Total storage"), DeviceMetrics.capacity(total),
-                      detail: ui("已用 \(DeviceMetrics.capacity(used))", "\(DeviceMetrics.capacity(used)) used"),
+                gauge("internaldrive", ui("已用存储", "Storage used"), DeviceMetrics.capacity(used),
+                      detail: ui("共 \(DeviceMetrics.capacity(total))", "of \(DeviceMetrics.capacity(total))"),
                       fraction: Double(used) / Double(total), tint: ink.blue)
                     .help(ui("按手机数据分区统计，不含系统分区。", "Data partition only. Excludes system storage."))
             }
@@ -1137,11 +1163,28 @@ struct WorkspaceView: View {
         phone.canProject && (phone.inSession || !model.transferring)
     }
 
-    private var mirrorSummary: String {
-        if phone.mirrorBlock != nil || ["protected", "no_video", "failed"].contains(phone.mirror) {
+    private var mirrorNotice: String? {
+        if phone.mirrorBlock != nil || ["locked", "protected", "no_video", "failed"].contains(phone.mirror) {
             return phone.projection + " · " + mirrorHint
         }
-        return phone.projection
+        if phone.mirror == "idle", model.transferring {
+            return ui("文件传输完成后可开始投屏。", "You can start mirroring once the transfer finishes.")
+        }
+        return phone.waiting || ["connecting", "stopping"].contains(phone.mirror) ? phone.projection : nil
+    }
+
+    private var mirrorActions: some View {
+        HStack(spacing: 8) {
+            if phone.inSession {
+                Button(ui("结束投屏", "Stop mirroring")) { model.action("stop") }
+                    .buttonStyle(WorkspaceAction()).help(ui("结束投屏  ⌘.", "Stop mirroring  ⌘."))
+            }
+            Button { model.action("start") } label: {
+                Label(phone.inSession ? ui("查看投屏", "View mirror") : ui("开始投屏", "Start mirroring"),
+                      systemImage: Page.mirror.symbol)
+            }.buttonStyle(WorkspaceAction(primary: true)).disabled(!canOpenMirror)
+                .help(ui("打开投屏窗口  ⌘P", "Open mirror window  ⌘P"))
+        }
     }
 
     private var mirrorHint: String {
@@ -1171,8 +1214,7 @@ struct WorkspaceView: View {
 
     private var mirrorPage: some View {
         devicePage {
-            Label(connection, systemImage: "cable.connector")
-                .foregroundStyle(phone.online ? ink.green : ink.muted).fixedSize()
+            mirrorActions
         } content: {
             HStack(spacing: 18) {
                 VStack(alignment: .leading, spacing: 10) {
@@ -1183,18 +1225,9 @@ struct WorkspaceView: View {
                         }
                         Text(phone.projection).font(.system(size: 23, weight: .semibold))
                     }
-                    Text(mirrorHint).foregroundStyle(ink.muted)
+                    Text(phone.mirror == "idle" && model.transferring && phone.mirrorBlock == nil
+                         ? (mirrorNotice ?? mirrorHint) : mirrorHint).foregroundStyle(ink.muted)
                         .fixedSize(horizontal: false, vertical: true)
-                    HStack(spacing: 8) {
-                        Button { model.action("start") } label: {
-                            Label(phone.inSession ? ui("查看投屏", "View mirror") : ui("开始投屏", "Start mirroring"), systemImage: Page.mirror.symbol)
-                        }.buttonStyle(WorkspaceAction(primary: true)).disabled(!canOpenMirror)
-                        if phone.inSession {
-                            Button { model.action("stop") } label: {
-                                Label(ui("结束投屏", "Stop mirroring"), systemImage: "stop")
-                            }.buttonStyle(WorkspaceAction())
-                        }
-                    }.padding(.top, 10)
                 }.frame(maxWidth: .infinity, alignment: .leading)
                 Sketch(ink: ink, waiting: waitingForUSB || phone.mirror == "connecting" ||
                        phone.mirror == "stopping" || (phone.mirror == "idle" && phone.waiting))
@@ -1218,7 +1251,7 @@ struct WorkspaceView: View {
                     }
                 }.padding(.horizontal, 6)
             }
-            Label(ui("投屏时，手机仍按原来的设置自动息屏。", "Your phone keeps its usual auto-lock settings while mirroring."), systemImage: "moon")
+            Label(ui("把指针移到投屏窗口边缘，即可显示工具栏。", "Move the pointer to the edge of the mirror window to reveal its controls."), systemImage: "cursorarrow")
                 .foregroundStyle(ink.muted).padding(.leading, 6)
         }
     }

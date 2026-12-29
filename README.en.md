@@ -81,7 +81,7 @@ Use Send to Phone to add images from your Mac to a phone album. Sync to Photos c
 
 ## Transfer files
 
-Use Send to Phone or Save to Mac. Keep browsing and add more uploads, downloads or gallery exports while a batch runs. Open the queue above the sidebar to reorder or remove waiting batches and retry failed items from recent transfers. Click a completed filename to reveal it in Finder or open the destination folder or album on your phone.
+With nothing selected, click Send to phone to choose files on your Mac. Select phone files and the button changes to Save to Mac. Keep browsing and add more uploads, downloads or gallery exports while a batch runs. Open the queue above the sidebar to reorder or remove waiting batches and retry failed items from recent transfers. Click a completed filename to reveal it in Finder or open the destination folder or album on your phone.
 
 Stop current interrupts one item and continues with the next. Cancel remaining lets the current item finish and skips the rest of that batch. Check the phone for partial files before retrying. On a name conflict, choose Skip, Keep Both or Save As. The first two choices can apply to the remaining conflicts in the batch.
 
@@ -139,14 +139,14 @@ To import photos automatically, [set up your System Photo Library](AGENTS.md#pho
 <details>
 <summary>Device overview and the workspace in light and dark modes</summary>
 
-Choose Overview in the sidebar to check the battery, available storage and memory, active display, model and software version. The view updates about every 30 seconds while open. Hover over Overview and click Refresh for an immediate update. Fields the phone does not report stay hidden.
+Open Overview to start or return to mirroring, check photo imports and see the battery level, storage used and available memory. Expand **Device and system details** for the model, OS version and display. Overview updates about every 30 seconds while open. Hover over its sidebar entry and click Refresh to update it immediately.
 
 <p align="center">
   <img width="49%" src="docs/media/workspace-en.png" alt="Connection status in the light workspace">
   <img width="49%" src="docs/media/workspace-dark-en.png" alt="Phone gallery in the dark workspace">
 </p>
 
-Click OS version seven times in quick succession to enable ScreenMoor developer mode and see more system, hardware, display and battery details. Click Exit developer mode at the top right to return. Your Mac remembers the choice. Your phone settings stay unchanged.
+Click OS version seven times in quick succession to enable ScreenMoor developer mode and see more system, hardware, display and battery details. Click Exit developer mode in the sidebar to return. Your Mac remembers the choice. Your phone settings stay unchanged.
 
 </details>
 

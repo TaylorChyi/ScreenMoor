@@ -811,6 +811,29 @@ private struct GalleryDropHint: View {
     }
 }
 
+private struct BrowserCount: View {
+    let count: Int
+    let selected: Int
+    let clear: () -> Void
+
+    @ViewBuilder var body: some View {
+        if selected == 0 {
+            Text(ui("\(count) 项", "\(count) items")).monospacedDigit().fixedSize()
+        } else {
+            Button(action: clear) {
+                HStack(spacing: 5) {
+                    Text(ui("已选 \(selected) 项", "\(selected) selected")).monospacedDigit()
+                    Image(systemName: "xmark.circle.fill").accessibilityHidden(true)
+                }
+                .padding(.horizontal, 4).frame(minHeight: 21).contentShape(Rectangle())
+            }
+            .buttonStyle(HoverRow()).fixedSize()
+            .help(ui("取消选择  Esc", "Clear selection  Esc"))
+            .accessibilityLabel(ui("取消选择 \(selected) 项", "Clear selection of \(selected) items"))
+        }
+    }
+}
+
 struct GalleryPage: View {
     @ObservedObject var model: DesktopModel
     let refreshID: UUID
@@ -877,6 +900,11 @@ struct GalleryPage: View {
 
     private func changedSelection(_ old: GallerySelection, in visible: [MediaAsset]) {
         selection.updatePicks(&selectedIDs, replacing: old, in: visible)
+    }
+
+    private func clearSelection() {
+        selection = GallerySelection()
+        selectedIDs.removeAll()
     }
 
     private func changeFilter() {
@@ -1008,10 +1036,10 @@ struct GalleryPage: View {
                 } else {
                     Label(ui("发到手机", "Send to Phone"), systemImage: "square.and.arrow.up")
                 }
-                Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold)).foregroundStyle(ink.muted)
+                Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold))
             }
         }
-        .buttonStyle(WorkspaceAction())
+        .buttonStyle(WorkspaceAction(primary: true))
         .help(ui("发到手机相册「\(target)」", "Send to “\(target)” on your phone"))
         .disabled(!canImport)
     }
@@ -1024,27 +1052,32 @@ struct GalleryPage: View {
             albumLayout {
                 albumMenu
                 if error == nil && (!loading || !assets.isEmpty) {
-                    Text(selectedCount == 0 ? ui("\(items.count) 项", "\(items.count) items") : ui("已选 \(selectedCount) 项", "\(selectedCount) selected"))
-                        .monospacedDigit().foregroundStyle(ink.muted).fixedSize()
+                    BrowserCount(count: items.count, selected: selectedCount, clear: clearSelection)
+                        .foregroundStyle(ink.muted)
                         .font(compact ? .caption : .body)
                         .padding(.leading, compact ? 10 : 0)
                 }
             }
             Spacer(minLength: 0)
-            MenuTrigger(title: ui("按月份跳转", "Jump to month"), width: 176) {
-                months.map { month in
-                    MenuChoice(title: month.label, icon: "calendar") {
-                        jump = GalleryJump(index: month.index)
-                        focused = true
+            if months.count > 1 {
+                MenuTrigger(title: ui("按月份跳转", "Jump to month"), width: 176) {
+                    months.map { month in
+                        MenuChoice(title: month.label, icon: "calendar") {
+                            jump = GalleryJump(index: month.index)
+                            focused = true
+                        }
                     }
-                }
-            } label: {
-                Image(systemName: "calendar").frame(width: 26, height: 30)
-            }.buttonStyle(HoverRow()).help(ui("按月份跳转", "Jump to month")).disabled(months.isEmpty)
-            zoomControls
+                } label: {
+                    Image(systemName: "calendar").frame(width: 26, height: 30)
+                }.buttonStyle(HoverRow()).help(ui("按月份跳转", "Jump to month"))
+            }
+            if !items.isEmpty { zoomControls }
             kindPicker.fixedSize()
-            importMenu
-            saveOriginals(pickedAssets, batchLabel: selectedCount > 0 ? ui("存 \(selectedCount) 项", "Save \(selectedCount)") : nil)
+            if selectedCount == 0 {
+                importMenu
+            } else {
+                saveOriginals(pickedAssets)
+            }
         }
     }
 
@@ -1078,7 +1111,6 @@ struct GalleryPage: View {
             }.buttonStyle(HoverRow())
                 .help(marked ? ui("取消选中  S", "Deselect  S") : ui("选中  S", "Select  S"))
                 .accessibilityLabel(ui("已选 \(n) 项，按 S 切换当前项", "\(n) selected. S toggles this item."))
-            if !compact { importMenu }
             saveOriginals(saveSelection ? pickedAssets : [asset],
                           batchLabel: saveSelection ? ui("存 \(n) 项", "Save \(n)") : nil)
         }
@@ -1103,10 +1135,8 @@ struct GalleryPage: View {
                 } else {
                     GalleryWaterfall(model: model,
                                      assets: items, zoom: zoom, selection: selection,
-                                     reveal: reveal, jump: jump, click: click, deselect: {
-                                         selection = GallerySelection()
-                                         selectedIDs.removeAll()
-                                     }, selectRectangle: selectRectangle,
+                                     reveal: reveal, jump: jump, click: click,
+                                     deselect: clearSelection, selectRectangle: selectRectangle,
                                      position: visit.position, drag: { index in
                                          guard !model.transferring else { return [] }
                                          if items.indices.contains(index), selectedIDs.contains(items[index].id) {
@@ -1278,7 +1308,7 @@ struct GalleryPage: View {
     }
 
     private func handle(_ key: KeyEquivalent, modifiers: EventModifiers, count: Int) -> KeyPress.Result {
-        guard !loading, error == nil, count > 0 else { return .ignored }
+        guard !loading, error == nil, count > 0 || key == .escape else { return .ignored }
         switch key {
         case "s" where modifiers.isEmpty:
             guard let previewIndex else { return .ignored }
@@ -1288,7 +1318,7 @@ struct GalleryPage: View {
             setPreview(previewing ? nil : selection.current)
         case .escape:
             if previewing { setPreview(nil) }
-            else { selection = GallerySelection(); selectedIDs.removeAll() }
+            else { clearSelection() }
         case .leftArrow, .rightArrow:
             move(key == .leftArrow ? -1 : 1, count: count, extend: !previewing && modifiers.contains(.shift))
         case "c" where modifiers == .command:
@@ -1998,13 +2028,20 @@ struct FilesPage: View {
                 Image(systemName: "folder.badge.plus").frame(width: 30, height: 32)
             }.buttonStyle(HoverRow()).keyboardShortcut("n", modifiers: [.command, .shift])
                 .help(ui("新建文件夹  ⇧⌘N", "New Folder  ⇧⌘N"))
-                .accessibilityLabel(ui("新建文件夹", "New Folder")).disabled(loading || error != nil)
-            Button { save(downloads) } label: {
-                Label(ui("存到 Mac", "Save to Mac"), systemImage: "square.and.arrow.down")
-            }.buttonStyle(WorkspaceAction(primary: !downloads.isEmpty)).disabled(downloads.isEmpty || !model.canEnqueueTransfer).help(ui("存到 Mac", "Save to Mac"))
-            Button { receive(chosenFiles(), nil) } label: {
-                Label(ui("发到手机", "Send to phone"), systemImage: "square.and.arrow.up")
-            }.buttonStyle(WorkspaceAction(primary: downloads.isEmpty)).disabled(loading || error != nil || !model.canEnqueueTransfer).help(ui("发到手机", "Send to phone"))
+                .accessibilityLabel(ui("新建文件夹", "New Folder")).disabled(loading || error != nil || model.transferring)
+            Group {
+                if downloads.isEmpty {
+                    Button { receive(chosenFiles(), nil) } label: {
+                        Label(ui("发到手机", "Send to phone"), systemImage: "square.and.arrow.up")
+                    }.help(ui("发到手机", "Send to phone"))
+                } else {
+                    Button { save(downloads) } label: {
+                        Label(ui("存到 Mac", "Save to Mac"), systemImage: "square.and.arrow.down")
+                    }.help(ui("存到 Mac", "Save to Mac"))
+                }
+            }
+            .buttonStyle(WorkspaceAction(primary: true))
+            .disabled(loading || error != nil || !model.canEnqueueTransfer)
         }
     }
 
@@ -2093,8 +2130,9 @@ struct FilesPage: View {
                     }.buttonStyle(HoverRow()).fixedSize().help(ui("快速查看  空格", "Quick Look  Space"))
                 }
                 if !loading && error == nil {
-                    Text(selected.isEmpty ? ui("\(listing.count) 项", "\(listing.count) items") : ui("已选 \(selected.count) 项", "\(selected.count) selected"))
-                        .monospacedDigit().fixedSize()
+                    BrowserCount(count: listing.count, selected: selected.count) {
+                        history.current.selection.removeAll()
+                    }
                 }
             }.font(.system(size: 12)).foregroundStyle(ink.muted).frame(height: 40)
         }

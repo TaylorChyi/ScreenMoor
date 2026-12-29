@@ -655,7 +655,6 @@ final class BrowserTable: NSTableView, NSTableViewDataSource, NSTableViewDelegat
                 rows = updated
                 reloadData()
             }
-            usesAlternatingRowBackgroundColors = !rows.isEmpty
         }
         let wanted = IndexSet(rows.indices.filter { next.selection.contains(rows[$0].id) })
         if selectedRowIndexes != wanted { selectRowIndexes(wanted, byExtendingSelection: false) }
