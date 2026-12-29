@@ -16,6 +16,7 @@ struct NativeMirrorSessionTest {
         precondition(batch.take().count == 4 && !batch.append(.backspace) && batch.take().isEmpty)
         let immediate = MirrorTypingBatch(.backspace)
         precondition(immediate.take().count == 1 && !immediate.append(.backspace))
+        checkInputOrder()
         try checkShots()
         try integration(usingSDK: false)
         try integration(usingSDK: true)
@@ -95,6 +96,40 @@ struct NativeMirrorSessionTest {
             from: Data(#"{"op":"conflict","token":27,"name":"example.txt","multiple":true}"#.utf8))
         precondition(conflict.token == 27 && conflict.multiple == true)
         print("Native mirror lifecycle passed, including 10,000 privacy transitions")
+    }
+
+    @MainActor private static func checkInputOrder() {
+        let queues = MirrorInputQueues()
+        let gestures = NativeMirrorGestures()
+        let lifted = DispatchSemaphore(value: 0)
+        let home = DispatchSemaphore(value: 0)
+        gestures.onTouch = { name, _, _ in
+            let op = NativeMirrorDevice.TouchOp(rawValue: name)!
+            queues.touch(op) { if op == .up { lifted.signal() } }
+        }
+        for stillDragging in [false, true] {
+            queues.touches.isSuspended = true
+            gestures.handle(.touch("down", 0.7, 0.5), width: 320, height: 640)
+            gestures.handle(.touch("move", 0.3, 0.5), width: 320, height: 640)
+            if !stillDragging { gestures.handle(.touch("up", 0.3, 0.5), width: 320, height: 640) }
+            gestures.cancel()
+            queues.key {
+                precondition(lifted.wait(timeout: .now()) == .success, "Home overtook the lift")
+                home.signal()
+            }
+            gestures.handle(.touch("up", 0.3, 0.5), width: 320, height: 640)
+            precondition(queues.touches.operationCount == 3, "One drag needs exactly one lift")
+            queues.touches.isSuspended = false
+            precondition(home.wait(timeout: .now() + 2) == .success)
+        }
+
+        queues.touches.isSuspended = true
+        queues.touch(.up) { preconditionFailure("Cancelled lift ran") }
+        queues.key { preconditionFailure("Cancelled Home ran") }
+        queues.cancel()
+        queues.key { home.signal() }
+        precondition(home.wait(timeout: .now() + 2) == .success, "A new session waited on a stale lift")
+        queues.touches.isSuspended = false
     }
 
     static func checkShots() throws {

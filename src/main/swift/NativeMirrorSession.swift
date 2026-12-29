@@ -137,6 +137,40 @@ final class MirrorStartup: @unchecked Sendable {
     }
 }
 
+// Keep typing and dragging independent, but never let a key overtake a lift
+// already submitted by the same session. A finished lift adds no latency.
+@MainActor
+final class MirrorInputQueues {
+    let touches = OperationQueue()
+    let keys = OperationQueue()
+    private weak var pendingLift: Operation?
+
+    init() {
+        for queue in [touches, keys] {
+            queue.maxConcurrentOperationCount = 1
+            queue.qualityOfService = .userInteractive
+        }
+    }
+
+    func touch(_ op: NativeMirrorDevice.TouchOp, _ send: @escaping @Sendable () -> Void) {
+        let task = BlockOperation(block: send)
+        if op == .up { pendingLift = task }
+        touches.addOperation(task)
+    }
+
+    func key(_ send: @escaping @Sendable () -> Void) {
+        let task = BlockOperation(block: send)
+        if let pendingLift, !pendingLift.isFinished { task.addDependency(pendingLift) }
+        keys.addOperation(task)
+    }
+
+    func cancel() {
+        keys.cancelAllOperations()
+        touches.cancelAllOperations()
+        pendingLift = nil
+    }
+}
+
 @MainActor
 final class NativeMirrorSession {
     typealias Device = NativeMirrorDevice
@@ -144,8 +178,7 @@ final class NativeMirrorSession {
     private let probe: Bool
     private let capture = DispatchQueue(label: "mirror.capture", qos: .userInitiated)
     private let monitor = DispatchQueue(label: "mirror.privacy", qos: .userInitiated)
-    private let touches = OperationQueue()
-    private let keys = OperationQueue()
+    private let inputs = MirrorInputQueues()
     private var typing: MirrorTypingBatch?
     private var readyTicket: Int?
     private var waitingForEncoder = false
@@ -189,21 +222,17 @@ final class NativeMirrorSession {
         self.emit = emit
         wantsFocus = !automatic
         window = NativeMirrorWindow(dark: dark, english: english, persistPlacement: !probe)
-        touches.maxConcurrentOperationCount = 1
-        touches.qualityOfService = .userInteractive
-        keys.maxConcurrentOperationCount = 1
-        keys.qualityOfService = .userInteractive
         window.onClose = { [weak self] in self?.onClose?() }
         window.onAction = { [weak self] in self?.action($0) }
         window.onSendText = { [weak self] text, result in
             guard let self, !self.probe, !self.closed, self.state == "streaming",
-                  self.pendingText == nil, let pixels = self.panel.pixels, self.keys.operationCount < 48
+                  self.pendingText == nil, let pixels = self.panel.pixels, self.inputs.keys.operationCount < 48
             else { result(false); return }
             self.typing = nil
             self.pendingText = result
             let (x, y) = self.lastTouch ?? Self.physicalPoint(x: pixels.width / 2, y: pixels.height / 2, width: pixels.width, rotated: self.rotated)
             let ticket = self.generation
-            self.keys.addOperation { [device = self.device, weak self] in
+            self.inputs.key { [device = self.device, weak self] in
                 let success = (try? device.inputText(text, x: x, y: y)) != nil
                 DispatchQueue.main.async {
                     guard let self, self.generation == ticket else { return }
@@ -480,8 +509,7 @@ final class NativeMirrorSession {
         pendingText = nil
         reply?(false)
         typing = nil
-        keys.cancelAllOperations()
-        touches.cancelAllOperations()
+        inputs.cancel()
         device.cancelCommands()
         capture.async { [device] in device.stopVideo() }
     }
@@ -565,16 +593,23 @@ final class NativeMirrorSession {
         guard let pixels = panel.pixels else { return }
         let (x, y) = Self.physicalPoint(x: x, y: y, width: pixels.width, rotated: rotated)
         if op == .down { lastTouch = (x, y) }
-        if op == .move && touches.operationCount >= 3 { return }
-        guard touches.operationCount < 32 || op == .up else { return }
-        touches.addOperation { [device] in try? device.sendTouch(op: op, x: x, y: y) }
+        if op == .move && inputs.touches.operationCount >= 3 { return }
+        guard inputs.touches.operationCount < 32 || op == .up else { return }
+        inputs.touch(op) { [device] in try? device.sendTouch(op: op, x: x, y: y) }
     }
 
     private func input(_ event: MirrorInput) {
         guard !closed, !probe, state == "streaming", panel.frame != nil else { return }
         if case .key(let name) = event {
             if name == "backspace" { type(.backspace); return }
-            if let key = Self.keysByName[name] { enqueue { try $0.sendKey(key) } }
+            if let key = Self.keysByName[name] {
+                if key == .home {
+                    // A shortcut or middle click can arrive mid-drag or during a wheel pulse.
+                    window.surface.cancelInput()
+                    gestures.cancel()
+                }
+                enqueue { try $0.sendKey(key) }
+            }
             return
         }
         guard let pixels = panel.pixels else {
@@ -609,10 +644,10 @@ final class NativeMirrorSession {
 
     private func enqueue(batch: MirrorTypingBatch? = nil, _ work: @escaping @Sendable (Device) throws -> Void) {
         typing = nil
-        guard keys.operationCount < 48 else { feedback("输入繁忙，请稍后再试", "Input busy. Try again shortly."); return }
+        guard inputs.keys.operationCount < 48 else { feedback("输入繁忙，请稍后再试", "Input busy. Try again shortly."); return }
         typing = batch
         let ticket = generation
-        keys.addOperation { [device, weak self] in
+        inputs.key { [device, weak self] in
             do { try work(device) }
             catch {
                 DispatchQueue.main.async {
