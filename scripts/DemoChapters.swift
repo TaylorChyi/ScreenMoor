@@ -98,7 +98,7 @@ extension Promo {
                 display(screen,x:532,y:20,width:216,time:t)
                 let pull=step(t,0.22,0.32)-step(t,3.52,0.38)
                 if pull>0 {
-                    detail(screen,CGRect(x:42,y:534,width:326,height:49),x:376,y:282+145*(1-pull),width:513,
+                    detail(screen,CGRect(x:42,y:566,width:326,height:49),x:376,y:282+145*(1-pull),width:513,
                            canvas:CGSize(width:410,height:660),radius:14)
                     cue(486,324,1.49)
                 }
@@ -107,7 +107,7 @@ extension Promo {
                 let opacity=step(t,4.62,0.18)
                 controls.draw(in:CGRect(x:676,y:88,width:164,height:164*controls.size.height/controls.size.width),
                               from:.zero,operation:.sourceOver,fraction:opacity,respectFlipped:true,hints:nil)
-                cue(767,63,4.19,color:.white)
+                cue(887,300,4.19,color:.white)
             }
         case .photos:
             title(localized("手机图库","Phone gallery"),

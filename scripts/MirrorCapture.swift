@@ -54,9 +54,13 @@ enum MirrorCapture {
         }
         // Keep the established names used by the promotional compositor and
         // by visual regression checks. These are sampled AppKit control views.
-        for state in ["hover", "edge", "handle"] {
-            try save(mirror, directory: directory, name: key + "-" + state, width: width, height: height)
-        }
+        mirror.hover(at: NSPoint(x: CGFloat(width) / 2, y: 2))
+        try saveChrome(mirror, directory: directory, name: key + "-status")
+        mirror.hover(at: NSPoint(x: CGFloat(width) / 2, y: CGFloat(height) - 2))
+        try saveChrome(mirror, directory: directory, name: key + "-hover")
+        mirror.hover(at: NSPoint(x: CGFloat(width) - 2, y: CGFloat(height) / 2))
+        try saveChrome(mirror, directory: directory, name: key + "-edge")
+        try saveChrome(mirror, directory: directory, name: key + "-handle")
         for side in ["TOP", "RIGHT", "BOTTOM", "LEFT"] {
             mirror.beginToolbarDrag()
             let point: NSPoint = switch side {
@@ -67,11 +71,12 @@ enum MirrorCapture {
             }
             mirror.dragToolbar(to: point)
             mirror.endToolbarDrag()
-            try save(mirror, directory: directory, name: key + "-" + side, width: width, height: height)
+            mirror.hover(at: point)
+            try saveChrome(mirror, directory: directory, name: key + "-" + side)
         }
-        let bar = try toolbar(english: english, dark: dark, width: width)
-        try bar.write(to: directory.appendingPathComponent(key + "-toolbar.png"), options: .atomic)
-        try bar.write(to: directory.appendingPathComponent(key + "-pinned.png"), options: .atomic)
+        try savePanel(mirror, directory: directory, name: key + "-toolbar")
+        mirror.togglePin()
+        try savePanel(mirror, directory: directory, name: key + "-pinned")
         let menu = try menu(english: english, dark: dark)
         try menu.write(to: directory.appendingPathComponent(key + "-menu.png"), options: .atomic)
     }
@@ -86,7 +91,9 @@ enum MirrorCapture {
     private static func bitmap(_ mirror: NativeMirrorWindow, width: Int, height: Int) throws -> NSBitmapImageRep {
         // NativeMirrorWindow chooses its initial size from the phone aspect ratio.
         // The sample renderer fixes the existing promotional dimensions afterwards.
+        mirror.window.minSize = NSSize(width: 180, height: 160)
         mirror.window.setContentSize(NSSize(width: width, height: height))
+        mirror.window.center()
         guard let view = mirror.window.contentView else { throw CaptureError.window }
         view.frame = NSRect(x: 0, y: 0, width: width, height: height)
         view.layoutSubtreeIfNeeded()
@@ -103,6 +110,54 @@ enum MirrorCapture {
         context.flushGraphics()
         NSGraphicsContext.restoreGraphicsState()
         return scaled
+    }
+
+    private static func savePanel(_ mirror: NativeMirrorWindow, directory: URL, name: String) throws {
+        guard let panel = mirror.chromePanels.first(where: { $0.identifier?.rawValue == "toolbar" }),
+              let view = panel.contentView else { throw CaptureError.window }
+        view.layoutSubtreeIfNeeded()
+        guard let cached = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { throw CaptureError.png }
+        view.cacheDisplay(in: view.bounds, to: cached)
+        let size = panel.frame.size
+        let image = try canvas(width: max(1, Int(ceil(size.width * 2))),
+                               height: max(1, Int(ceil(size.height * 2))))
+        let context = NSGraphicsContext(bitmapImageRep: image)!
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = context
+        cached.draw(in: NSRect(origin: .zero, size: NSSize(width: image.pixelsWide, height: image.pixelsHigh)))
+        context.flushGraphics()
+        NSGraphicsContext.restoreGraphicsState()
+        guard let data = image.representation(using: .png, properties: [:]) else { throw CaptureError.png }
+        try data.write(to: directory.appendingPathComponent(name + ".png"), options: .atomic)
+    }
+
+    private static func saveChrome(_ mirror: NativeMirrorWindow, directory: URL, name: String) throws {
+        guard let root = mirror.window.contentView else { throw CaptureError.window }
+        root.layoutSubtreeIfNeeded()
+        let panels = mirror.chromePanels
+        guard !panels.isEmpty, !mirror.window.isVisible, !panels.contains(where: { $0.isVisible || $0.frame.intersects(mirror.window.frame) }) else {
+            throw CaptureError.window
+        }
+        let bounds = panels.reduce(mirror.window.frame) { $0.union($1.frame) }
+        let image = try canvas(width: max(1, Int(ceil(bounds.width * 2))),
+                               height: max(1, Int(ceil(bounds.height * 2))))
+        let context = NSGraphicsContext(bitmapImageRep: image)!
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = context
+        for (view, frame) in [(root, mirror.window.frame)] + panels.compactMap({ panel -> (NSView, NSRect)? in
+            panel.contentView.map { ($0, panel.frame) }
+        }) {
+            view.layoutSubtreeIfNeeded()
+            guard let cached = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { throw CaptureError.png }
+            view.cacheDisplay(in: view.bounds, to: cached)
+            let destination = NSRect(x: (frame.minX - bounds.minX) * 2, y: (frame.minY - bounds.minY) * 2,
+                                     width: frame.width * 2, height: frame.height * 2)
+            cached.draw(in: destination)
+        }
+        context.flushGraphics()
+        NSGraphicsContext.restoreGraphicsState()
+        guard let data = image.representation(using: .png, properties: [:]) else { throw CaptureError.png }
+        try data.write(to: directory.appendingPathComponent(name + ".png"), options: .atomic)
     }
 
     private enum Card { case base, ready, typing }
@@ -183,27 +238,6 @@ enum MirrorCapture {
             let y = CGFloat(686 - index * 49)
             draw(title, in: NSRect(x: 31, y: y, width: 355, height: 35), size: 22,
                  colour: dark ? .white : .labelColor)
-        }
-        context.flushGraphics()
-        NSGraphicsContext.restoreGraphicsState()
-        guard let data = image.representation(using: .png, properties: [:]) else { throw CaptureError.png }
-        return data
-    }
-
-    private static func toolbar(english: Bool, dark: Bool, width: Int) throws -> Data {
-        let pixelWidth = min(width * 2, 570)
-        let image = try canvas(width: pixelWidth, height: 74)
-        guard let context = NSGraphicsContext(bitmapImageRep: image) else { throw CaptureError.png }
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = context
-        (dark ? NSColor(calibratedWhite: 0.15, alpha: 0.98) : NSColor.windowBackgroundColor).setFill()
-        NSBezierPath(roundedRect: NSRect(x: 0, y: 0, width: pixelWidth, height: 74), xRadius: 20, yRadius: 20).fill()
-        let labels = english ? ["Pin", "Shot", "Rotate", "Paste", "Text", "Back", "Home", "More"] :
-            ["置顶", "截图", "旋转", "粘贴", "文字", "返回", "主页", "更多"]
-        for (index, label) in labels.enumerated() {
-            draw(label, in: NSRect(x: CGFloat(index) * CGFloat(pixelWidth) / 8, y: 21,
-                                   width: CGFloat(pixelWidth) / 8, height: 30), size: 15,
-                 colour: dark ? .white : .labelColor, alignment: .center)
         }
         context.flushGraphics()
         NSGraphicsContext.restoreGraphicsState()

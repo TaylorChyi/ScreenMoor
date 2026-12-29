@@ -109,8 +109,8 @@ struct HelpArticle {
              ui("在手机上切到其他页面或回到桌面。保护提示消失后，投屏会自动恢复。",
                 "Switch to another screen on your phone or return home. Mirroring resumes automatically when the protected screen is no longer active.")),
             (.toolbar, "menubar.rectangle", ui("找不到投屏窗口或工具栏？", "Where is the mirror or toolbar?"),
-             ui("工具栏可停靠在四边，横屏和竖屏分别记忆布局。迷你窗拖到屏幕边缘可吸附，悬停后点恢复或双击还原。",
-                "Dock the toolbar at any edge. Portrait and landscape remember separate layouts. Snap the mini view to an edge. Hover and click Restore or double-click it.")),
+             ui("鼠标移到投屏窗口上沿显示标题，下沿查看状态。工具栏默认在右侧，悬停显示，可拖到任意一边。横竖屏分别记忆布局。迷你窗可贴边，悬停点恢复或双击还原。",
+                "Hover at the top for the title, the bottom for status or the right for tools. Drag the toolbar to any edge. Each orientation remembers its layout. Snap the mini view to an edge. Hover and click Restore or double-click it.")),
             (.stop, "stop.circle", ui("结束投屏还能传文件吗？", "Can transfers continue after mirroring?"),
              ui("在投屏窗口按 ⌘W，或在工作台点「结束投屏」。保持数据线连接即可继续使用图库和手机文件。",
                 "Press ⌘W in the mirror window or click Stop mirroring in the workspace. Leave the cable connected to keep using the gallery and files."))

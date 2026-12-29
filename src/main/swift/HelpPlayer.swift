@@ -844,15 +844,16 @@ private struct HelpScene: View {
                 } else { smile }
             }
             .frame(width: landscape ? 100 : 60, height: landscape ? 60 : 100)
-            .overlay(alignment: .top) {
+            .overlay(alignment: .trailing) {
                 if (demo == .capture || demo == .toolbar) && frame >= 1 {
-                    HStack(spacing: 6) {
-                        Image(systemName: "ellipsis.circle")
+                    VStack(spacing: 5) {
                         Image(systemName: "camera")
                         Image(systemName: "rotate.right")
-                    }.font(.caption).padding(4).background(ink.side, in: Capsule()).offset(y: -9)
+                        Image(systemName: "ellipsis")
+                    }.font(.caption).padding(5).background(ink.side, in: Capsule()).offset(x: 30)
                 }
             }
+            .padding(.trailing, demo == .capture || demo == .toolbar ? 30 : 0)
             VStack(spacing: 8) {
                 switch demo {
                 case .start:
@@ -879,7 +880,7 @@ private struct HelpScene: View {
                     Text(frame < 2 ? ui("受保护", "Protected") : ui("手机桌面", "Home screen"))
                 case .toolbar:
                     command(ui("查看投屏", "View mirror"), icon: "rectangle.on.rectangle", pointing: frame == 0)
-                    if frame >= 1 { arrow.offset(x: -90, y: frame == 1 ? -8 : -55) }
+                    if frame >= 1 { arrow.offset(x: -82, y: frame == 1 ? 0 : -24) }
                 default:
                     if frame < 2 { key("⌘W") }
                     else { connected; Label(Page.files.title, systemImage: Page.files.symbol) }

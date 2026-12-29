@@ -23,7 +23,7 @@ enum Promo {
     static let desktop = ["01-waiting", "02-connecting", "03-syncing", "04-complete", "dark"].map(workspace)
     static let phone = mirror("410")
     static let connecting = mirror("410-waiting")
-    static let wide = mirror("660")
+    static let wide = mirror("660-edge")
     static let controls = mirror("660-menu")
 
     static func write(_ string: String, x: CGFloat, y: CGFloat, size: CGFloat,
@@ -62,12 +62,17 @@ enum Promo {
 
     // Animate only the anonymous phone content. Controls come from the offscreen AppKit capture.
     static func display(_ source:NSImage, x:CGFloat, y:CGFloat, width:CGFloat, time:CGFloat) {
+        // The external toolbar has transparent space around it. Preserve
+        // that alpha instead of filling the entire landscape capture.
+        if source === wide {
+            source.draw(in: CGRect(x:x, y:y, width:width, height:width*source.size.height/source.size.width),
+                        from:.zero, operation:.sourceOver, fraction:1, respectFlipped:true, hints:nil)
+            return
+        }
         draw(source,x,y,width,radius:16)
-        // In landscape the floating toolbar overlaps the artwork. Keep those
-        // AppKit pixels intact. In portrait, stay inside the phone's letterbox.
-        if source === connecting || source === wide { return }
+        if source === connecting { return }
         let k=width/410
-        let box=CGRect(x:x+16*k, y:y+119*k, width:378*k, height:378*k)
+        let box=CGRect(x:x, y:y+115*k, width:410*k, height:410*k)
         NSGraphicsContext.saveGraphicsState()
         defer { NSGraphicsContext.restoreGraphicsState() }
         NSBezierPath(rect: box).addClip()

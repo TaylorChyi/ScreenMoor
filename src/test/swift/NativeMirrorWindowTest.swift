@@ -7,6 +7,7 @@ struct NativeMirrorWindowTest {
         NSApplication.shared.setActivationPolicy(.prohibited)
         checkTextComposer()
         try checkChromeLogic()
+        try checkExternalPanels()
         try checkConnectingPreview()
         let output = URL(fileURLWithPath: CommandLine.arguments.dropFirst().first ?? "target/native-mirror-window-test")
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
@@ -170,6 +171,106 @@ struct NativeMirrorWindowTest {
         mirror.close()
     }
 
+    private static func checkExternalPanels() throws {
+        let mirror = NativeMirrorWindow(dark: true, english: false, persistPlacement: false)
+        let root = mirror.window.contentView!
+        let screen = (mirror.window.screen ?? NSScreen.main)!.visibleFrame
+        mirror.present(try sampleImage(width: 320, height: 680, english: false))
+        var actions: [String] = []
+        mirror.onAction = { actions.append($0) }
+        let window = mirror.window
+        precondition(window.canBecomeMain && window.canBecomeKey && !window.styleMask.contains(.titled))
+        func visible() -> Set<String> { Set(mirror.chromePanels.map { $0.identifier!.rawValue }) }
+        func check(_ point: CGPoint, _ names: Set<String>) {
+            let before = mirror.surface.frame
+            mirror.hover(at: point)
+            root.layoutSubtreeIfNeeded()
+            precondition(visible() == names, "only the hovered edges should appear")
+            precondition(mirror.surface.frame == before && mirror.overlay.frame == before)
+            precondition(root.hitTest(point) === mirror.surface, "hover targets must not intercept phone touches")
+            for panel in mirror.chromePanels {
+                precondition(!panel.canBecomeKey && !panel.canBecomeMain && !panel.isVisible)
+                precondition(!window.frame.intersects(panel.frame), "outside the whole picture window")
+                precondition(screen.contains(panel.frame), "control must fit on screen")
+                let views = descendants(of: panel.contentView!)
+                for button in views.compactMap({ $0 as? NSButton }) where !button.isHidden {
+                    precondition(button.superview!.bounds.contains(button.frame), "visible button clipped")
+                    let centre = NSPoint(x: button.frame.midX, y: button.frame.midY)
+                    precondition(panel.contentView!.hitTest(centre) === button, "unreachable panel button")
+                }
+            }
+            if mirror.chromePanels.count == 2 {
+                precondition(!mirror.chromePanels[0].frame.intersects(mirror.chromePanels[1].frame))
+            }
+        }
+        for size in [NSSize(width: 330, height: 480), NSSize(width: 520, height: 280)] {
+            window.setFrame(NSRect(x: screen.midX - size.width/2, y: screen.midY - size.height/2,
+                                   width: size.width, height: size.height), display: false)
+            root.layoutSubtreeIfNeeded()
+            let b = root.bounds
+            precondition(mirror.surface.frame == b && mirror.overlay.frame == b, "no title, border or status inset")
+            precondition(!descendants(of: root).contains { $0.identifier?.rawValue == "home" })
+            let top = CGPoint(x: b.midX, y: b.maxY - 8)
+            let bottom = CGPoint(x: b.midX, y: b.minY + 8)
+            let left = CGPoint(x: b.minX + 8, y: b.midY)
+            let right = CGPoint(x: b.maxX - 8, y: b.midY)
+            check(top, ["title"])
+            precondition(mirror.chromePanels.first!.frame.minY > window.frame.maxY)
+            check(bottom, ["status"])
+            precondition(mirror.chromePanels.first!.frame.maxY < window.frame.minY)
+            check(right, ["toolbar"])
+            precondition(mirror.chromePanels.first!.frame.minX > window.frame.maxX)
+            let buttons = descendants(of: mirror.chromePanels.first!.contentView!).compactMap { $0 as? NSButton }
+            let home = buttons.first { $0.identifier?.rawValue == "home" }!
+            actions.removeAll()
+            _ = home.sendAction(home.action!, to: home.target)
+            precondition(actions == ["home"], "toolbar dispatch must still target the mirror")
+            for (point, side, others) in [(left, "left", []), (top, "top", ["title"]),
+                                          (bottom, "bottom", ["status"]), (right, "right", [])] {
+                mirror.beginToolbarDrag()
+                mirror.dragToolbar(to: point)
+                mirror.endToolbarDrag()
+                check(point, Set(others + ["toolbar"]))
+                precondition(mirror.toolbarPlacement.side == side)
+                let tools = mirror.chromePanels.first { $0.identifier?.rawValue == "toolbar" }!
+                precondition((tools.frame.width > tools.frame.height) == (side == "top" || side == "bottom"))
+            }
+            for _ in 0..<100 { mirror.hover(at: right); mirror.hover(at: top) }
+            precondition(visible() == ["title"] && window.childWindows?.isEmpty != false)
+            mirror.pointerExited()
+            mirror.enterAccessory()
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.5))
+            precondition(visible() == ["title"], "crossing into a panel cancels the pending hide")
+            mirror.hover(at: CGPoint(x: b.midX, y: b.midY))
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.5))
+            precondition(visible().isEmpty, "leaving the edge hides the last panel")
+        }
+        let other = NSRect(x: -1440, y: 120, width: 1440, height: 900)
+        let edge = NSRect(x: -320, y: 200, width: 320, height: 620)
+        let swapped = NativeMirrorWindow.arrangement(frame: edge, screen: other, dock: .right, mini: false)
+        precondition(swapped.edge == .left && swapped.picture == edge)
+        for side in [NativeMirrorWindow.Dock.left, .top, .right, .bottom] {
+            let full = NativeMirrorWindow.arrangement(frame: other, screen: other, dock: side, mini: false)
+            precondition(full.picture.minY >= other.minY + 34 && full.picture.maxY <= other.maxY - 40)
+            switch side {
+            case .left: precondition(full.picture.minX >= other.minX + 50)
+            case .right: precondition(full.picture.maxX <= other.maxX - 50)
+            case .top: precondition(full.picture.maxY <= other.maxY - 90)
+            case .bottom: precondition(full.picture.minY >= other.minY + 84)
+            }
+        }
+        mirror.hover(at: NSPoint(x: root.bounds.midX, y: root.bounds.maxY - 6))
+        mirror.windowWillMiniaturize(Notification(name: NSWindow.willMiniaturizeNotification))
+        precondition(visible().isEmpty)
+        var closes = 0
+        mirror.onClose = { closes += 1 }
+        mirror.hover(at: NSPoint(x: root.bounds.midX, y: root.bounds.maxY - 6))
+        let title = mirror.chromePanels.first!.contentView!
+        let stop = title.subviews.compactMap { $0 as? NSButton }.first { !$0.isHidden }!
+        _ = stop.sendAction(stop.action!, to: stop.target)
+        precondition(closes == 1 && visible().isEmpty && !window.isVisible)
+    }
+
     private static func checkConnectingPreview() throws {
         let mirror = NativeMirrorWindow(dark: true, english: false, persistPlacement: false)
         let image = try sampleImage(width: 320, height: 680, english: false)
@@ -179,7 +280,10 @@ struct NativeMirrorWindowTest {
         precondition(mirror.state == "connecting" && mirror.statusText.contains("预览 · 正在连接"))
         precondition(!mirror.surface.isHidden && mirror.surface.blocked)
         precondition(!mirror.isVisible, "preview must not open or focus a window")
-        let disabled = mirror.window.contentView!.subviews.flatMap { descendants(of: $0) }
+        mirror.window.contentView!.layoutSubtreeIfNeeded()
+        let area = mirror.window.contentView!.bounds
+        mirror.hover(at: CGPoint(x: area.maxX - 2, y: area.midY))
+        let disabled = mirror.chromePanels.flatMap { descendants(of: $0.contentView!) }
             .compactMap { $0 as? NSButton }
             .filter { button in
                 guard let action = button.identifier?.rawValue else { return false }
@@ -196,10 +300,12 @@ struct NativeMirrorWindowTest {
         precondition(mirror.isMini && mirror.surface.blocked)
         mirror.window.contentView?.layoutSubtreeIfNeeded()
         precondition(mirror.statusText.contains("正在连接"), "mini preview still identifies connecting")
-        precondition(mirror.window.contentView!.subviews.flatMap { descendants(of: $0) }
+        precondition(mirror.chromePanels.isEmpty, "mini preview starts clean")
+        mirror.setMiniHover(true)
+        precondition(mirror.chromePanels.flatMap { descendants(of: $0.contentView!) }
             .compactMap { $0 as? NSTextField }
             .contains { $0.stringValue == mirror.statusText && !$0.isHidden },
-            "mini preview must display its connecting status")
+            "mini preview identifies its connecting status outside the picture on hover")
         mirror.toggleMini()
         mirror.setState("streaming")
         mirror.setControlEnabled(true)

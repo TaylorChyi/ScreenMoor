@@ -18,9 +18,18 @@ final class NativeMirrorWindow: NSObject, NSWindowDelegate {
     private let coverTitle = NSTextField(labelWithString: "")
     private let coverHint = NSTextField(labelWithString: "")
     private let status = NSTextField(labelWithString: "")
-    private let toolbar = NSVisualEffectView()
+    private let header = MirrorAccessory(.title)
+    private let footer = MirrorAccessory(.status)
+    private let toolbar = MirrorAccessory(.toolbar)
+    private let titleLabel = NSTextField(labelWithString: "ScreenMoor")
+    private var windowButtons: [MirrorWindowButton] = []
+    private var revealed: Set<MirrorAccessory.Kind> = []
+    private var draggingTitle = false
+    private var showingMenu = false
+    private var visibleDock = Dock.right
+    private var panels: [MirrorAccessory] { [header, toolbar, footer] }
+    var chromePanels: [NSPanel] { panels.filter { revealed.contains($0.kind) } }
     private let grip = NativeMirrorGrip()
-    private let tools = NSStackView()
     private let miniRestore = NSButton()
     private var buttons: [String: NSButton] = [:]
     private var eventMonitor: Any?
@@ -47,7 +56,7 @@ final class NativeMirrorWindow: NSObject, NSWindowDelegate {
     private let persistPlacement: Bool
     private(set) var state = "waiting"
     private var controlEnabled = true
-    private var dock = Dock.top
+    private var dock = Dock.right
     private var dockFraction = 0.5
     private var builtActions: [String] = []
     var toolbarPlacement: (side: String, fraction: Double) { (String(describing: dock), dockFraction) }
@@ -55,7 +64,7 @@ final class NativeMirrorWindow: NSObject, NSWindowDelegate {
     var isMiniRestoreVisible: Bool { !miniRestore.isHidden }
     var isVisible: Bool { window.isVisible }
 
-    private enum Dock { case top, right, bottom, left }
+    enum Dock: String { case top, right, bottom, left }
 
     init(dark: Bool, english: Bool, persistPlacement: Bool = true) {
         isDark = dark
@@ -64,19 +73,24 @@ final class NativeMirrorWindow: NSObject, NSWindowDelegate {
         surface = MirrorSurface(frame: .zero)
         overlay = NativeMirrorOverlay(frame: .zero, english: english)
         root = NativeMirrorRoot(frame: NSRect(x: 0, y: 0, width: 412, height: 710))
-        window = NSWindow(contentRect: root.frame,
-                          styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
-                          backing: .buffered, defer: true)
+        window = MirrorPictureWindow(contentRect: root.frame,
+                                     styleMask: [.borderless, .closable, .miniaturizable, .resizable],
+                                     backing: .buffered, defer: true)
         super.init()
         window.title = "ScreenMoor"
+        window.collectionBehavior.insert(.fullScreenPrimary)
         window.acceptsMouseMovedEvents = true
-        window.titleVisibility = .hidden
-        window.titlebarAppearsTransparent = true
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.hasShadow = true
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 278, height: 250)
         window.delegate = self
         root.owner = self
         root.wantsLayer = true
+        root.layer?.cornerRadius = 14
+        root.layer?.cornerCurve = .continuous
+        root.layer?.masksToBounds = true
         window.contentView = root
         surface.wantsLayer = true
         root.addSubview(surface)
@@ -88,7 +102,6 @@ final class NativeMirrorWindow: NSObject, NSWindowDelegate {
         cover.blendingMode = .withinWindow
         cover.state = .active
         cover.wantsLayer = true
-        cover.layer?.cornerRadius = 18
         cover.layer?.masksToBounds = true
         coverIcon.imageScaling = .scaleProportionallyUpOrDown
         coverIcon.contentTintColor = .secondaryLabelColor
@@ -102,39 +115,32 @@ final class NativeMirrorWindow: NSObject, NSWindowDelegate {
         cover.addSubview(coverHint)
         root.addSubview(cover)
 
+        for panel in panels { panel.bar.owner = self }
+        titleLabel.font = .systemFont(ofSize: 13, weight: .semibold)
+        titleLabel.alignment = .center
+        header.bar.addSubview(titleLabel)
+        for kind in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+            let button = MirrorWindowButton(kind: kind)
+            button.target = self
+            button.action = #selector(windowButtonPressed(_:))
+            header.bar.addSubview(button)
+            windowButtons.append(button)
+        }
         status.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
-        status.textColor = .secondaryLabelColor
+        status.alignment = .center
         status.lineBreakMode = .byTruncatingTail
-        root.addSubview(status)
-
-        toolbar.material = .hudWindow
-        toolbar.blendingMode = .withinWindow
-        toolbar.state = .active
-        toolbar.appearance = NSAppearance(named: .darkAqua)
-        toolbar.wantsLayer = true
-        toolbar.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.45).cgColor
-        toolbar.layer?.cornerRadius = 16
-        toolbar.layer?.masksToBounds = true
-        tools.orientation = .horizontal
-        tools.alignment = .centerY
-        tools.distribution = .fillEqually
-        tools.spacing = 5
-        toolbar.addSubview(tools)
+        footer.bar.addSubview(status)
         grip.owner = self
-        toolbar.addSubview(grip)
-        root.addSubview(toolbar)
+        toolbar.bar.addSubview(grip)
 
         miniRestore.title = english ? "Restore" : "恢复"
         miniRestore.bezelStyle = .rounded
         miniRestore.isBordered = false
-        miniRestore.wantsLayer = true
-        miniRestore.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.78).cgColor
-        miniRestore.layer?.cornerRadius = 10
         miniRestore.target = self
         miniRestore.action = #selector(restoreMini(_:))
-        root.addSubview(miniRestore)
+        header.bar.addSubview(miniRestore)
         miniRestore.isHidden = true
-        styleMiniRestore()
+        styleWindowButtons()
 
         surface.onAction = { [weak self] action in
             guard let self else { return }
@@ -169,10 +175,6 @@ final class NativeMirrorWindow: NSObject, NSWindowDelegate {
     func show() {
         guard !isClosing else { return }
         if !window.isVisible { window.orderFront(nil) }
-        if !isMini {
-            setChromeVisible(true)
-            if state == "streaming" && !pendingClear { scheduleChromeHide() }
-        }
     }
 
     // Only an explicit user command should use this path.
@@ -187,8 +189,8 @@ final class NativeMirrorWindow: NSObject, NSWindowDelegate {
     private func finishClose(closeWindow: Bool) {
         guard !isClosing else { return }
         isClosing = true
-        hideTask?.cancel()
-        hideTask = nil
+        hideChrome()
+        for panel in panels { panel.close() }
         savedFrameTask?.cancel()
         if firstFit && !isMini { savePlacement() }
         if let eventMonitor { NSEvent.removeMonitor(eventMonitor); self.eventMonitor = nil }
@@ -206,13 +208,31 @@ final class NativeMirrorWindow: NSObject, NSWindowDelegate {
     func windowDidResignKey(_ notification: Notification) {
         surface.cancelInput()
         miniDragging = false
-        hideTask?.cancel()
-        setChromeVisible(false)
-        miniRestore.isHidden = true
+        hideChrome()
     }
 
-    func windowDidMove(_ notification: Notification) { schedulePlacementSave() }
-    func windowDidResize(_ notification: Notification) { schedulePlacementSave() }
+    func windowWillMiniaturize(_ notification: Notification) { hideChrome() }
+    func windowWillEnterFullScreen(_ notification: Notification) { hideChrome() }
+    func windowWillExitFullScreen(_ notification: Notification) { hideChrome() }
+    func windowDidChangeScreen(_ notification: Notification) { finishPlacement() }
+    func windowDidEndLiveResize(_ notification: Notification) { finishPlacement() }
+    func windowDidMove(_ notification: Notification) { finishPlacement() }
+
+    private func finishPlacement() {
+        root.needsLayout = true
+        guard !applyingSavedFrame, window.isVisible, !window.inLiveResize,
+              !window.styleMask.contains(.fullScreen), !window.isZoomed,
+              let screen = window.screen?.visibleFrame else { return }
+        let adjusted = placed(window.frame, in: screen)
+        if adjusted != window.frame && screen.contains(window.frame) {
+            applyingSavedFrame = true
+            window.setFrame(adjusted, display: false)
+            applyingSavedFrame = false
+        }
+        schedulePlacementSave()
+    }
+
+    func windowDidResize(_ notification: Notification) { root.needsLayout = true; schedulePlacementSave() }
 
     func present(_ image: CGImage) {
         guard !isClosing else { return }
@@ -231,11 +251,6 @@ final class NativeMirrorWindow: NSObject, NSWindowDelegate {
             textComposer?.setAvailable(controlEnabled && state == "streaming" && !pendingClear)
             refreshStatusText()
             root.needsLayout = true
-            if !isMini && hideTask == nil {
-                let task = DispatchWorkItem { [weak self] in self?.setChromeVisible(false); self?.hideTask = nil }
-                hideTask = task
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: task)
-            }
         }
     }
 
@@ -252,9 +267,6 @@ final class NativeMirrorWindow: NSObject, NSWindowDelegate {
         cover.isHidden = true
         hasPreview = true
         pendingClear = false
-        hideTask?.cancel()
-        hideTask = nil
-        if !isMini { setChromeVisible(true) }
         overlay.clearScreenshot()
         refreshControls()
         refreshStatusText()
@@ -290,6 +302,10 @@ final class NativeMirrorWindow: NSObject, NSWindowDelegate {
     func setDark(_ dark: Bool) {
         isDark = dark
         window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        for panel in panels {
+            panel.appearance = window.appearance
+            panel.bar.needsDisplay = true
+        }
         root.needsDisplay = true
     }
 
@@ -297,14 +313,18 @@ final class NativeMirrorWindow: NSObject, NSWindowDelegate {
         isEnglish = english
         textComposer?.setEnglish(english)
         miniRestore.title = english ? "Restore" : "恢复"
-        styleMiniRestore()
+        styleWindowButtons()
         refreshCoverText()
         buildToolbar()
         refreshStatusText()
         root.needsLayout = true
     }
 
-    func setStatus(_ text: String) { status.stringValue = text }
+    func setStatus(_ text: String) {
+        status.stringValue = text
+        status.toolTip = text
+        if revealed.contains(.status) { root.needsLayout = true }
+    }
 
     private var statistics: (fps: Int, decoded: Int, dropped: Int)?
 
@@ -335,6 +355,7 @@ final class NativeMirrorWindow: NSObject, NSWindowDelegate {
                 " · \(sample.fps) 帧/秒 · 解码 \(sample.decoded) · 丢帧 \(sample.dropped)"
         }
         status.toolTip = status.stringValue
+        if revealed.contains(.status) { root.needsLayout = true }
     }
 
     func setControlEnabled(_ enabled: Bool) {
@@ -365,7 +386,7 @@ final class NativeMirrorWindow: NSObject, NSWindowDelegate {
         if restore && restorePlacement(landscape: landscape, ratio: ratio) { return }
         let next = Self.fitFrame(ratio: ratio, around: window.frame, in: visual, initial: !wasFitted)
         applyingSavedFrame = true
-        window.setFrame(next, display: false, animate: window.isVisible)
+        window.setFrame(placed(next, in: visual), display: false, animate: window.isVisible)
         applyingSavedFrame = false
         root.needsLayout = true
     }
@@ -377,16 +398,16 @@ final class NativeMirrorWindow: NSObject, NSWindowDelegate {
 
     static func fitFrame(ratio: Double, around current: NSRect, in visible: NSRect,
                          initial: Bool) -> NSRect {
-        let maxW = max(180, visible.width - 36)
-        let maxH = max(160, visible.height - 36)
+        let maxW = max(180, visible.width - 60)
+        let maxH = max(160, visible.height - 88)
         let targetH = initial ? min(ratio > 1 ? 640 : 780, maxH) : min(current.height, maxH)
-        var w = CGFloat(ratio) * max(1, targetH - 52) + 24
+        var w = CGFloat(ratio) * targetH
         var h = targetH
-        if w > maxW { w = maxW; h = (w - 24) / CGFloat(ratio) + 52 }
+        if w > maxW { w = maxW; h = w / CGFloat(ratio) }
         w = min(maxW, max(ratio > 1 ? 480 : 278, w))
         h = min(maxH, max(ratio > 1 ? 300 : 420, h))
         return clamped(NSRect(x: current.midX - w / 2, y: current.midY - h / 2,
-                              width: w, height: h), in: visible)
+                              width: w, height: h), in: visible.insetBy(dx: 0, dy: 44))
     }
 
     private static func clamped(_ frame: NSRect, in visible: NSRect) -> NSRect {
@@ -417,10 +438,25 @@ final class NativeMirrorWindow: NSObject, NSWindowDelegate {
         coverHint.stringValue = pair.1
     }
 
-    private func styleMiniRestore() {
-        miniRestore.attributedTitle = NSAttributedString(string: miniRestore.title,
-            attributes: [.font: NSFont.systemFont(ofSize: 12, weight: .semibold),
-                         .foregroundColor: NSColor.white])
+    private func styleWindowButtons() {
+        let labels = isEnglish ? ["Stop mirroring", "Minimise", "Full screen"] : ["结束投屏", "最小化", "全屏"]
+        for (button, label) in zip(windowButtons, labels) {
+            button.toolTip = label
+            button.setAccessibilityLabel(label)
+        }
+        miniRestore.font = .systemFont(ofSize: 12, weight: .semibold)
+        miniRestore.contentTintColor = .labelColor
+    }
+
+    @objc private func windowButtonPressed(_ sender: MirrorWindowButton) {
+        switch sender.kind {
+        case .closeButton: close()
+        case .miniaturizeButton: window.miniaturize(sender)
+        case .zoomButton:
+            if NSEvent.modifierFlags.contains(.option) { window.zoom(sender) }
+            else { window.toggleFullScreen(sender) }
+        default: break
+        }
     }
 
     private struct Tool {
@@ -445,15 +481,18 @@ final class NativeMirrorWindow: NSObject, NSWindowDelegate {
     ]
 
     private func buildToolbar(compact: Bool = false) {
-        tools.arrangedSubviews.forEach { tools.removeArrangedSubview($0); $0.removeFromSuperview() }
+        buttons.values.forEach { $0.removeFromSuperview() }
         buttons.removeAll()
         let specs = compact ? toolSpecs.filter { ["pin", "screenshot", "back", "home", "recent", "menu"].contains($0.action) } : toolSpecs
         builtActions = specs.map(\.action)
         for spec in specs {
-            let button = NSButton(frame: NSRect(x: 0, y: 0, width: 30, height: 30))
+            let button = MirrorToolButton(frame: NSRect(x: 0, y: 0, width: 30, height: 30))
             button.bezelStyle = .texturedRounded
             button.isBordered = false
-            button.image = NSImage(systemSymbolName: spec.symbol, accessibilityDescription: nil)
+            let label = isEnglish ? spec.en : spec.zh
+            button.setAccessibilityLabel(label)
+            button.image = NSImage(systemSymbolName: spec.symbol, accessibilityDescription: label)?
+                .withSymbolConfiguration(.init(pointSize: 14, weight: .medium))
             button.imagePosition = .imageOnly
             button.toolTip = (isEnglish ? spec.en : spec.zh) + (spec.shortcut.map { "  \($0)" } ?? "")
             button.target = self
@@ -464,7 +503,7 @@ final class NativeMirrorWindow: NSObject, NSWindowDelegate {
                 button.sendAction(on: .leftMouseDown)
             }
             button.identifier = NSUserInterfaceItemIdentifier(spec.action)
-            tools.addArrangedSubview(button)
+            toolbar.bar.addSubview(button)
             buttons[spec.action] = button
         }
         refreshControls()
@@ -474,7 +513,7 @@ final class NativeMirrorWindow: NSObject, NSWindowDelegate {
         for (action, button) in buttons {
             button.isEnabled = ["pin", "mini", "menu"].contains(action) ||
                 (controlEnabled && state == "streaming" && !pendingClear)
-            if action == "pin" { button.contentTintColor = isPinned ? .systemGreen : .labelColor }
+            button.contentTintColor = action == "pin" && isPinned ? .systemGreen : .labelColor
         }
     }
 
@@ -498,10 +537,11 @@ final class NativeMirrorWindow: NSObject, NSWindowDelegate {
         }
     }
 
-    private func togglePin() {
+    func togglePin() {
         guard !isMini else { return }
         isPinned.toggle()
         window.level = isPinned ? .floating : .normal
+        for panel in panels { panel.level = window.level }
         refreshControls()
         setStatus(isEnglish ? (isPinned ? "Window stays on top" : "Window unpinned") :
             (isPinned ? "窗口已置顶" : "已取消置顶"))
@@ -513,6 +553,7 @@ final class NativeMirrorWindow: NSObject, NSWindowDelegate {
 
     private func enterMini() {
         guard !isMini, firstFit else { return }
+        hideChrome()
         normalFrame = window.frame
         wasPinned = isPinned
         isMini = true
@@ -527,9 +568,7 @@ final class NativeMirrorWindow: NSObject, NSWindowDelegate {
         let frame = NSRect(x: left ? visible.minX + 12 : visible.maxX - size.width - 12,
                            y: bottom ? visible.minY + 12 : visible.maxY - size.height - 12,
                            width: size.width, height: size.height)
-        window.setFrame(Self.clamped(frame, in: visible), display: false, animate: window.isVisible)
-        toolbar.isHidden = true
-        setMiniHover(false)
+        window.setFrame(placed(frame, in: visible), display: false, animate: window.isVisible)
         root.needsLayout = true
     }
 
@@ -549,23 +588,21 @@ final class NativeMirrorWindow: NSObject, NSWindowDelegate {
         let next = NSRect(x: left ? visible.minX + 12 : visible.maxX - size.width - 12,
                           y: bottom ? visible.minY + 12 : visible.maxY - size.height - 12,
                           width: size.width, height: size.height)
-        window.setFrame(Self.clamped(next, in: visible), display: false, animate: window.isVisible)
+        window.setFrame(placed(next, in: visible), display: false, animate: window.isVisible)
         root.needsLayout = true
     }
 
     private func restoreFromMini() {
         guard isMini else { return }
+        hideChrome()
         isMini = false
-        surface.blocked = state != "streaming"
+        surface.blocked = state != "streaming" || pendingClear
         window.level = wasPinned ? .floating : .normal
         window.minSize = NSSize(width: 278, height: 250)
         if let normalFrame {
             let visual = (window.screen ?? NSScreen.main)?.visibleFrame ?? normalFrame
-            window.setFrame(Self.clamped(normalFrame, in: visual), display: false, animate: window.isVisible)
+            window.setFrame(placed(normalFrame, in: visual), display: false, animate: window.isVisible)
         }
-        miniRestore.isHidden = true
-        setChromeVisible(true)
-        scheduleChromeHide()
         root.needsLayout = true
     }
 
@@ -599,7 +636,10 @@ final class NativeMirrorWindow: NSObject, NSWindowDelegate {
             menu.addItem(item)
             if action == "mini" || action == "recent" { menu.addItem(.separator()) }
         }
-        menu.popUp(positioning: nil, at: NSPoint(x: toolbar.frame.midX, y: toolbar.frame.minY), in: root)
+        showingMenu = true
+        defer { showingMenu = false; scheduleChromeHide() }
+        let anchor = buttons["menu"] ?? toolbar.bar
+        menu.popUp(positioning: nil, at: NSPoint(x: anchor.bounds.midX, y: anchor.bounds.minY), in: anchor)
     }
 
     @objc private func menuPressed(_ sender: NSMenuItem) {
@@ -641,61 +681,92 @@ final class NativeMirrorWindow: NSObject, NSWindowDelegate {
         composer.show(asSheetOf: window)
     }
 
-    private func setChromeVisible(_ visible: Bool) {
-        toolbar.isHidden = !visible || isMini
-        for kind in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
-            window.standardWindowButton(kind)?.isHidden = !visible || isMini
+    // Keep only the currently requested edge visible. A child panel can
+    // receive the pointer without activating the helper or taking text focus.
+    private func reveal(_ kinds: Set<MirrorAccessory.Kind>) {
+        hideTask?.cancel()
+        hideTask = nil
+        guard !isClosing, !window.isMiniaturized, window.attachedSheet == nil else { return }
+        if revealed == kinds { return }
+        revealed = kinds
+        miniRestore.isHidden = !isMini || !kinds.contains(.title)
+        layoutAccessories()
+        for panel in panels {
+            if kinds.contains(panel.kind) {
+                if window.isVisible && panel.parent == nil {
+                    panel.level = window.level
+                    window.addChildWindow(panel, ordered: .above)
+                    panel.orderFront(nil)
+                }
+            } else { panel.detach() }
         }
+    }
+
+    private func hideChrome() {
+        hideTask?.cancel()
+        hideTask = nil
+        revealed.removeAll()
+        toolbarDragging = false
+        draggingTitle = false
+        miniRestore.isHidden = true
+        for panel in panels { panel.detach() }
     }
 
     private func scheduleChromeHide() {
-        hideTask?.cancel()
-        hideTask = nil
-        guard !hasPreview, state != "connecting" else { return }
-        let task = DispatchWorkItem { [weak self] in
-            self?.setChromeVisible(false)
-            self?.hideTask = nil
-        }
+        guard !revealed.isEmpty, hideTask == nil, !toolbarDragging, !draggingTitle, !showingMenu else { return }
+        let task = DispatchWorkItem { [weak self] in self?.hideChrome() }
         hideTask = task
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: task)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: task)
     }
 
-    func hoverShouldReveal(at point: NSPoint) -> Bool {
-        guard !isMini, root.bounds.contains(point) else { return false }
+    private func edges(at point: CGPoint) -> Set<MirrorAccessory.Kind> {
         let bounds = root.bounds
-        if toolbar.frame.insetBy(dx: -12, dy: -12).contains(point) { return true }
-        if point.y >= bounds.maxY - 48 { return true }
-        switch dock {
-        case .top: return point.y >= toolbar.frame.minY - 16 &&
-            (toolbar.frame.minX - 18...toolbar.frame.maxX + 18).contains(point.x)
-        case .bottom: return point.y <= bounds.minY + 18
-        case .left: return point.x <= bounds.minX + 18
-        case .right: return point.x >= bounds.maxX - 18
+        guard !isClosing, bounds.contains(point) else { return [] }
+        if isMini { return hasPreview ? [.title, .status] : [.title] }
+        let picture = surface.frame.isEmpty ? bounds : surface.frame
+        var kinds = Set<MirrorAccessory.Kind>()
+        if point.y >= picture.maxY - 18 { kinds.insert(.title) }
+        if point.y <= picture.minY + 16 { kinds.insert(.status) }
+        let atToolEdge = switch visibleDock {
+        case .top: kinds.contains(.title)
+        case .bottom: kinds.contains(.status)
+        case .left: point.x <= picture.minX + 16
+        case .right: point.x >= picture.maxX - 16
         }
+        if atToolEdge { kinds.insert(.toolbar) }
+        return kinds
     }
+
+    func hoverShouldReveal(at point: NSPoint) -> Bool { !edges(at: point).isEmpty }
+
+    func hover(at point: CGPoint) {
+        guard !toolbarDragging, !draggingTitle, !showingMenu, !isClosing, !window.inLiveResize else { return }
+        let kinds = edges(at: point)
+        if kinds.isEmpty { scheduleChromeHide() }
+        else { reveal(kinds) }
+    }
+
+    func enterAccessory() {
+        hideTask?.cancel()
+        hideTask = nil
+    }
+
+    func pointerExited() { scheduleChromeHide() }
 
     private func trackPointer(_ event: NSEvent) {
-        guard event.window === window, !isClosing else { return }
-        let point = root.convert(event.locationInWindow, from: nil)
-        if isMini {
-            if event.type == .mouseMoved { setMiniHover(true) }
-            return
-        }
-        if event.type == .leftMouseDragged { return }
-        let reveal = hoverShouldReveal(at: point)
-        hideTask?.cancel()
-        hideTask = nil
-        if reveal { setChromeVisible(true) }
-        else { scheduleChromeHide() }
+        guard event.type == .mouseMoved, !isClosing else { return }
+        if event.window is MirrorAccessory, event.window?.parent === window { enterAccessory() }
     }
 
     func setMiniHover(_ visible: Bool) {
-        miniRestore.isHidden = !visible || !isMini
+        guard isMini else { return }
+        if visible { reveal(hasPreview ? [.title, .status] : [.title]) }
+        else { hideChrome() }
     }
 
-    fileprivate func pointerExited() {
-        if isMini { setMiniHover(false) }
-        else { scheduleChromeHide() }
+    fileprivate func titleDrag(_ active: Bool) {
+        draggingTitle = active
+        if active { enterAccessory() } else { scheduleChromeHide() }
     }
 
     private func handleMiniPointer(_ event: NSEvent) -> Bool {
@@ -703,7 +774,6 @@ final class NativeMirrorWindow: NSObject, NSWindowDelegate {
         let point = root.convert(event.locationInWindow, from: nil)
         switch event.type {
         case .leftMouseDown:
-            if !miniRestore.isHidden && miniRestore.frame.contains(point) { return false }
             if overlay.hitTest(point) != nil { return false }
             if event.clickCount >= 2 {
                 miniDragging = false
@@ -732,7 +802,7 @@ final class NativeMirrorWindow: NSObject, NSWindowDelegate {
     func moveMini(to origin: CGPoint) {
         guard isMini else { return }
         let visual = (window.screen ?? NSScreen.main)?.visibleFrame ?? window.frame
-        window.setFrame(Self.clamped(NSRect(origin: origin, size: window.frame.size), in: visual), display: false)
+        window.setFrame(placed(NSRect(origin: origin, size: window.frame.size), in: visual), display: false)
     }
 
     func snapMiniToEdge() {
@@ -743,7 +813,11 @@ final class NativeMirrorWindow: NSObject, NSWindowDelegate {
         moveMini(to: CGPoint(x: x, y: frame.minY))
     }
 
-    func beginToolbarDrag() { toolbarDragging = !isMini }
+    func beginToolbarDrag() {
+        guard !isMini, !isClosing else { return }
+        toolbarDragging = true
+        reveal([.toolbar])
+    }
 
     func dragToolbar(to point: CGPoint) {
         guard toolbarDragging, !isMini else { return }
@@ -757,13 +831,18 @@ final class NativeMirrorWindow: NSObject, NSWindowDelegate {
         dockFraction = dock == .top || dock == .bottom ?
             min(1, max(0, point.x / max(1, bounds.width))) :
             min(1, max(0, point.y / max(1, bounds.height)))
-        setChromeVisible(true)
         root.needsLayout = true
+        root.layoutSubtreeIfNeeded()
     }
 
     func endToolbarDrag() {
         guard toolbarDragging else { return }
         toolbarDragging = false
+        if !window.styleMask.contains(.fullScreen), !window.isZoomed,
+           let visible = window.screen?.visibleFrame {
+            window.setFrame(placed(window.frame, in: visible), display: false)
+        }
+        root.layoutSubtreeIfNeeded()
         savePlacement()
         scheduleChromeHide()
     }
@@ -776,6 +855,8 @@ final class NativeMirrorWindow: NSObject, NSWindowDelegate {
         let shift = event.modifierFlags.contains(.shift)
         let action: String?
         switch (key, shift) {
+        case ("w", false): window.performClose(nil); return true
+        case ("m", false): window.performMiniaturize(nil); return true
         case ("t", false): action = "pin"
         case ("r", false): action = "rotate"
         case ("v", false): action = "paste"
@@ -829,63 +910,132 @@ final class NativeMirrorWindow: NSObject, NSWindowDelegate {
         if storedRatio <= 0 || abs(storedRatio - ratio) > 0.12 {
             frame = Self.fitFrame(ratio: ratio, around: frame, in: visual, initial: false)
         }
+        dock = UserDefaults.standard.string(forKey: key + ".dock").flatMap(Dock.init(rawValue:)) ?? .right
         applyingSavedFrame = true
-        window.setFrame(Self.clamped(frame, in: visual), display: false)
+        window.setFrame(placed(frame, in: visual), display: false)
         applyingSavedFrame = false
-        switch UserDefaults.standard.string(forKey: key + ".dock") {
-        case "right": dock = .right
-        case "bottom": dock = .bottom
-        case "left": dock = .left
-        default: dock = .top
-        }
         let fraction = UserDefaults.standard.double(forKey: key + ".fraction")
         dockFraction = fraction.isFinite ? min(1, max(0, fraction)) : 0.5
         root.needsLayout = true
         return true
     }
 
+    // Leave space on the desktop for the detached controls. Only resizing or
+    // moving the window can change this geometry, never pointer movement.
+    private func placed(_ frame: CGRect, in screen: CGRect) -> CGRect {
+        let space = Self.availableSpace(screen: screen, dock: dock, mini: isMini)
+        var area = space
+        if !isMini && (dock == .left || dock == .right) && frame.width <= screen.width - 50 {
+            // A side toolbar can switch sides without moving the window.
+            let left = frame.minX - screen.minX
+            let right = screen.maxX - frame.maxX
+            if left >= 50 || right >= 50 {
+                area.origin.x = screen.minX
+                area.size.width = screen.width
+            }
+        }
+        return Self.clamped(frame, in: area)
+    }
+
+    fileprivate func moveByTitle(to origin: NSPoint) {
+        var proposal = CGRect(origin: origin, size: window.frame.size)
+        if let screen = NSScreen.screens.first(where: { $0.frame.contains(CGPoint(x: proposal.midX, y: proposal.midY)) }) {
+            let space = Self.availableSpace(screen: screen.visibleFrame, dock: dock, mini: isMini)
+            proposal.origin.y = min(max(space.minY, proposal.minY), space.maxY - proposal.height)
+        }
+        window.setFrameOrigin(proposal.origin)
+    }
+
     fileprivate func layout() {
         let bounds = root.bounds
-        let inset: CGFloat = isMini ? 0 : 12
-        let statusHeight: CGFloat = isMini ? 0 : 24
-        let video = NSRect(x: inset, y: statusHeight + inset,
-                           width: max(1, bounds.width - inset * 2),
-                           height: max(1, bounds.height - statusHeight - inset * 2))
+        let frame = window.convertToScreen(root.convert(bounds, to: nil))
+        let visible = (window.screen ?? NSScreen.main)?.visibleFrame ?? frame.insetBy(dx: -100, dy: -100)
+        let arrangement = Self.arrangement(frame: frame, screen: visible, dock: dock, mini: isMini)
+        visibleDock = arrangement.edge
+        let fillsScreen = window.styleMask.contains(.fullScreen) || window.isZoomed
+        let video = fillsScreen ? arrangement.picture.offsetBy(dx: -frame.minX, dy: -frame.minY) : bounds
         surface.frame = video
         overlay.frame = video
         cover.frame = video
-        cover.layer?.cornerRadius = isMini ? 0 : 18
-        coverIcon.frame = NSRect(x: video.midX - 21 - video.minX, y: video.height / 2 + 13, width: 42, height: 42)
+        coverIcon.frame = NSRect(x: video.width / 2 - 21, y: video.height / 2 + 13, width: 42, height: 42)
         coverTitle.frame = NSRect(x: 12, y: video.height / 2 - 19, width: max(1, video.width - 24), height: 28)
         coverHint.frame = NSRect(x: 12, y: video.height / 2 - 47, width: max(1, video.width - 24), height: 22)
-        status.frame = NSRect(x: inset + 4, y: 3, width: max(1, bounds.width - inset * 2 - 8), height: 18)
-        status.isHidden = isMini && !hasPreview
-        status.wantsLayer = isMini && hasPreview
-        status.layer?.backgroundColor = isMini && hasPreview ? NSColor.black.withAlphaComponent(0.72).cgColor : nil
-        status.textColor = isMini && hasPreview ? .white : .secondaryLabelColor
-        status.layer?.cornerRadius = isMini && hasPreview ? 5 : 0
-        let horizontal = dock == .top || dock == .bottom
-        let availableLength = horizontal ? bounds.width : bounds.height
-        let compact = availableLength < 410
-        let desired = (compact ? toolSpecs.filter { ["pin", "screenshot", "back", "home", "recent", "menu"].contains($0.action) } : toolSpecs).map(\.action)
-        if desired != builtActions { buildToolbar(compact: compact) }
-        tools.orientation = horizontal ? .horizontal : .vertical
-        let count = CGFloat(builtActions.count)
-        let length = count * 30 + (count - 1) * 5 + 30
-        let size = horizontal ? NSSize(width: length, height: 46) : NSSize(width: 46, height: length)
-        let x = horizontal ? min(max(10, bounds.width * dockFraction - size.width / 2), max(10, bounds.width - size.width - 10)) :
-            (dock == .left ? 10 : max(10, bounds.width - size.width - 10))
-        let y = horizontal ? (dock == .top ? max(10, bounds.height - size.height - 32) : 10) :
-            min(max(10, bounds.height * dockFraction - size.height / 2), max(10, bounds.height - size.height - 10))
-        toolbar.frame = NSRect(x: x, y: y, width: size.width, height: size.height)
-        if horizontal {
-            grip.frame = NSRect(x: 3, y: 8, width: 16, height: 30)
-            tools.frame = NSRect(x: 22, y: 8, width: size.width - 30, height: 30)
-        } else {
-            grip.frame = NSRect(x: 8, y: size.height - 20, width: 30, height: 16)
-            tools.frame = NSRect(x: 8, y: 8, width: 30, height: size.height - 30)
+        layoutAccessories()
+    }
+
+    // Keep the picture stable across hover transitions. At a screen edge
+    // borrow space from the opposite side first. In full screen the panels
+    // have to share the display, so fit the video between their outer rails.
+    static func arrangement(frame: CGRect, screen: CGRect, dock: Dock, mini: Bool) -> (picture: CGRect, edge: Dock) {
+        var edge = dock
+        let spaceRight = screen.maxX - frame.maxX
+        let spaceLeft = frame.minX - screen.minX
+        if dock == .right && spaceRight < 50 && spaceLeft >= 50 { edge = .left }
+        if dock == .left && spaceLeft < 50 && spaceRight >= 50 { edge = .right }
+        let area = availableSpace(screen: screen, dock: edge, mini: mini)
+        let picture = area.intersection(frame)
+        guard picture.width > 120, picture.height > 110 else { return (frame, edge) }
+        return (picture, edge)
+    }
+
+    private static func availableSpace(screen: CGRect, dock: Dock, mini: Bool) -> CGRect {
+        var area = screen
+        area.origin.y += 34
+        area.size.height -= 74
+        if !mini {
+            switch dock {
+            case .top: area.size.height -= 50
+            case .bottom: area.origin.y += 50; area.size.height -= 50
+            case .left: area.origin.x += 50; area.size.width -= 50
+            case .right: area.size.width -= 50
+            }
         }
-        miniRestore.frame = NSRect(x: max(8, bounds.midX - 42), y: max(8, bounds.height - 40), width: 84, height: 29)
+        return area
+    }
+
+    private func layoutAccessories() {
+        guard !isClosing, !surface.frame.isEmpty else { return }
+        let picture = window.convertToScreen(root.convert(surface.frame, to: nil))
+        let width = min(picture.width, isMini ? 92 : 320)
+        header.place(NSRect(x: picture.midX - width / 2, y: picture.maxY + 6, width: width, height: 34))
+        titleLabel.isHidden = isMini
+        titleLabel.frame = NSRect(x: 0, y: 8, width: width, height: 18)
+        miniRestore.frame = header.bar.bounds
+        for (index, button) in windowButtons.enumerated() {
+            button.isHidden = isMini
+            button.setFrameOrigin(NSPoint(x: 9 + CGFloat(index * 20), y: 7))
+        }
+        let statusWidth = min(max(128, ceil(status.intrinsicContentSize.width) + 28),
+                              (window.screen ?? NSScreen.main)?.visibleFrame.width ?? picture.width)
+        let statusRect = NSRect(x: picture.midX - statusWidth / 2, y: picture.minY - 34, width: statusWidth, height: 28)
+        let screen = (window.screen ?? NSScreen.main)?.visibleFrame
+        var statusFrame = statusRect
+        if let screen { statusFrame.origin.x = Self.clamped(statusRect, in: screen).minX }
+        footer.place(statusFrame)
+        status.frame = NSRect(x: 12, y: 6, width: statusWidth - 24, height: 16)
+        guard !isMini else { return }
+        let horizontal = visibleDock == .top || visibleDock == .bottom
+        let available = horizontal ? picture.width : picture.height
+        let compact = available < 380
+        if compact != (builtActions.count < toolSpecs.count) { buildToolbar(compact: compact) }
+        let length = CGFloat(builtActions.count * 35 + 24)
+        let offset = max(0, min(available - length, available * dockFraction - length / 2))
+        let x = horizontal ? picture.minX + offset : visibleDock == .left ? picture.minX - 50 : picture.maxX + 6
+        let y = !horizontal ? picture.minY + offset : visibleDock == .top ? picture.maxY + 46 : picture.minY - 84
+        var barFrame = NSRect(x: x, y: y, width: horizontal ? length : 44, height: horizontal ? 44 : length)
+        if let screen {
+            let constrained = Self.clamped(barFrame, in: screen)
+            if horizontal { barFrame.origin.x = constrained.minX }
+            else { barFrame.origin.y = constrained.minY }
+        }
+        toolbar.place(barFrame)
+        grip.frame = horizontal ? NSRect(x: 3, y: 7, width: 16, height: 30) :
+            NSRect(x: 7, y: length - 19, width: 30, height: 16)
+        for (index, action) in builtActions.enumerated() {
+            let offset = CGFloat(21 + 35 * index)
+            buttons[action]?.frame = horizontal ? NSRect(x: offset, y: 6, width: 32, height: 32) :
+                NSRect(x: 6, y: length - offset - 32, width: 32, height: 32)
+        }
     }
 
     fileprivate func dragEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
@@ -1066,10 +1216,12 @@ private final class NativeMirrorRoot: NSView {
         super.updateTrackingAreas()
         if let pointerTracking { removeTrackingArea(pointerTracking) }
         let tracking = NSTrackingArea(rect: .zero,
-            options: [.inVisibleRect, .mouseEnteredAndExited, .activeAlways], owner: self, userInfo: nil)
+            options: [.inVisibleRect, .mouseEnteredAndExited, .mouseMoved, .activeAlways], owner: self, userInfo: nil)
         addTrackingArea(tracking)
         pointerTracking = tracking
     }
+    override func mouseEntered(with event: NSEvent) { owner?.hover(at: convert(event.locationInWindow, from: nil)) }
+    override func mouseMoved(with event: NSEvent) { owner?.hover(at: convert(event.locationInWindow, from: nil)) }
     override func mouseExited(with event: NSEvent) { owner?.pointerExited() }
     override func draw(_ dirtyRect: NSRect) {
         (owner?.isDark == true ? NSColor(calibratedWhite: 0.085, alpha: 1) :
@@ -1086,7 +1238,7 @@ private final class NativeMirrorRoot: NSView {
 private final class NativeMirrorGrip: NSView {
     weak var owner: NativeMirrorWindow?
     override func draw(_ dirtyRect: NSRect) {
-        NSColor.white.withAlphaComponent(0.6).setFill()
+        NSColor.secondaryLabelColor.setFill()
         let horizontal = bounds.height > bounds.width
         for index in 0..<3 {
             let x = horizontal ? bounds.midX - 1.5 : bounds.midX - 9 + CGFloat(index) * 7
@@ -1097,8 +1249,162 @@ private final class NativeMirrorGrip: NSView {
     override func mouseDown(with event: NSEvent) { owner?.beginToolbarDrag() }
     override func mouseDragged(with event: NSEvent) {
         guard let owner else { return }
-        let point = owner.window.contentView?.convert(event.locationInWindow, from: nil) ?? .zero
+        guard let window = event.window else { return }
+        let screen = window.convertPoint(toScreen: event.locationInWindow)
+        let point = owner.window.convertPoint(fromScreen: screen)
         owner.dragToolbar(to: point)
     }
-    override func mouseUp(with event: NSEvent) { owner?.endToolbarDrag() }
+    override func mouseUp(with event: NSEvent) {
+        owner?.endToolbarDrag()
+        if window?.contentView?.bounds.contains(event.locationInWindow) == true { owner?.enterAccessory() }
+    }
+}
+
+// A borderless picture window leaves the first row of phone pixels interactive.
+@MainActor private final class MirrorPictureWindow: NSWindow {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { true }
+    override func performClose(_ sender: Any?) {
+        if attachedSheet == nil { close() }
+    }
+    override func performMiniaturize(_ sender: Any?) {
+        if attachedSheet == nil { miniaturize(sender) }
+    }
+}
+
+@MainActor private final class MirrorAccessory: NSPanel {
+    enum Kind: String { case title, toolbar, status }
+    let kind: Kind
+    let bar = MirrorBar()
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+
+    init(_ kind: Kind) {
+        self.kind = kind
+        super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
+                   backing: .buffered, defer: true)
+        identifier = .init(kind.rawValue)
+        isReleasedWhenClosed = false
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = true
+        hidesOnDeactivate = false
+        isMovable = false
+        acceptsMouseMovedEvents = true
+        collectionBehavior = [.fullScreenAuxiliary, .transient, .ignoresCycle]
+        contentView = bar
+    }
+
+    func place(_ rect: NSRect) {
+        if frame != rect { setFrame(rect, display: isVisible) }
+    }
+
+    func detach() {
+        parent?.removeChildWindow(self)
+        if isVisible { orderOut(nil) }
+    }
+}
+
+@MainActor private final class MirrorBar: NSView {
+    weak var owner: NativeMirrorWindow?
+    private var grab: NSPoint?
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.inVisibleRect, .activeAlways, .mouseEnteredAndExited],
+                                       owner: self, userInfo: nil))
+    }
+
+    required init?(coder: NSCoder) { nil }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseEntered(with event: NSEvent) { owner?.enterAccessory() }
+    override func mouseExited(with event: NSEvent) { owner?.pointerExited() }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let hit = super.hitTest(point)
+        return hit is NSTextField ? self : hit
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let owner, let panel = window as? MirrorAccessory, panel.kind == .title else { return }
+        if event.clickCount == 2 { owner.window.zoom(nil); return }
+        let point = panel.convertPoint(toScreen: event.locationInWindow)
+        grab = NSPoint(x: point.x - owner.window.frame.minX, y: point.y - owner.window.frame.minY)
+        owner.titleDrag(true)
+    }
+    override func mouseDragged(with event: NSEvent) {
+        guard let owner, let grab, let point = window?.convertPoint(toScreen: event.locationInWindow),
+              !owner.window.styleMask.contains(.fullScreen) else { return }
+        owner.moveByTitle(to: NSPoint(x: point.x - grab.x, y: point.y - grab.y))
+    }
+    override func mouseUp(with event: NSEvent) {
+        guard grab != nil else { return }
+        grab = nil
+        owner?.titleDrag(false)
+        if bounds.contains(event.locationInWindow) { owner?.enterAccessory() }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let radius = min(bounds.width, bounds.height) / 2
+        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: radius, yRadius: radius)
+        NSColor(calibratedWhite: dark ? 0.155 : 0.985, alpha: 0.97).setFill()
+        path.fill()
+        NSColor.labelColor.withAlphaComponent(dark ? 0.17 : 0.13).setStroke()
+        path.lineWidth = 1
+        path.stroke()
+    }
+}
+
+@MainActor private final class MirrorToolButton: NSButton {
+    private var hovering = false { didSet { needsDisplay = true } }
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.inVisibleRect, .activeAlways, .mouseEnteredAndExited],
+                                       owner: self, userInfo: nil))
+    }
+    required init?(coder: NSCoder) { nil }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseEntered(with event: NSEvent) { hovering = true }
+    override func mouseExited(with event: NSEvent) { hovering = false }
+    override func draw(_ dirtyRect: NSRect) {
+        if hovering && isEnabled {
+            NSColor.labelColor.withAlphaComponent(0.1).setFill()
+            NSBezierPath(ovalIn: bounds).fill()
+        }
+        super.draw(dirtyRect)
+    }
+}
+
+// A non-key panel always dims standard window widgets. Keep their colours
+// and provide the same three actions without ever making the panel key.
+@MainActor private final class MirrorWindowButton: NSButton {
+    let kind: NSWindow.ButtonType
+    private var hovering = false { didSet { needsDisplay = true } }
+
+    init(kind: NSWindow.ButtonType) {
+        self.kind = kind
+        super.init(frame: NSRect(x: 0, y: 0, width: 20, height: 20))
+        isBordered = false
+        title = ""
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.inVisibleRect, .activeAlways, .mouseEnteredAndExited],
+                                       owner: self, userInfo: nil))
+    }
+    required init?(coder: NSCoder) { nil }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseEntered(with event: NSEvent) { hovering = true }
+    override func mouseExited(with event: NSEvent) { hovering = false }
+    override func draw(_ dirtyRect: NSRect) {
+        let colour: NSColor = switch kind {
+        case .closeButton: .systemRed
+        case .miniaturizeButton: .systemYellow
+        default: .systemGreen
+        }
+        colour.withAlphaComponent(isHighlighted ? 0.65 : 1).setFill()
+        NSBezierPath(ovalIn: bounds.insetBy(dx: 3.5, dy: 3.5)).fill()
+        guard hovering || isHighlighted else { return }
+        let glyph = kind == .closeButton ? "xmark" : kind == .miniaturizeButton ? "minus" : "plus"
+        let symbol = NSImage(systemSymbolName: glyph, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 7, weight: .bold))
+        symbol?.draw(in: bounds.insetBy(dx: 6, dy: 6))
+    }
 }

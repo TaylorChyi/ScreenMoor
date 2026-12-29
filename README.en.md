@@ -32,9 +32,11 @@ Continuous mirroring supports live dragging and keyboard input. If the phone rej
 <details>
 <summary>Automatic mirroring and keyboard shortcuts</summary>
 
-Automatic mirroring starts when ScreenMoor is running and your authorised phone is unlocked on the home screen. Hover over the top edge to show the title bar, window buttons and mirroring toolbar together. They stay visible while the pointer is on either bar or between them, then hide half a second after it leaves. Drag the toolbar along any of the four edges. The buttons stack vertically on the left and right. Hover over the chosen edge to reveal the toolbar again. Choose More to take a screenshot or rotate the view. Your phone keeps its usual sleep timer.
+Automatic mirroring starts when ScreenMoor is running and your authorised phone is unlocked on the home screen. The window normally shows just the phone picture. Hover over the top edge to reveal the title and window buttons above the window. Hover over the bottom edge to see the connection status and frame rate below it. Your phone keeps its usual sleep timer.
 
-Drag the empty part of the title bar or hold ⌥ and drag the picture to move the window. On the native macOS title bar, red stops mirroring, yellow minimises the window and green uses the system window controls. Drag an edge to resize the window. Press ⌘M to minimise or ⌘W to stop mirroring.
+The toolbar starts on the right. Hover over its edge to reveal it outside the window. Drag the three dots to dock it at another edge. The tools stack vertically on the sides and horizontally above or below the picture. They hide about 0.4 seconds after the pointer leaves. Choose More to take a screenshot or rotate the view.
+
+Drag the title bar or hold ⌥ and drag the picture to move the window. Red stops mirroring, yellow minimises the window and green toggles full screen. Drag an edge to resize the window. Press ⌘M to minimise or ⌘W to stop mirroring.
 
 Swipe horizontally with two fingers to turn pages or vertically to scroll. Each gesture follows its dominant direction. Keep both fingers on the trackpad to pause, then continue or slide back to fine-tune the position. Lift either finger to end the drag.
 
