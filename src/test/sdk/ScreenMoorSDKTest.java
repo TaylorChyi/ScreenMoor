@@ -25,6 +25,14 @@ public final class ScreenMoorSDKTest {
             // Resolve the rewritten bytecode without instantiating a device.
             Class.forName("com.huawei.hosscrcpy.api.HosRemoteDevice", false, loader).getMethods();
             expect(loader.supportsSharing() == expected, "shared session adapter selection");
+            if (expected) {
+                Class<?> stream = loader.loadClass("screenmoor.sdk.ScreenMoorStream");
+                Class<?> options = loader.loadClass("io.grpc.CallOptions");
+                stream.getMethod("open", loader.loadClass("io.grpc.Channel"),
+                        loader.loadClass("io.grpc.MethodDescriptor"), options, Object.class);
+                stream.getMethod("idr", options);
+                loader.stopping();
+            }
         }
     }
 

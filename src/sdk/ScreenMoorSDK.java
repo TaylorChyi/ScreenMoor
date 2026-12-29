@@ -177,8 +177,22 @@ public final class ScreenMoorSDK {
         private static final String SERVICE_DIGEST = "100aabeb857c2f358214e29ec6e89d747adfcf51463852c0a9a35839edb45047";
         private boolean supported;
 
-        SessionLoader(URL jar) { super(new URL[]{jar}, ClassLoader.getPlatformClassLoader()); }
+        // Keep gRPC and the small stream adapter in this loader. The parent
+        // protocol host and Java-free builds never depend on gRPC.
+        SessionLoader(URL jar) {
+            super(new URL[]{jar, ScreenMoorSDK.class.getProtectionDomain().getCodeSource().getLocation()},
+                    ClassLoader.getPlatformClassLoader());
+        }
         boolean supportsSharing() { return supported; }
+
+        private void signalStream(String operation) {
+            if (supported) {
+                try { loadClass("screenmoor.sdk.ScreenMoorStream").getMethod(operation).invoke(null); }
+                catch (ReflectiveOperationException | LinkageError ignored) { }
+            }
+        }
+        void stopping() { signalStream("stop"); }
+        void prepareTransport() { signalStream("prepare"); }
 
         @Override protected Class<?> findClass(String name) throws ClassNotFoundException {
             if (!name.equals(DEVICE)) return super.findClass(name);
@@ -205,7 +219,8 @@ public final class ScreenMoorSDK {
             ClassFile files = ClassFile.of(ClassFile.ClassHierarchyResolverOption.of(
                     ClassHierarchyResolver.ofResourceParsing(this)));
             ClassDesc service = ClassDesc.of(API + "b");
-            int[] edits = new int[3];
+            ClassDesc stream = ClassDesc.of("screenmoor.sdk.ScreenMoorStream");
+            int[] edits = new int[4];
             var reuse = ClassTransform.transformingMethodBodies(
                     m -> m.methodName().equalsString("l") && m.methodType().equalsString("()V"),
                     (code, op) -> {
@@ -224,25 +239,30 @@ public final class ScreenMoorSDK {
                             m.methodType().equalsString("(Lcom/huawei/hosscrcpy/api/ScreenCapCallback;)V"),
                     (code, op) -> {
                         if (op instanceof ConstantInstruction c && Long.valueOf(1000).equals(c.constantValue())) {
-                            code.loadConstant(150L);
+                            code.loadConstant(0L);
                             edits[1]++;
-                        } else code.with(op);
-                    });
-            // A static display can send its first packet after the stock
-            // five-second watchdog. Allow the bounded IDR requests to work
-            // before redeploying the encoder. The timer never gates output.
-            var retry = ClassTransform.transformingMethodBodies(
-                    m -> m.methodName().equalsString("startCaptureScreen") &&
-                            m.methodType().equalsString("(Lcom/huawei/hosscrcpy/api/ScreenCapCallback;)V"),
-                    (code, op) -> {
-                        if (op instanceof ConstantInstruction c && Long.valueOf(5000).equals(c.constantValue())) {
-                            code.loadConstant(8000L);
+                        } else if (op instanceof InvokeInstruction call &&
+                                call.owner().asSymbol().equals(ClassDesc.of("io.grpc.stub.ClientCalls")) &&
+                                call.name().equalsString("blockingServerStreamingCall")) {
+                            code.invokestatic(stream, "open", call.typeSymbol());
                             edits[2]++;
                         } else code.with(op);
                     });
-            byte[] result = files.transformClass(files.parse(bytes), reuse.andThen(overlap).andThen(retry));
-            if (edits[0] != 1 || edits[1] != 1 || edits[2] != 1)
-                throw new IllegalArgumentException("unexpected SDK layout");
+            // A blocked unary call must release the single-flight IDR slot
+            // before the next request. Leave the SDK's recovery timer intact.
+            var idr = ClassTransform.transformingMethodBodies(
+                    m -> m.methodName().equalsString("requestIDRFrame") && m.methodType().equalsString("()V"),
+                    (code, op) -> {
+                        code.with(op);
+                        if (op instanceof InvokeInstruction call && call.name().equalsString("getCallOptions") &&
+                                call.type().equalsString("()Lio/grpc/CallOptions;")) {
+                            var options = ClassDesc.of("io.grpc.CallOptions");
+                            code.invokestatic(stream, "idr", MethodTypeDesc.of(options, options));
+                            edits[3]++;
+                        }
+                    });
+            byte[] result = files.transformClass(files.parse(bytes), reuse.andThen(overlap).andThen(idr));
+            for (int count : edits) if (count != 1) throw new IllegalArgumentException("unexpected SDK layout");
             return result;
         }
     }
@@ -375,6 +395,9 @@ public final class ScreenMoorSDK {
                 if (!shared || !liveImages || !deliveredImage || upgrading)
                     throw new IOException("invalid upgrade");
                 upgrading = true;
+                if (loader instanceof SessionLoader session) {
+                    Thread.ofPlatform().daemon().name("screenmoor-channel-prep").start(session::prepareTransport);
+                }
                 // Keep reading touch events while the encoder starts.
                 Thread.ofPlatform().daemon().name("screenmoor-encoder").start(() -> {
                     try { startVideo(); }
@@ -494,6 +517,7 @@ public final class ScreenMoorSDK {
     }
 
     private void stopDevice() {
+        if (loader instanceof SessionLoader session) session.stopping();
         if (stop != null && device != null) {
             Object currentDevice = device;
             Method stopCapture = stop;

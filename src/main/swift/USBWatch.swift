@@ -6,6 +6,16 @@ import IOKit
 
 enum USBFileMode {
     case unknown, fileTransfer, other
+    case mtpOnly, missingDebug, inspectionFailed
+
+    var withoutDebug: Bool { self == .mtpOnly || self == .missingDebug }
+
+    // A USB product called "HDC Device" may expose MTP alone. Its name
+    // identifies a cable connection, never permission to run device commands.
+    static func withoutHDC(product: String?, mode: Self) -> Self {
+        if mode == .fileTransfer { return .mtpOnly }
+        return product == "HDC Device" ? .missingDebug : .unknown
+    }
 
     // MTP and PTP can advertise the same USB class. Read the interface names
     // on the HDC device, independently of which app currently owns the pipes.
@@ -60,6 +70,15 @@ enum BackendUSB {
 
     static func physicalSessions() -> Set<UInt64>? { snapshot()?.sessions }
 
+    static func linkStatus(authorized: Int) -> String {
+        if authorized > 0 { return "connected" }
+        guard let current = snapshot(readMode: true) else { return "unknown" }
+        if !current.sessions.isEmpty { return "debug-pending" }
+        if current.mode == .mtpOnly { return "mtp-only" }
+        if current.mode == .missingDebug { return "debug-unavailable" }
+        return "disconnected"
+    }
+
     static func snapshot(readMode: Bool = false) -> (sessions: Set<UInt64>, mode: USBFileMode)? {
         var iterator: io_iterator_t = 0
         guard IOServiceGetMatchingServices(kIOMainPortDefault,
@@ -67,11 +86,19 @@ enum BackendUSB {
         defer { IOObjectRelease(iterator) }
         var result: Set<UInt64> = []
         var mode = USBFileMode.unknown
+        var cable = USBFileMode.unknown
         while case let item = IOIteratorNext(iterator), item != 0 {
             defer { IOObjectRelease(item) }
             guard (value(item, "idVendor") as? NSNumber)?.intValue == 4817 else { continue }
             guard let hdc = hasHDCInterface(item) else { return nil }
-            guard hdc else { continue }
+            guard hdc else {
+                if readMode {
+                    let product = value(item, "USB Product Name") as? String
+                    let observed = USBFileMode.withoutHDC(product: product, mode: fileMode(of: item))
+                    if observed.withoutDebug && cable != .mtpOnly { cable = observed }
+                }
+                continue
+            }
             if readMode { mode = fileMode(of: item) }
             if let session = value(item, "sessionID") as? NSNumber {
                 result.insert(session.uint64Value)
@@ -82,7 +109,9 @@ enum BackendUSB {
             }
         }
         guard IOIteratorIsValid(iterator) != 0 else { return nil }
-        return (result, result.count == 1 ? mode : .unknown)
+        // The authorized session set stays HDC-only. An MTP-only device can
+        // change the guide but cannot start capture, import or file access.
+        return (result, result.isEmpty ? cable : (result.count == 1 ? mode : .unknown))
     }
 }
 
@@ -106,12 +135,13 @@ final class USBEvents {
         for iterator in iterators { IOObjectRelease(iterator) }
     }
 
-    private static func snapshot(readMode: Bool = false) -> (sessions: Set<UInt64>, mode: USBFileMode) {
-        BackendUSB.snapshot(readMode: readMode) ?? ([], .unknown)
-    }
-
     private func refresh(force: Bool = false) {
-        let current = Self.snapshot(readMode: fileModeChanged != nil)
+        guard let current = BackendUSB.snapshot(readMode: fileModeChanged != nil) else {
+            // A failed registry read is not a physical detach.
+            fileMode = .inspectionFailed
+            fileModeChanged?(fileMode)
+            return
+        }
         // An interface can appear after the device. Updating the guide alone
         // must never restart the desktop backend or interrupt mirroring.
         if force || current.mode != fileMode {
@@ -163,7 +193,7 @@ final class USBEvents {
 
     func rescan() { refresh(force: true) }
 
-    static func probe() -> Int { snapshot().sessions.count }
+    static func probe() -> Int { BackendUSB.physicalSessions()?.count ?? 0 }
 }
 
 #if !DESKTOP

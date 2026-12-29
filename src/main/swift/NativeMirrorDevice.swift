@@ -211,7 +211,7 @@ final class NativeMirrorDevice: @unchecked Sendable {
         let ticket = generation()
         // While covered, poll only the usual focus state. Do not spin up a
         // runtime or query display geometry on every locked-screen tick.
-        let resumed = resuming ? try privacyState() : nil
+        let resumed = resuming ? try startupPrivacy() : nil
         let checked = ProcessInfo.processInfo.systemUptime
         if let resumed, resumed != .ready { return resumed }
         try checkGeneration(ticket)
@@ -228,7 +228,7 @@ final class NativeMirrorDevice: @unchecked Sendable {
         DispatchQueue.global(qos: .userInitiated).async(group: size.group) { [self] in
             if generation() == ticket { size.value = try? displaySize() }
         }
-        let privacy = resumed ?? ((try? privacyState()) ?? .unknown)
+        let privacy = resumed ?? ((try? startupPrivacy()) ?? .unknown)
         let verifiedFocus = resuming ? checked : ProcessInfo.processInfo.systemUptime
         runtime.wait()
         // A slow panel query must not stall a verified stream. A missing size
@@ -343,8 +343,38 @@ final class NativeMirrorDevice: @unchecked Sendable {
         return first
     }
 
+    // One HDC round trip for two live WMS queries. Pass only a numeric ID
+    // to the second command. Swift still validates the focus row, unique ID
+    // and privacy bit. Never reuse a result across attempts or upgrades.
+    static let startupFocusQuery = #"""
+    w=$(hidumper -s WindowManagerService -a '-a') || exit 1
+    printf '%s\n' "$w"
+    id=$(printf '%s\n' "$w" | sed -n 's/^[[:space:]]*Focus window:[[:space:]]*\([0-9][0-9]*\)[[:space:]]*$/\1/p')
+    case "$id" in ''|*[!0-9]*) exit 0 ;; esac
+    printf '%s\n' 'SCREENMOOR_WINDOW_DETAIL'
+    hidumper -s WindowManagerService -a "-w $id" | sed -n '/^[[:space:]]*WinId:/p; /^[[:space:]]*isPrivacyMode:/p'
+    """#
+
+    func startupPrivacy() throws -> PrivacyState {
+        let result: String
+        do { result = try shell(Self.startupFocusQuery, timeout: 4) }
+        catch Failure.commandFailed { return try privacyState() }
+        let parts = result.components(separatedBy: "\nSCREENMOOR_WINDOW_DETAIL\n")
+        guard parts.count <= 2 else { return .unknown }
+        if parts.count == 2 {
+            return try privacyState(dump: parts[0], detail: parts[1])
+        }
+        // Older HDC shells may not support the compound command. A usable
+        // focus listing can still be checked by a separate detail query.
+        if result.contains("Focus window:") { return try privacyState(dump: result) }
+        return try privacyState()
+    }
+
     func privacyState() throws -> PrivacyState {
-        let dump = try shell("hidumper -s WindowManagerService -a '-a'", timeout: 4)
+        try privacyState(dump: shell("hidumper -s WindowManagerService -a '-a'", timeout: 4))
+    }
+
+    private func privacyState(dump: String, detail supplied: String? = nil) throws -> PrivacyState {
         guard let id = Self.uniqueMatch("Focus window:\\s*(\\d+)", in: dump) else { return .unknown }
         let row = dump.split(separator: "\n").map(String.init).first { line in
             let words = line.split(whereSeparator: \.isWhitespace)
@@ -354,7 +384,7 @@ final class NativeMirrorDevice: @unchecked Sendable {
         if app.contains("wechat") || app.contains("tencent.mm") || app.contains("微信") { return .protected }
         if app.contains("screenlock") || app.contains("lockscreen") || app.contains("keyguard") { return .locked }
         guard !row.isEmpty else { return .unknown }
-        let detail = try shell("hidumper -s WindowManagerService -a '-w \(id)'", timeout: 4)
+        let detail = try supplied ?? shell("hidumper -s WindowManagerService -a '-w \(id)'", timeout: 4)
         guard Self.uniqueMatch("(?m)^\\h*WinId:\\h*(\\d+)\\h*$", in: detail) == id,
               let privacy = Self.uniqueMatch("(?im)^\\h*isPrivacyMode:\\h*(true|false)\\h*$", in: detail) else { return .unknown }
         return privacy.lowercased() == "true" ? .protected : .ready
@@ -487,7 +517,7 @@ final class NativeMirrorDevice: @unchecked Sendable {
             try checkGeneration(ticket)
             try verifySingleUSB()
             if let bridge { inspectTools(for: bridge, ticket: ticket) }
-            guard try privacyState() == .ready else { throw Failure.videoUnavailable }
+            guard try startupPrivacy() == .ready else { throw Failure.videoUnavailable }
             try checkGeneration(ticket)
         }
         func startSDK() throws -> Bool {

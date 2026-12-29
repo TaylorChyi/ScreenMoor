@@ -112,6 +112,7 @@ struct NativeMirrorDeviceTest {
         try hdcScript.write(to: hdc, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: hdc.path)
         let device = try NativeMirrorDevice(serial: "SERIAL123", hdc: hdc, extensionURL: capture)
+        try testFocusBatch(directory, capture: capture)
         let folded = """
         old event: outside 980
         ----- Screen ID: 7 -----
@@ -365,6 +366,48 @@ struct NativeMirrorDeviceTest {
         hanging.cancel()
         precondition(finished.wait(timeout: .now() + 1) == .success)
         hanging.stop()
+    }
+
+    private static func testFocusBatch(_ root: URL, capture: URL) throws {
+        let shell = root.appendingPathComponent("batch-hdc")
+        let fixture = root.appendingPathComponent("windows")
+        let detail = root.appendingPathComponent("window")
+        let counter = root.appendingPathComponent("trips")
+        // Exercise the actual shell fragment, including ID parsing. Only
+        // the device's hidumper is a fixture. A second trip fails the test.
+        let script = """
+        #!/bin/sh
+        printf x >> '\(counter.path)'
+        hidumper() {
+            case "$4" in
+                '-a') cat '\(fixture.path)' ;;
+                '-w 17') cat '\(detail.path)' ;;
+                *) exit 2 ;;
+            esac
+        }
+        \(NativeMirrorDevice.startupFocusQuery)
+        """
+        try script.write(to: shell, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: shell.path)
+        let device = try NativeMirrorDevice(serial: "SERIAL123", hdc: shell, extensionURL: capture)
+        let focus = "Focus window: 17\ncom.demo 1 2 17 4 5 6 7"
+        let valid = "WinId: 17\nisPrivacyMode: false"
+        let examples: [(String, String, NativeMirrorDevice.PrivacyState)] = [
+            (focus, valid, .ready), (focus, "WinId: 17\nisPrivacyMode: true", .protected),
+            (focus, "WinId: 18\nisPrivacyMode: false", .unknown),
+            (focus, valid + "\nisPrivacyMode: true", .unknown),
+            (focus + "\nFocus window: 18", valid, .unknown),
+            (focus.replacingOccurrences(of: "demo", with: "keyguard"), valid, .locked),
+            (focus.replacingOccurrences(of: "demo", with: "wechat"), valid, .protected)
+        ]
+        for (rows, flags, expected) in examples {
+            try Data(rows.utf8).write(to: fixture)
+            try Data(flags.utf8).write(to: detail)
+            let state = try device.startupPrivacy()
+            precondition(state == expected)
+        }
+        let trips = try Data(contentsOf: counter).count
+        precondition(trips == examples.count)
     }
 
     private static func testSDKSelection(hdc: URL, capture: URL, missing: URL) throws {

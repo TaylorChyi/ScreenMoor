@@ -22,6 +22,7 @@ class SourceExportTest(unittest.TestCase):
             "src/main/swift/NativeMirrorControl.swift", "src/test/swift/NativeMirrorFallbackTest.swift",
             "src/test/swift/NativeMirrorControlTest.swift", "scripts/build-capture.sh",
             "src/sdk/ScreenMoorSDK.java", "src/test/sdk/ScreenMoorSDKTest.java", "scripts/build-mirror-sdk.sh",
+            "src/sdk/ScreenMoorStream.java", "src/test/sdk/ScreenMoorStreamTest.java",
             "src/main/swift/NativeMirrorSDK.swift", "src/test/swift/NativeMirrorSDKTest.swift",
             "scripts/HelpCapture.swift", "scripts/RoundDemo.swift",
             "src/main/swift/BackendMCP.swift", "src/test/swift/BackendFilesTest.swift",

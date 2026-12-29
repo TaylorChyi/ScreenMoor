@@ -75,6 +75,7 @@ def audit(app):
             require(item.is_file() and not item.is_symlink() and os.access(item, os.X_OK),
                     "Missing mirror launcher")
         require((classes / "ScreenMoorSDK.class").is_file() and
+                (classes / "ScreenMoorStream.class").is_file() and
                 (runtime / "lib/server/libjvm.dylib").is_file(), "Missing mirror runtime")
         require(vendor.is_file() and not vendor.is_symlink() and
                 hashlib.sha256(vendor.read_bytes()).hexdigest() ==
@@ -93,7 +94,7 @@ def audit(app):
             if name.endswith(".jar"):
                 require(path in (vendor, runtime / "lib/jrt-fs.jar"), f"Unexpected archive: {relative}")
             elif name.endswith(".class"):
-                require(path.parent == classes and (path.name == "ScreenMoorSDK.class" or
+                require(path.parent == classes and (path.name in ("ScreenMoorSDK.class", "ScreenMoorStream.class") or
                         path.name.startswith("ScreenMoorSDK$")), f"Unexpected class: {relative}")
             else:
                 require(path == sdk / "bin/ScreenMoorSDK" or

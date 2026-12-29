@@ -267,6 +267,7 @@ final class BackendMCP {
             let activity = raw.data(using: .utf8).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
             let model = targets.count == 1 ? try device.identity(serial: targets[0]).name : ""
             return ["activity": activity, "usbCount": targets.count, "model": model,
+                    "usbLink": BackendUSB.linkStatus(authorized: targets.count),
                     "mirror": try BackendSocket.request("status"),
                     "photos": try BackendSocket.request("sync"), "exchange": exchange.path] as [String: Any]
         }

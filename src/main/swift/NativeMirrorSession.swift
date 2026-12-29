@@ -439,7 +439,9 @@ final class NativeMirrorSession {
                         self.readyTicket = ticket
                         // Static screens can outlast the encoder's acknowledgement.
                         // Stop requesting as soon as AVC actually decodes.
-                        for delay in [0.3, 0.9, 1.8, 3.2] {
+                        // Leave room for the 400 ms IDR deadline and request
+                        // again just after the 1.5 s first-packet retry.
+                        for delay in [0.45, 0.95, 1.65, 2.25, 3.25] {
                             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
                                 guard let self, !self.closed, self.generation == ticket,
                                       self.state == "connecting" || self.waitingForEncoder else { return }

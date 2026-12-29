@@ -688,9 +688,13 @@ struct WorkspaceView: View {
         }
     }
     private var waitingForUSB: Bool { !phone.online && !model.failed && !phone.multiple }
+    private var hasCableOnly: Bool { !phone.online && !phone.multiple && model.usbFileMode.withoutDebug }
+    private var inspectionFailed: Bool { !phone.online && model.usbFileMode == .inspectionFailed }
 
     private var connection: String {
         if phone.multiple { return ui("请只连接一台手机", "Connect only one phone") }
+        if hasCableOnly { return ui("USB 已连接，调试接口未就绪", "USB connected, debugging unavailable") }
+        if inspectionFailed { return ui("无法读取 USB 状态", "USB status unavailable") }
         if model.failed { return ui("连接服务不可用", "Connection service unavailable") }
         if model.detecting { return ui("等待 USB 调试授权", "Waiting for USB debugging permission") }
         return phone.online ? ui("USB 已连接", "USB connected") : ui("USB 未连接", "USB disconnected")
@@ -1239,11 +1243,20 @@ struct WorkspaceView: View {
 
     private var connectionGuide: some View {
         DisconnectedGuide(ink: ink, title: connection, hint: connectionHint,
-                          unplugged: waitingForUSB && !model.detecting, retry: model.retry)
+                          unplugged: waitingForUSB && !model.detecting && !hasCableOnly && !inspectionFailed,
+                          hasCableOnly: hasCableOnly, retry: model.retry)
     }
 
     private var connectionHint: String {
         if phone.multiple { return ui("请断开其他手机，只保留要使用的这一台。", "Disconnect the other phones and keep the one you want to use connected.") }
+        if hasCableOnly {
+            let reason = model.usbFileMode == .mtpOnly
+                ? ui("当前只检测到文件传输（MTP）。", "Only file transfer (MTP) is available. ")
+                : ui("暂未检测到手机的调试接口（HDC）。", "The phone’s debugging interface (HDC) is unavailable. ")
+            return reason + ui("请解锁手机，在开发者选项中重新开启 USB 调试，并按提示允许这台 Mac。",
+                                "Unlock your phone, turn USB debugging off and on in Developer options, then allow this Mac if prompted.")
+        }
+        if inspectionFailed { return ui("请稍后重新检测 USB 设备。", "Try checking USB devices again in a moment.") }
         if model.failed { return ui("请检查数据线，然后重新连接。", "Check the USB cable and reconnect.") }
         if model.detecting { return ui("解锁手机，允许这台 Mac 进行 USB 调试。", "Unlock your phone and allow USB debugging on this Mac.") }
         return ui("用数据线连接手机，在开发者选项中打开 USB 调试。", "Connect your phone with a USB cable and enable USB debugging in Developer options.")
@@ -1295,6 +1308,7 @@ private struct DisconnectedGuide: View {
     let hint: String
     @Environment(\.workspaceMotionActive) private var motionActive
     let unplugged: Bool
+    let hasCableOnly: Bool
     let retry: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovering = false
@@ -1304,7 +1318,11 @@ private struct DisconnectedGuide: View {
     var body: some View {
         VStack(spacing: 0) {
             Group {
-                if motionActive && !reduceMotion {
+                if hasCableOnly {
+                    Image(systemName: "cable.connector")
+                        .font(.system(size: 46, weight: .medium))
+                        .foregroundStyle(ink.blue)
+                } else if motionActive && !reduceMotion {
                     TimelineView(.animation(minimumInterval: 1.0 / 20)) { tick in
                         connectors(at: tick.date.timeIntervalSinceReferenceDate)
                     }
@@ -1324,7 +1342,8 @@ private struct DisconnectedGuide: View {
                 checked = false
                 retry()
             } label: {
-                Label(checking ? ui("正在检测", "Checking") : ui("重新连接", "Reconnect"),
+                Label(checking ? ui("正在检测", "Checking") :
+                        (hasCableOnly ? ui("重新检测", "Check again") : ui("重新连接", "Reconnect")),
                       systemImage: "arrow.clockwise")
             }
             .buttonStyle(WorkspaceAction(primary: true)).disabled(checking).padding(.top, 22)

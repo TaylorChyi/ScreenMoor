@@ -421,6 +421,11 @@ enum DesktopTest {
         precondition(USBFileMode.identify(["HDC Interface"]) == .other)
         precondition(USBFileMode.identify(["PTP", "HDC Interface"]) == .other)
         precondition(USBFileMode.identify(["HDC Interface", "MTP"]) == .fileTransfer)
+        let mtp = USBFileMode.withoutHDC(product: "HDC Device", mode: .identify(["MTP"]))
+        precondition(mtp == .mtpOnly && mtp.withoutDebug)
+        precondition(USBFileMode.withoutHDC(product: "HDC Device", mode: .unknown) == .missingDebug)
+        precondition(USBFileMode.withoutHDC(product: "Headset", mode: .unknown) == .unknown)
+        precondition(!USBFileMode.fileTransfer.withoutDebug && !USBFileMode.inspectionFailed.withoutDebug)
 
         let model = DesktopModel()
         model.usbFileMode = .other

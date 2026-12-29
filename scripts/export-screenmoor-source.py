@@ -24,6 +24,7 @@ REQUIRED = {
     "src/capture/ScreenMoorCapture.c", "src/test/capture/ScreenMoorCaptureTest.c",
     "scripts/build-capture.sh", "scripts/check-backend-package.py",
     "scripts/build-mirror-sdk.sh", "src/sdk/ScreenMoorSDK.java", "src/test/sdk/ScreenMoorSDKTest.java",
+    "src/sdk/ScreenMoorStream.java", "src/test/sdk/ScreenMoorStreamTest.java",
     *(f"src/main/swift/Backend{part}.swift" for part in
       ("Core", "Types", "Channel", "Workspace", "Jobs", "Mirror", "Socket", "MCP",
        "Device", "Metrics", "Files", "Transfers", "MTP", "Gallery", "Photos")),

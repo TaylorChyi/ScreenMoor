@@ -182,6 +182,10 @@ expected=aec675b7bc0cf2594cea3b02756d07d6199622a18dc4cfdbdab8f9446863064e
     echo 'Local hosScrcpy JAR does not match the reviewed version' >&2
     exit 2
 }
+# Only the optional build can link against the SDK's gRPC classes.
+"$javac" -proc:none -cp "$vendor" -d "$stage/classes" src/sdk/ScreenMoorStream.java
+"$javac" -proc:none -cp "$stage/classes:$vendor" -d "$stage/tests" src/test/sdk/ScreenMoorStreamTest.java
+"$java" -Djava.awt.headless=true -cp "$stage/classes:$stage/tests:$vendor" screenmoor.sdk.ScreenMoorStreamTest
 output="${2:-$PWD/target/mirror-sdk}"
 [[ ! -e "$output" ]] || { echo "Build output already exists: $output" >&2; exit 2; }
 modules="$("$jdeps" --ignore-missing-deps --print-module-deps "$vendor")"
