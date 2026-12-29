@@ -64,6 +64,14 @@ final class MirrorSurface: NSView, @preconcurrency NSTextInputClient {
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
 
+    // An automatically opened mirror is deliberately inactive. Let its first
+    // click start the same touch or drag as subsequent clicks on live video.
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        guard let event, event.type == .leftMouseDown, !blocked, !isHiddenOrHasHiddenAncestor,
+              imageLayer.contents != nil else { return false }
+        return normalized(point(event)) != nil
+    }
+
     override func resignFirstResponder() -> Bool {
         cancelInput()
         return super.resignFirstResponder()

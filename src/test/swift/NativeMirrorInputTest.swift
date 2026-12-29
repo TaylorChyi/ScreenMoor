@@ -28,6 +28,16 @@ struct NativeMirrorInputTest {
                                timestamp: 0, windowNumber: 0, context: nil, eventNumber: 1,
                                clickCount: 1, pressure: 1)!
         }
+        let first = mouse(.leftMouseDown, 120, 120)
+        precondition(surface.acceptsFirstMouse(for: first), "the initial press must reach live video")
+        precondition(!surface.acceptsFirstMouse(for: mouse(.leftMouseDown, 20, 120)), "ignore letterboxing")
+        precondition(!surface.acceptsFirstMouse(for: mouse(.rightMouseDown, 120, 120)))
+        surface.blocked = true
+        precondition(!surface.acceptsFirstMouse(for: first))
+        surface.blocked = false
+        surface.discardFrame()
+        precondition(!surface.acceptsFirstMouse(for: first), "discarded frames must not be interactive")
+        surface.present(image)
         surface.mouseDown(with: mouse(.leftMouseDown, 120, 120))
         surface.mouseDragged(with: mouse(.leftMouseDragged, 140, 140))
         surface.mouseUp(with: mouse(.leftMouseUp, 140, 140))

@@ -222,6 +222,11 @@ struct NativeMirrorWindowTest {
             precondition(mirror.chromePanels.first!.frame.minX > window.frame.maxX)
             let buttons = descendants(of: mirror.chromePanels.first!.contentView!).compactMap { $0 as? NSButton }
             let home = buttons.first { $0.identifier?.rawValue == "home" }!
+            let press = NSEvent.mouseEvent(with: .leftMouseDown, location: CGPoint(x: b.midX, y: b.midY),
+                                           modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                                           eventNumber: 1, clickCount: 1, pressure: 1)!
+            precondition(!window.isKeyWindow && mirror.surface.acceptsFirstMouse(for: press))
+            precondition(home.acceptsFirstMouse(for: press), "Home must work without activating the panel")
             actions.removeAll()
             _ = home.sendAction(home.action!, to: home.target)
             precondition(actions == ["home"], "toolbar dispatch must still target the mirror")
@@ -237,13 +242,25 @@ struct NativeMirrorWindowTest {
             }
             for _ in 0..<100 { mirror.hover(at: right); mirror.hover(at: top) }
             precondition(visible() == ["title"] && window.childWindows?.isEmpty != false)
-            mirror.pointerExited()
-            mirror.enterAccessory()
+            let bar = mirror.chromePanels[0].contentView!
+            func crossing(_ kind: NSEvent.EventType) -> NSEvent {
+                NSEvent.enterExitEvent(with: kind, location: .zero, modifierFlags: [], timestamp: 0,
+                                       windowNumber: 0, context: nil, eventNumber: 1, trackingNumber: 0, userData: nil)!
+            }
+            root.mouseExited(with: crossing(.mouseExited))
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.06))
+            bar.mouseEntered(with: crossing(.mouseEntered))
             RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.5))
             precondition(visible() == ["title"], "crossing into a panel cancels the pending hide")
-            mirror.hover(at: CGPoint(x: b.midX, y: b.midY))
+            bar.mouseExited(with: crossing(.mouseExited))
             RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.5))
             precondition(visible().isEmpty, "leaving the edge hides the last panel")
+            mirror.hover(at: right)
+            root.mouseMoved(with: NSEvent.mouseEvent(with: .mouseMoved, location: press.locationInWindow,
+                                                     modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                                                     eventNumber: 2, clickCount: 0, pressure: 0)!)
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.5))
+            precondition(visible().isEmpty, "moving to the middle hides the toolbar")
         }
         let other = NSRect(x: -1440, y: 120, width: 1440, height: 900)
         let edge = NSRect(x: -320, y: 200, width: 320, height: 620)
