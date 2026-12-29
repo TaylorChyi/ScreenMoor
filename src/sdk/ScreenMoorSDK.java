@@ -12,6 +12,9 @@ import java.io.PrintStream;
 import java.lang.classfile.ClassFile;
 import java.lang.classfile.ClassHierarchyResolver;
 import java.lang.classfile.ClassTransform;
+import java.lang.classfile.CodeBuilder;
+import java.lang.classfile.CodeElement;
+import java.lang.classfile.CodeTransform;
 import java.lang.classfile.instruction.ConstantInstruction;
 import java.lang.classfile.instruction.InvokeInstruction;
 import java.lang.constant.ClassDesc;
@@ -262,7 +265,22 @@ public final class ScreenMoorSDK {
                     ClassHierarchyResolver.ofResourceParsing(this)));
             ClassDesc service = ClassDesc.of(API + "b");
             ClassDesc stream = ClassDesc.of("screenmoor.sdk.ScreenMoorStream");
-            int[] edits = new int[4];
+            int[] edits = new int[5];
+            // Resolve the same per-open read-only probes as the connector
+            // without launching a new shell for each metadata lookup.
+            var metadata = ClassTransform.transformingMethodBodies(
+                    m -> m.methodName().equalsString("executeShellCommand") &&
+                            m.methodType().equalsString("(Ljava/lang/String;I)Ljava/lang/String;"),
+                    new CodeTransform() {
+                        @Override public void atStart(CodeBuilder code) {
+                            var normal = code.newLabel();
+                            code.aload(1).invokestatic(stream, "probe",
+                                    MethodTypeDesc.of(ConstantDescs.CD_String, ConstantDescs.CD_String))
+                                    .dup().ifnull(normal).areturn().labelBinding(normal).pop();
+                            edits[4]++;
+                        }
+                        @Override public void accept(CodeBuilder code, CodeElement op) { code.with(op); }
+                    });
             var reuse = ClassTransform.transformingMethodBodies(
                     m -> m.methodName().equalsString("l") && m.methodType().equalsString("()V"),
                     (code, op) -> {
@@ -303,7 +321,7 @@ public final class ScreenMoorSDK {
                             edits[3]++;
                         }
                     });
-            byte[] result = files.transformClass(files.parse(bytes), reuse.andThen(overlap).andThen(idr));
+            byte[] result = files.transformClass(files.parse(bytes), reuse.andThen(overlap).andThen(idr).andThen(metadata));
             for (int count : edits) if (count != 1) throw new IllegalArgumentException("unexpected SDK layout");
             return result;
         }
@@ -369,6 +387,9 @@ public final class ScreenMoorSDK {
         }
         if (liveImages) {
             if (!previewStarted || previewFailed) throw new IOException("image stream unavailable");
+            if (shared && loader instanceof SessionLoader session) {
+                Thread.ofPlatform().daemon().name("screenmoor-channel-prep").start(session::prepareTransport);
+            }
             open = true;
             return;
         }
@@ -437,9 +458,6 @@ public final class ScreenMoorSDK {
                 if (!shared || !liveImages || !deliveredImage || upgrading)
                     throw new IOException("invalid upgrade");
                 upgrading = true;
-                if (loader instanceof SessionLoader session) {
-                    Thread.ofPlatform().daemon().name("screenmoor-channel-prep").start(session::prepareTransport);
-                }
                 // Keep reading touch events while the encoder starts.
                 Thread.ofPlatform().daemon().name("screenmoor-encoder").start(() -> {
                     try { startVideo(); }
@@ -512,11 +530,14 @@ public final class ScreenMoorSDK {
     }
 
     private synchronized void video(ByteBuffer encoded) {
-        videoStarted = true;
+        // An empty startup callback has no AVC to decode. Keep the image
+        // channel alive and let the existing first-video deadline apply.
+        if (!videoStarted && encoded != null && !encoded.hasRemaining()) return;
         if (encoded == null || encoded.remaining() < 1 || encoded.remaining() > MAX_VIDEO_PACKET) {
             error();
             return;
         }
+        videoStarted = true;
         byte[] bytes = new byte[encoded.remaining()];
         encoded.duplicate().get(bytes);
         record(1, bytes);

@@ -175,6 +175,9 @@ public final class ScreenMoorSDKTest {
                     log.contains("move:13,35;") && log.contains("up:14,36;") &&
                     log.contains("keyframe;") && log.contains("horizontal;") &&
                     log.contains("vertical;") && log.contains("stop;"), "device API calls");
+            List<Record> delayed = run(open.replace("TEST12345", "EMPTY12345"), jar);
+            expect(delayed.size() == 2 && delayed.get(0).type == 2 && delayed.get(1).type == 1,
+                    "an empty startup payload must not end video or count as a frame");
             System.clearProperty("mirror.test.log");
             run(open.replace("}\n", ",\"scale\":3}\n"), jar);
             expect(System.getProperty("mirror.test.log", "").contains("scale:3;"),
@@ -392,6 +395,7 @@ public final class ScreenMoorSDKTest {
                         }
                         if (config.serial.startsWith("ERROR")) { callback.onException(new Exception()); return; }
                         callback.onReady();
+                        if (config.serial.startsWith("EMPTY")) callback.onData(java.nio.ByteBuffer.allocate(0));
                         callback.onData(java.nio.ByteBuffer.wrap(new byte[]{0, 0, 0, 1, 0x67}));
                         if (imageCallback != null) imageCallback.onData(java.nio.ByteBuffer.wrap(
                                 new byte[]{(byte) 0xff, (byte) 0xd8, (byte) 0xff, 9, (byte) 0xff, (byte) 0xd9}));

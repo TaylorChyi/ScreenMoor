@@ -15,6 +15,9 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
 import java.util.Iterator;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -57,6 +60,37 @@ public final class ScreenMoorStream<Q, R> implements Iterator<R> {
     // not build a channel, dial a port or send a request.
     public static void prepare() {
         if (!closing) ManagedChannelRegistry.getDefaultRegistry();
+    }
+
+    // Only Swift's validated, session-private metadata is eligible. A miss
+    // leaves the actual command and timeout on the original SDK path.
+    public static String probe(String command) {
+        String directory = System.getenv("SCREENMOOR_PORT_DIR");
+        if (directory == null || System.getProperty("screenmoor.sdk.connector") == null) return null;
+        return probe(Path.of(directory), command);
+    }
+
+    static String probe(Path directory, String command) {
+        String name = switch (command) {
+            case "file /system/bin/uitest" -> "tool";
+            case "/system/bin/uitest --version" -> "version";
+            case "cat /data/local/tmp/agent.so | grep -a UITEST_AGENT_LIBRARY" -> "agent";
+            case null, default -> null;
+        };
+        if (name == null || closing || !directory.isAbsolute() ||
+                !Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) return null;
+        Path file = directory.resolve(name);
+        if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) return null;
+        try (var reader = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
+            byte[] data = reader.readNBytes(514);
+            if (data.length < 2 || data.length > 513 || data[data.length - 1] != '\n') return null;
+            for (int i = 0; i < data.length - 1; i++) if (data[i] < 32 || data[i] > 126) return null;
+            if (!Files.notExists(directory.resolve("images-ready"), LinkOption.NOFOLLOW_LINKS) ||
+                    !Files.notExists(directory.resolve("changed"), LinkOption.NOFOLLOW_LINKS)) return null;
+            return new String(data, 0, data.length - 1, StandardCharsets.US_ASCII);
+        } catch (IOException unavailable) {
+            return null;
+        }
     }
 
     public static CallOptions idr(CallOptions options) {

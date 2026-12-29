@@ -28,7 +28,11 @@ struct NativeMirrorDeviceTest {
             if [ -f reset ]; then echo ABSENT; exit 0; fi
             if [ "$test" = changed ] && [ -e checked ]; then echo ABSENT; exit 0; fi
             : > checked
-            echo '\(report)' ;;
+            case "$test" in
+              idle*) echo '\(report)' | grep -v ' 1 3 1234 ' ;;
+              invalid) echo UNKNOWN ;;
+              *) echo '\(report)' ;;
+            esac ;;
           *) exit 1 ;;
         esac
         """.write(to: hdc, atomically: true, encoding: .utf8)
@@ -37,13 +41,22 @@ struct NativeMirrorDeviceTest {
                                             sdkURL: dir, cacheDirectory: dir)
         let receipt = dir.appendingPathComponent("ScreenMoor-UiTest-v1")
         let ticket = device.commandTicket
-        for scenario in ["foreign", "forward", "cover", "busy", "changed", "cancel", "owned"] {
+        let idle = MirrorDaemon(report.replacingOccurrences(of: "0: 00000001 0 0 1 3 1234 @uitest_socket\n", with: ""))!
+        let scenarios: [(String, NativeMirrorDevice.Recovery)] = [
+            ("foreign", .unowned), ("forward", .busy), ("cover", .busy), ("busy", .busy),
+            ("changed", .changed), ("cancel", .unavailable), ("invalid", .unknownDaemon),
+            ("idle", .idle(idle)), ("idleBusy", .busy), ("idleAgain", .reset), ("owned", .reset)
+        ]
+        for (scenario, expected) in scenarios {
             try scenario.write(to: mode, atomically: true, encoding: .utf8)
             try? fm.removeItem(at: dir.appendingPathComponent("checked"))
+            try? fm.removeItem(at: dir.appendingPathComponent("reset"))
             try MirrorDaemon(report)!.receipt(for: scenario == "foreign" ? "OTHER" : "SERIAL123").write(to: receipt)
-            device.recoverSDK(stalled: true, ticket: scenario == "cancel" ? ticket + 1 : ticket,
-                              hostIdle: { scenario != "busy" })
-            precondition(fm.fileExists(atPath: dir.appendingPathComponent("reset").path) == (scenario == "owned"), scenario)
+            let result = device.recoverSDK(stalled: true, ticket: scenario == "cancel" ? ticket + 1 : ticket,
+                previousIdle: ["idleBusy", "idleAgain"].contains(scenario) ? idle : nil,
+                hostIdle: { scenario != "busy" && scenario != "idleBusy" })
+            precondition(result == expected, scenario)
+            precondition(fm.fileExists(atPath: dir.appendingPathComponent("reset").path) == (expected == .reset), scenario)
         }
     }
 
@@ -416,8 +429,8 @@ struct NativeMirrorDeviceTest {
         let fixture = root.appendingPathComponent("windows")
         let detail = root.appendingPathComponent("window")
         let counter = root.appendingPathComponent("trips")
-        // Exercise the actual shell fragment, including ID parsing. Only
-        // the device's hidumper is a fixture. A second trip fails the test.
+        // Run the generated command with fixture-only windows. The first
+        // query needs two trips. Rechecking a stable focus needs one.
         let script = """
         #!/bin/sh
         printf x >> '\(counter.path)'
@@ -425,10 +438,11 @@ struct NativeMirrorDeviceTest {
             case "$4" in
                 '-a') cat '\(fixture.path)' ;;
                 '-w 17') cat '\(detail.path)' ;;
+                '-w 18') printf 'WinId: 18\\nisPrivacyMode: true\\n' ;;
                 *) exit 2 ;;
             esac
         }
-        \(NativeMirrorDevice.startupFocusQuery)
+        eval "$4"
         """
         try script.write(to: shell, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: shell.path)
@@ -441,7 +455,8 @@ struct NativeMirrorDeviceTest {
             (focus, valid + "\nisPrivacyMode: true", .unknown),
             (focus + "\nFocus window: 18", valid, .unknown),
             (focus.replacingOccurrences(of: "demo", with: "keyguard"), valid, .locked),
-            (focus.replacingOccurrences(of: "demo", with: "wechat"), valid, .protected)
+            (focus.replacingOccurrences(of: "demo", with: "wechat"), valid, .protected),
+            (focus.replacingOccurrences(of: "17", with: "18"), valid, .protected)
         ]
         for (rows, flags, expected) in examples {
             try Data(rows.utf8).write(to: fixture)
@@ -450,7 +465,7 @@ struct NativeMirrorDeviceTest {
             precondition(state == expected)
         }
         let trips = try Data(contentsOf: counter).count
-        precondition(trips == examples.count)
+        precondition(trips == examples.count + 2)
     }
 
     private static func testSDKSelection(hdc: URL, capture: URL, missing: URL) throws {

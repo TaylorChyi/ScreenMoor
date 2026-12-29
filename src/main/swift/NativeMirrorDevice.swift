@@ -46,6 +46,7 @@ final class NativeMirrorDevice: @unchecked Sendable {
         let verifiedFocus: Double
     }
     private var startup: Startup?
+    private var focusHint: String?
     private var openingDisplay: StartupPanel?
     private var transport: NativeMirrorTransport?
     private var sdk: MirrorSDKStream?
@@ -202,7 +203,7 @@ final class NativeMirrorDevice: @unchecked Sendable {
         DispatchQueue.global(qos: .userInitiated).async { [self, weak bridge] in
             guard generation() == ticket,
                   let info = try? run(["-t", serial, "shell", NativeMirrorSDK.inspectTools],
-                                      timeout: 1.5, limit: 1024, generation: ticket),
+                                      timeout: 2, limit: 1024, generation: ticket),
                   generation() == ticket else { return }
             bridge?.supplyToolInfo(String(decoding: info, as: UTF8.self))
         }
@@ -213,7 +214,7 @@ final class NativeMirrorDevice: @unchecked Sendable {
     private func rememberLaunch(_ tick: UInt64, ticket: Int) {
         DispatchQueue.global(qos: .utility).async { [self] in
             guard generation() == ticket,
-                  let report = try? shell(MirrorDaemon.inspect, timeout: 1),
+                  let report = try? shell(MirrorDaemon.inspect, timeout: 2),
                   let daemon = MirrorDaemon(report), daemon.birth >= tick, daemon.birth - tick <= 500,
                   generation() == ticket else { return }
             try? daemon.receipt(for: serial).write(to: daemonReceipt, options: .atomic)
@@ -221,7 +222,7 @@ final class NativeMirrorDevice: @unchecked Sendable {
     }
 
     private func noForwards(_ ticket: Int) throws -> Bool {
-        let data = try run(["fport", "ls"], timeout: 1, limit: 4096, generation: ticket)
+        let data = try run(["fport", "ls"], timeout: 2, limit: 4096, generation: ticket)
         return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) == "[Empty]"
     }
 
@@ -238,38 +239,59 @@ final class NativeMirrorDevice: @unchecked Sendable {
         return check.terminationReason == .exit && check.terminationStatus == 1
     }
 
+    private func owns(_ daemon: MirrorDaemon) -> Bool {
+        guard let stamp = try? daemonReceipt.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]),
+              stamp.fileSize == 32, let date = stamp.contentModificationDate,
+              (0...86400).contains(-date.timeIntervalSinceNow) else { return false }
+        return (try? Data(contentsOf: daemonReceipt)) == daemon.receipt(for: serial)
+    }
+
     // Called on the capture queue only after the failed bridge and its forwards
     // have been retired. Reuse a healthy service. An uncertain owner, another
     // client, an unstable socket set or a cancelled window vetoes a reset.
-    func recoverSDK(stalled: Bool, ticket: Int, hostIdle: () -> Bool = NativeMirrorDevice.hostIdle) {
+    enum Recovery: Equatable {
+        case retry, idle(MirrorDaemon), reset, busy, unknownDaemon, unowned, changed, unavailable
+    }
+
+    @discardableResult
+    func recoverSDK(stalled: Bool, ticket: Int, previousIdle: MirrorDaemon? = nil,
+                    hostIdle: () -> Bool = NativeMirrorDevice.hostIdle) -> Recovery {
         do {
+            var outcome = Recovery.retry
             try checkGeneration(ticket)
             if stalled {
                 try verifySingleUSB()
-                guard try startupPrivacy() == .ready, try noForwards(ticket) else { return }
-                let report = try shell(MirrorDaemon.inspect, timeout: 1)
+                guard try startupPrivacy() == .ready, try noForwards(ticket) else { return .busy }
+                let report = try shell(MirrorDaemon.inspect, timeout: 2)
                 let observed = MirrorDaemon(report)
-                guard report == "ABSENT" || observed != nil else { return }
-                if let daemon = observed, !daemon.peers.isEmpty {
-                    guard let command = daemon.resetCommand(), hostIdle(),
-                          let stamp = try? daemonReceipt.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]),
-                          stamp.fileSize == 32, let date = stamp.contentModificationDate,
-                          (0...86400).contains(-date.timeIntervalSinceNow),
-                          try Data(contentsOf: daemonReceipt) == daemon.receipt(for: serial) else { return }
-                    usleep(180_000)
-                    try checkGeneration(ticket)
-                    guard try MirrorDaemon(shell(MirrorDaemon.inspect, timeout: 1)) == daemon else { return }
-                    try verifySingleUSB()
-                    guard try startupPrivacy() == .ready, try noForwards(ticket), hostIdle() else { return }
-                    let reset = try run(["-t", serial, "shell", command], timeout: 1, limit: 512, generation: ticket)
-                    guard String(decoding: reset, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) == "RESET" else { return }
-                    usleep(100_000)
-                    guard try shell(MirrorDaemon.inspect, timeout: 1) == "ABSENT" else { return }
+                guard report == "ABSENT" || observed != nil else { return .unknownDaemon }
+                if let daemon = observed {
+                    // A server can accept the connections but leave no peers
+                    // after client teardown. Give it a fresh connection first.
+                    // Only two consecutive silent, forwarded attempts against
+                    // this exact idle instance may trigger the extra reset.
+                    if daemon.idle && previousIdle == nil {
+                        if owns(daemon) { outcome = .idle(daemon) }
+                    } else {
+                        guard let command = daemon.resetCommand(after: previousIdle), hostIdle() else { return .busy }
+                        guard owns(daemon) else { return .unowned }
+                        usleep(180_000)
+                        try checkGeneration(ticket)
+                        guard try MirrorDaemon(shell(MirrorDaemon.inspect, timeout: 2)) == daemon else { return .changed }
+                        try verifySingleUSB()
+                        guard try startupPrivacy() == .ready, try noForwards(ticket), hostIdle() else { return .busy }
+                        let reset = try run(["-t", serial, "shell", command], timeout: 2, limit: 512, generation: ticket)
+                        guard String(decoding: reset, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) == "RESET" else { return .changed }
+                        usleep(100_000)
+                        guard try shell(MirrorDaemon.inspect, timeout: 2) == "ABSENT" else { return .changed }
+                        outcome = .reset
+                    }
                 }
             }
             try checkGeneration(ticket)
             lock.withLock { sdkFailed = false }
-        } catch { /* Keep the normal provider fallback on failed verification. */ }
+            return outcome
+        } catch { return .unavailable }
     }
 
     var commandTicket: Int { generation() }
@@ -413,39 +435,32 @@ final class NativeMirrorDevice: @unchecked Sendable {
         return first
     }
 
-    // One HDC round trip for two live WMS queries. Pass only a numeric ID
-    // to the second command. Swift still validates the focus row, unique ID
-    // and privacy bit. Never reuse a result across attempts or upgrades.
-    static let startupFocusQuery = #"""
-    w=$(hidumper -s WindowManagerService -a '-a') || exit 1
-    printf '%s\n' "$w"
-    id=$(printf '%s\n' "$w" | sed -n 's/^[[:space:]]*Focus window:[[:space:]]*\([0-9][0-9]*\)[[:space:]]*$/\1/p')
-    case "$id" in ''|*[!0-9]*) exit 0 ;; esac
-    printf '%s\n' 'SCREENMOOR_WINDOW_DETAIL'
-    hidumper -s WindowManagerService -a "-w $id" | sed -n '/^[[:space:]]*WinId:/p; /^[[:space:]]*isPrivacyMode:/p'
-    """#
-
+    // Some phones return only a service banner when hidumper writes into
+    // a pipe or command substitution. Keep both dumps on the HDC terminal.
+    // A previous ID is only a query hint, never a cached privacy decision.
     func startupPrivacy() throws -> PrivacyState {
+        let listing = "hidumper -s WindowManagerService -a '-a'"
+        guard let hint = lock.withLock({ focusHint }) else {
+            return try privacyState(dump: shell(listing, timeout: 4))
+        }
+        let command = listing + " && printf '\\nSCREENMOOR_WINDOW_DETAIL\\n' && " +
+            "hidumper -s WindowManagerService -a '-w \(hint)'"
         let result: String
-        do { result = try shell(Self.startupFocusQuery, timeout: 4) }
-        catch Failure.commandFailed { return try privacyState() }
+        do { result = try shell(command, timeout: 4) }
+        catch Failure.commandFailed { return try privacyState(dump: shell(listing, timeout: 4)) }
         let parts = result.components(separatedBy: "\nSCREENMOOR_WINDOW_DETAIL\n")
         guard parts.count <= 2 else { return .unknown }
-        if parts.count == 2 {
-            return try privacyState(dump: parts[0], detail: parts[1])
-        }
-        // Older HDC shells may not support the compound command. A usable
-        // focus listing can still be checked by a separate detail query.
-        if result.contains("Focus window:") { return try privacyState(dump: result) }
-        return try privacyState()
+        guard parts.count == 2 else { return try privacyState(dump: shell(listing, timeout: 4)) }
+        let same = Self.uniqueMatch("Focus window:\\s*([0-9]+)", in: parts[0]) == hint
+        return try privacyState(dump: parts[0], detail: same ? parts[1] : nil)
     }
 
-    func privacyState() throws -> PrivacyState {
-        try privacyState(dump: shell("hidumper -s WindowManagerService -a '-a'", timeout: 4))
-    }
+    func privacyState() throws -> PrivacyState { try startupPrivacy() }
 
     private func privacyState(dump: String, detail supplied: String? = nil) throws -> PrivacyState {
-        guard let id = Self.uniqueMatch("Focus window:\\s*(\\d+)", in: dump) else { return .unknown }
+        guard let id = Self.uniqueMatch("Focus window:\\s*([0-9]+)", in: dump),
+              UInt64(id) != nil else { return .unknown }
+        lock.withLock { focusHint = id }
         let row = dump.split(separator: "\n").map(String.init).first { line in
             let words = line.split(whereSeparator: \.isWhitespace)
             return words.count > 7 && words[3] == id
@@ -608,8 +623,10 @@ final class NativeMirrorDevice: @unchecked Sendable {
             do {
                 try bridge.open(scale: panel?.encoderScale ?? 1, onImages: onPreview,
                     verifyUpgrade: {
-                        try authoriseCapture(for: $0)
+                        // Record the listener before the encoder adds another UiTest
+                        // process. This read-only query overlaps upgrade verification.
                         if let tick = bridge.takeLaunchStart() { rememberLaunch(tick, ticket: ticket) }
+                        try authoriseCapture(for: $0)
                     }, onPacket: onPacket, onReady: onReady,
                     onError: { [weak self, weak bridge] error in
                         guard let self, let bridge, self.generation() == ticket else { return }

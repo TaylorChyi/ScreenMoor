@@ -14,6 +14,15 @@ struct NativeMirrorSDKTest {
         let report = listener + orphan + "END"
         let stale = MirrorDaemon(report)!
         precondition(stale.orphaned && stale.resetCommand()!.contains("kill -9 123 "))
+        precondition(MirrorDaemon.inspect.contains("TracerPid:") && stale.resetCommand()!.contains("TracerPid:"))
+        let idle = MirrorDaemon(listener + "END")!
+        precondition(idle.idle && idle.resetCommand(after: idle) != nil)
+        precondition(idle.resetCommand(after: stale) == nil)
+        precondition(stale.resetCommand(after: idle) == nil)
+        let changed = MirrorDaemon(listener.replacingOccurrences(of: "678", with: "679") + "END")!
+        precondition(changed.resetCommand(after: idle) == nil)
+        let running = MirrorDaemon(listener.replacingOccurrences(of: "shell S", with: "shell R") + "END")!
+        precondition(running.resetCommand(after: running) == nil)
         let receipt = stale.receipt(for: "TEST")
         precondition(receipt == MirrorDaemon(listener + "END")!.receipt(for: "TEST"))
         precondition(receipt != stale.receipt(for: "OTHER"))
@@ -23,9 +32,11 @@ struct NativeMirrorSDKTest {
         }
         for peers in ["", active, active + orphan] {
             precondition(MirrorDaemon(listener + peers + "END")!.resetCommand() == nil)
+            if !peers.isEmpty { precondition(MirrorDaemon(listener + peers + "END")!.resetCommand(after: idle) == nil) }
         }
         for invalid in [listener + orphan, listener + orphan + orphan + "END",
                         report.replacingOccurrences(of: "shell", with: "root"),
+                        report.replacingOccurrences(of: "shell S", with: "shell T"),
                         report.replacingOccurrences(of: "singleness", with: "singleness --extension-name another"),
                         report.replacingOccurrences(of: "1234 ", with: "678 ")] {
             precondition(MirrorDaemon(invalid) == nil)

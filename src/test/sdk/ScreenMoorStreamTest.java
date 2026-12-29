@@ -8,6 +8,7 @@ import io.grpc.Metadata;
 import io.grpc.MethodDescriptor;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
+import java.nio.file.Files;
 import java.util.Iterator;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -86,7 +87,37 @@ public final class ScreenMoorStreamTest {
         check(channel.resets.get() == retries);
     }
 
-    public static void main(String[] args) {
+    private static void checkProbes() throws Exception {
+        var dir = Files.createTempDirectory("screenmoor-probes");
+        var version = dir.resolve("version");
+        var tool = dir.resolve("tool");
+        String query = "/system/bin/uitest --version";
+        try {
+            check(ScreenMoorStream.probe(dir, query) == null);
+            Files.writeString(version, "7.0.0.1\n");
+            check("7.0.0.1".equals(ScreenMoorStream.probe(dir, query)));
+            check(ScreenMoorStream.probe(dir, "pidof uitest") == null);
+            check(ScreenMoorStream.probe(dir, query + " ") == null);
+            Files.createSymbolicLink(tool, version);
+            check(ScreenMoorStream.probe(dir, "file /system/bin/uitest") == null);
+            for (String marker : new String[]{"changed", "images-ready"}) {
+                var path = Files.createFile(dir.resolve(marker));
+                try { check(ScreenMoorStream.probe(dir, query) == null); }
+                finally { Files.delete(path); }
+            }
+            for (String malformed : new String[]{"", "\n", "partial", "a\nb\n", "a".repeat(513) + "\n"}) {
+                Files.writeString(version, malformed);
+                check(ScreenMoorStream.probe(dir, query) == null);
+            }
+        } finally {
+            Files.deleteIfExists(tool);
+            Files.deleteIfExists(version);
+            Files.delete(dir);
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        checkProbes();
         var deadline = ScreenMoorStream.idr(CallOptions.DEFAULT).getDeadline();
         check(deadline != null && deadline.timeRemaining(TimeUnit.MILLISECONDS) <= 400);
         for (Scenario scenario : Scenario.values()) run(scenario);

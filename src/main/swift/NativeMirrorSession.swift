@@ -70,6 +70,26 @@ struct MirrorLifecycle {
     }
 }
 
+// Budget failures by phase. An image service reset must leave room for
+// one failed AVC handoff, even if neither provider has sent video yet.
+struct MirrorStartupRecovery {
+    private(set) var serviceTried = false
+    private(set) var encoderTried = false
+    var previousIdle: MirrorDaemon?
+
+    mutating func begin(stalled: Bool) -> Bool {
+        if stalled {
+            guard !serviceTried || previousIdle != nil else { return false }
+            serviceTried = true
+        } else {
+            guard !encoderTried else { return false }
+            encoderTried = true
+        }
+        previousIdle = nil
+        return true
+    }
+}
+
 // Frame pixels can be downscaled. Only a matching physical panel can supply touch coordinates.
 struct MirrorPanel {
     typealias Size = NativeMirrorDevice.Size
@@ -183,7 +203,7 @@ final class NativeMirrorSession {
     private var readyTicket: Int?
     private var waitingForEncoder = false
     private var recoveringSDK = false
-    private var attemptedRecovery = false
+    private var recovery = MirrorStartupRecovery()
     private let gestures = NativeMirrorGestures()
     private let window: NativeMirrorWindow
     private let emit: ([String: Any]) -> Void
@@ -371,6 +391,7 @@ final class NativeMirrorSession {
         case .wait: break
         case .start: beginStream()
         case .cover(let reason):
+            recovery.previousIdle = nil
             if playback != nil { releaseStream() }
             transition(reason)
         case .keyframe:
@@ -409,13 +430,14 @@ final class NativeMirrorSession {
         let player = NativeMirrorPlayout(onFrame: { [weak self] image, backend, decoded, dropped in
             guard let self, !self.closed, self.generation == ticket else { return }
             self.life.frame(at: self.now)
+            self.recovery.previousIdle = nil
             self.counts = (base.decoded + decoded, base.dropped + dropped)
             let early = backend == "ImageIO-JPEG" && self.device.backendSuffix == "-SDK"
             let upgraded = self.waitingForEncoder && !early
             if !early && (upgraded || self.state != "streaming") {
                 self.device.confirmVideo()
             }
-            if early && !self.waitingForEncoder && !self.attemptedRecovery {
+            if early && !self.waitingForEncoder && !self.recovery.encoderTried {
                 // Repeated JPEG frames reset the normal playback watchdog. Give
                 // the encoder its own deadline, measured from the first image.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
@@ -449,10 +471,7 @@ final class NativeMirrorSession {
         let failed: @Sendable (Bool) -> Void = { [weak self] stalled in
             DispatchQueue.main.async {
                 guard let self, !self.closed, self.generation == ticket else { return }
-                if !self.attemptedRecovery && (stalled || self.waitingForEncoder) {
-                    self.recoverStartup(stalled: stalled)
-                    return
-                }
+                if (stalled || self.waitingForEncoder) && self.recoverStartup(stalled: stalled) { return }
                 let decision = self.life.interrupted(at: self.now)
                 self.apply(decision)
             }
@@ -480,6 +499,15 @@ final class NativeMirrorSession {
                         guard let self, self.readyTicket != ticket, self.generation == ticket,
                               !self.closed, self.state == "connecting" || self.waitingForEncoder else { return }
                         self.readyTicket = ticket
+                        // Allow the last IDR and its reply, but do not wait
+                        // out the full JPEG watchdog after a silent encoder.
+                        if !self.recovery.encoderTried {
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 4.25) { [weak self] in
+                                guard let self, !self.closed, self.generation == ticket,
+                                      self.waitingForEncoder else { return }
+                                self.recoverStartup(stalled: false)
+                            }
+                        }
                         // Static screens can outlast the encoder's acknowledgement.
                         // Stop requesting as soon as AVC actually decodes.
                         // Leave room for the 400 ms IDR deadline and request
@@ -503,9 +531,10 @@ final class NativeMirrorSession {
         }
     }
 
-    private func recoverStartup(stalled: Bool) {
-        guard !closed, !attemptedRecovery else { return }
-        attemptedRecovery = true
+    @discardableResult
+    private func recoverStartup(stalled: Bool) -> Bool {
+        let idle = recovery.previousIdle
+        guard !closed, recovery.begin(stalled: stalled) else { return false }
         recoveringSDK = true
         device.retireInterruptedStream()
         releaseStream()
@@ -514,13 +543,15 @@ final class NativeMirrorSession {
         let ticket = generation
         let commands = device.commandTicket
         capture.async { [weak self, device] in
-            device.recoverSDK(stalled: stalled, ticket: commands)
+            let outcome = device.recoverSDK(stalled: stalled, ticket: commands, previousIdle: idle)
             DispatchQueue.main.async {
                 guard let self, !self.closed, self.generation == ticket else { return }
+                if case .idle(let daemon) = outcome { self.recovery.previousIdle = daemon }
                 self.recoveringSDK = false
                 self.check()
             }
         }
+        return true
     }
 
     private func releaseStream() {

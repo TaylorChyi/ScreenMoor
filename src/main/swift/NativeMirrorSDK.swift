@@ -10,12 +10,14 @@ struct MirrorDaemon: Equatable {
     let listener: UInt64
     let peers: Set<UInt64>
     let orphaned: Bool
+    let idle: Bool
 
     // Filter on the phone. Never bring back other process names or sockets.
     static let inspect = #"""
     p=$(pidof uitest)
     if [ "$?" = 1 ] && [ -z "$p" ]; then echo ABSENT; exit 0; fi
     case "$p" in ''|*[!0-9]*) exit 1;; esac
+    grep -Eq '^TracerPid:[[:space:]]+0[[:space:]]*$' /proc/$p/status || exit 1
     ps -p "$p" -o PID,PPID,USER,STAT,ARGS | tail -1
     cut -d ' ' -f 22 /proc/$p/stat
     grep '@uitest_socket$' /proc/net/unix || exit 1
@@ -49,6 +51,7 @@ struct MirrorDaemon: Equatable {
         self.birth = birth
         self.listener = listener
         self.peers = peers
+        idle = peers.isEmpty && rows[0][3] == "S"
         orphaned = !active && !peers.isEmpty && rows[0][3] == "S"
     }
 
@@ -58,9 +61,14 @@ struct MirrorDaemon: Equatable {
 
     // Match the entire observed socket set again in the signal's shell. Never
     // interpolate untrusted report text or use a process-name-wide signal.
-    func resetCommand() -> String? {
-        guard orphaned else { return nil }
+    func resetCommand(after previousIdle: MirrorDaemon? = nil) -> String? {
+        if let previousIdle {
+            guard idle, previousIdle == self else { return nil }
+        } else if !orphaned { return nil }
         let ids = peers.sorted().map(String.init).joined(separator: "|")
+        let peerCheck = #"""
+        [ "$(echo "$sockets" | grep -Ec ' 00000001 0 0 1 3 (\#(ids)) @uitest_socket$')" -eq \#(peers.count) ] || exit 1
+        """#
         return #"""
         [ "$(pidof uitest)" = "\#(pid)" ] || exit 1
         ps -p \#(pid) -o PPID,USER,STAT,ARGS | grep -Eq '^[[:space:]]*1[[:space:]]+shell[[:space:]]+S[[:space:]]+uitest start-daemon singleness[[:space:]]*$' || exit 1
@@ -71,7 +79,8 @@ struct MirrorDaemon: Equatable {
         sockets=$(grep '@uitest_socket$' /proc/net/unix) || exit 1
         [ "$(echo "$sockets" | wc -l)" -eq \#(peers.count + 1) ] || exit 1
         echo "$sockets" | grep -Eq ' 00000002 0 10000 1 1 \#(listener) @uitest_socket$' || exit 1
-        [ "$(echo "$sockets" | grep -Ec ' 00000001 0 0 1 3 (\#(ids)) @uitest_socket$')" -eq \#(peers.count) ] || exit 1
+        \#(peers.isEmpty ? ":" : peerCheck)
+        grep -Eq '^TracerPid:[[:space:]]+0[[:space:]]*$' /proc/\#(pid)/status || exit 1
         [ "$(cut -d ' ' -f 22 /proc/\#(pid)/stat)" = "\#(birth)" ] && kill -9 \#(pid) && echo RESET
         """#
     }
