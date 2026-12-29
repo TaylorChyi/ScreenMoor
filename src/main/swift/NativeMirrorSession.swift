@@ -182,6 +182,8 @@ final class NativeMirrorSession {
     private var typing: MirrorTypingBatch?
     private var readyTicket: Int?
     private var waitingForEncoder = false
+    private var recoveringSDK = false
+    private var attemptedRecovery = false
     private let gestures = NativeMirrorGestures()
     private let window: NativeMirrorWindow
     private let emit: ([String: Any]) -> Void
@@ -303,7 +305,7 @@ final class NativeMirrorSession {
     }
 
     private func check(startup: MirrorStartup? = nil) {
-        guard !closed else { return }
+        guard !closed, !recoveringSDK else { return }
         // A stuck HDC query must not leave old privacy permission in effect indefinitely.
         if checking {
             if life.capturing && now - lastConfirmed >= 3.5 {
@@ -413,6 +415,14 @@ final class NativeMirrorSession {
             if !early && (upgraded || self.state != "streaming") {
                 self.device.confirmVideo()
             }
+            if early && !self.waitingForEncoder && !self.attemptedRecovery {
+                // Repeated JPEG frames reset the normal playback watchdog. Give
+                // the encoder its own deadline, measured from the first image.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
+                    guard let self, self.generation == ticket, !self.closed, self.waitingForEncoder else { return }
+                    self.recoverStartup(stalled: false)
+                }
+            }
             self.waitingForEncoder = early
             if self.state != "streaming" || upgraded || self.now - self.lastStats >= 1 {
                 if self.state == "streaming" { self.updateRate() }
@@ -436,9 +446,13 @@ final class NativeMirrorSession {
             self.presentSource()
         }, onKeyframe: { [device] in try? device.requestKeyframe() })
         playback = player
-        let failed: @Sendable () -> Void = { [weak self] in
+        let failed: @Sendable (Bool) -> Void = { [weak self] stalled in
             DispatchQueue.main.async {
                 guard let self, !self.closed, self.generation == ticket else { return }
+                if !self.attemptedRecovery && (stalled || self.waitingForEncoder) {
+                    self.recoverStartup(stalled: stalled)
+                    return
+                }
                 let decision = self.life.interrupted(at: self.now)
                 self.apply(decision)
             }
@@ -479,13 +493,33 @@ final class NativeMirrorSession {
                         }
                     }
                 }, onError: { [weak self] reason in
-                    guard reason == .orientationUnavailable else { failed(); return }
+                    guard reason == .orientationUnavailable else { failed(false); return }
                     DispatchQueue.main.async {
                         guard let self, self.generation == ticket, self.state == "streaming" else { return }
                         self.rotateView()
                     }
                 })
-            } catch { failed() }
+            } catch { failed(error as? Device.Failure == .sdkStalled) }
+        }
+    }
+
+    private func recoverStartup(stalled: Bool) {
+        guard !closed, !attemptedRecovery else { return }
+        attemptedRecovery = true
+        recoveringSDK = true
+        device.retireInterruptedStream()
+        releaseStream()
+        life = MirrorLifecycle()
+        transition("connecting")
+        let ticket = generation
+        let commands = device.commandTicket
+        capture.async { [weak self, device] in
+            device.recoverSDK(stalled: stalled, ticket: commands)
+            DispatchQueue.main.async {
+                guard let self, !self.closed, self.generation == ticket else { return }
+                self.recoveringSDK = false
+                self.check()
+            }
         }
     }
 

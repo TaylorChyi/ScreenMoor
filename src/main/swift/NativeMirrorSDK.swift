@@ -1,5 +1,81 @@
 import Darwin
 import Foundation
+import CryptoKit
+
+/// A launch receipt is deliberately narrower than a PID. A reused PID, a new
+/// listener, a different USB device or an unrelated UiTest owner cannot match.
+struct MirrorDaemon: Equatable {
+    let pid: UInt32
+    let birth: UInt64
+    let listener: UInt64
+    let peers: Set<UInt64>
+    let orphaned: Bool
+
+    // Filter on the phone. Never bring back other process names or sockets.
+    static let inspect = #"""
+    p=$(pidof uitest)
+    if [ "$?" = 1 ] && [ -z "$p" ]; then echo ABSENT; exit 0; fi
+    case "$p" in ''|*[!0-9]*) exit 1;; esac
+    ps -p "$p" -o PID,PPID,USER,STAT,ARGS | tail -1
+    cut -d ' ' -f 22 /proc/$p/stat
+    grep '@uitest_socket$' /proc/net/unix || exit 1
+    echo END
+    """#
+
+    init?(_ report: String) {
+        let rows = report.split(separator: "\n").map { $0.split(whereSeparator: \.isWhitespace) }
+        guard (4...68).contains(rows.count), rows.last == ["END"], rows[0].count == 7,
+              rows[0][1...2] == ["1", "shell"], ["S","R"].contains(rows[0][3]),
+              rows[0][4...] == ["uitest","start-daemon","singleness"],
+              let pid = UInt32(rows[0][0]), pid > 1, pid <= Int32.max,
+              rows[1].count == 1, let birth = UInt64(rows[1][0]), birth > 0 else { return nil }
+        var listener: UInt64?
+        var peers = Set<UInt64>()
+        var active = false
+        for row in rows.dropFirst(2).dropLast() {
+            guard row.count == 8, row[2] == "0", row[4] == "1", row[7] == "@uitest_socket",
+                  let inode = UInt64(row[6]), inode > 0 else { return nil }
+            switch (row[3], row[5]) {
+            case ("10000", "1") where listener == nil && row[1] == "00000002":
+                listener = inode
+            case ("0", "3"):
+                guard peers.insert(inode).inserted else { return nil }
+                if row[1] != "00000001" { active = true }
+            default: return nil
+            }
+        }
+        guard let listener, !peers.contains(listener) else { return nil }
+        self.pid = pid
+        self.birth = birth
+        self.listener = listener
+        self.peers = peers
+        orphaned = !active && !peers.isEmpty && rows[0][3] == "S"
+    }
+
+    func receipt(for serial: String) -> Data {
+        Data(SHA256.hash(data: Data("v1:\(serial):\(pid):\(birth):\(listener)".utf8)))
+    }
+
+    // Match the entire observed socket set again in the signal's shell. Never
+    // interpolate untrusted report text or use a process-name-wide signal.
+    func resetCommand() -> String? {
+        guard orphaned else { return nil }
+        let ids = peers.sorted().map(String.init).joined(separator: "|")
+        return #"""
+        [ "$(pidof uitest)" = "\#(pid)" ] || exit 1
+        ps -p \#(pid) -o PPID,USER,STAT,ARGS | grep -Eq '^[[:space:]]*1[[:space:]]+shell[[:space:]]+S[[:space:]]+uitest start-daemon singleness[[:space:]]*$' || exit 1
+        tasks=$(ps -A -o ARGS) || exit 1
+        [ -n "$tasks" ] || exit 1
+        echo "$tasks" | grep -Eq '([a]a test|[h]ypium|[u]itest uiInput|[h]dc file |[s]martperf)'
+        [ "$?" = 1 ] || exit 1
+        sockets=$(grep '@uitest_socket$' /proc/net/unix) || exit 1
+        [ "$(echo "$sockets" | wc -l)" -eq \#(peers.count + 1) ] || exit 1
+        echo "$sockets" | grep -Eq ' 00000002 0 10000 1 1 \#(listener) @uitest_socket$' || exit 1
+        [ "$(echo "$sockets" | grep -Ec ' 00000001 0 0 1 3 (\#(ids)) @uitest_socket$')" -eq \#(peers.count) ] || exit 1
+        [ "$(cut -d ' ' -f 22 /proc/\#(pid)/stat)" = "\#(birth)" ] && kill -9 \#(pid) && echo RESET
+        """#
+    }
+}
 
 /// One isolated SDK subprocess for an image stream or encoder. Its input is line-delimited JSON;
 /// output is a type byte and a four-byte big-endian payload length.
@@ -18,6 +94,7 @@ final class NativeMirrorSDK: @unchecked Sendable {
     private var preparedOutput: Pipe?
     private var portDirectory: URL?
     private var inspection: (reply: String, at: TimeInterval)?
+    private var idleAt: UInt64?
     typealias Cleanup = @Sendable ([String], TimeInterval) throws -> String
     private let cleanup: Cleanup?
     private var stopping = false
@@ -90,7 +167,9 @@ final class NativeMirrorSDK: @unchecked Sendable {
     // These are read-only tool metadata queries made by the bundled SDK.
     // Batch them during negotiation, without ever caching USB, focus, process
     // state or permissions. Invalid replies simply use the SDK's normal calls.
-    static let inspectTools = "file /system/bin/uitest; /system/bin/uitest --version; " +
+    static let inspectTools = "pidof uitest >/dev/null; if [ \"$?\" = 1 ]; then " +
+        "printf 'IDLE '; cut -d ' ' -f 22 /proc/self/stat; fi; " +
+        "file /system/bin/uitest; /system/bin/uitest --version; " +
         "cat /data/local/tmp/agent.so | grep -a UITEST_AGENT_LIBRARY"
 
     static func toolInfo(_ text: String) -> [String]? {
@@ -104,7 +183,13 @@ final class NativeMirrorSDK: @unchecked Sendable {
         return lines
     }
 
-    func supplyToolInfo(_ reply: String, at time: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+    func supplyToolInfo(_ response: String, at time: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        var reply = response
+        if response.hasPrefix("IDLE "), let end = response.firstIndex(of: "\n"),
+           let tick = UInt64(response[..<end].dropFirst(5)), tick > 0 {
+            lock.withLock { if !stopping { idleAt = tick } }
+            reply = String(response[response.index(after: end)...])
+        }
         guard let lines = Self.toolInfo(reply), !cancelled() else { return }
         lock.withLock {
             guard !stopping, let portDirectory else { return }
@@ -123,6 +208,13 @@ final class NativeMirrorSDK: @unchecked Sendable {
     }
 
     var hasImageForward: Bool { lock.withLock { marked("images-ready") } }
+    func takeLaunchStart() -> UInt64? {
+        lock.withLock {
+            guard marked("launch"), marked("images-ready") else { return nil }
+            defer { idleAt = nil }
+            return idleAt
+        }
+    }
     var supportsUpgrade: Bool { lock.withLock { sharedCapture && !stopping && process != nil } }
 
     // Only the two children of this one open can share metadata. The encoder
@@ -438,6 +530,10 @@ final class MirrorSDKStream: @unchecked Sendable {
     private var hasImage = false
     private var hasVideo = false
     private var lostEncoder = false
+    private var lostSharedImage = false
+    private var stalled = false
+    var stalledWithForward: Bool { gate.withLock { stalled } }
+    func takeLaunchStart() -> UInt64? { initial.takeLaunchStart() }
     private var stopped = false
     private var held: NativeMirrorSDK?
     private var video: NativeMirrorSDK { images && !shared ? encoder : initial }
@@ -470,6 +566,9 @@ final class MirrorSDKStream: @unchecked Sendable {
                 guard let self else { return }
                 let report = self.gate.withLock {
                     ready.signal()
+                    if self.hasImage && !self.shared && self.initial.supportsUpgrade {
+                        self.lostSharedImage = true
+                    }
                     self.hasImage = false
                     return !self.stopped && (self.shared || !self.hasVideo && self.lostEncoder)
                 }
@@ -488,10 +587,16 @@ final class MirrorSDKStream: @unchecked Sendable {
                             try verifyUpgrade(nil)
                             verified = ProcessInfo.processInfo.systemUptime
                         }
-                        // Do not attach a second set of sockets to a hung
-                        // daemon. Let the device try the next provider.
-                        if elapsed >= 4 || verified.map({ ProcessInfo.processInfo.systemUptime - $0 >= 2 }) == true {
-                            if !gate.withLock({ hasImage }) { throw Failure.videoUnavailable }
+                        // A late forward is progress. Don't immediately tear it down
+                        // just because negotiation consumed the initial four seconds.
+                        // Never open a parallel encoder against a silent service.
+                        if Self.imageTimedOut(elapsed: elapsed, verifiedAfter: verified.map { $0 - start }) {
+                            try gate.withLock {
+                                if !hasImage {
+                                    stalled = verified != nil && !stopped
+                                    throw Failure.videoUnavailable
+                                }
+                            }
                             break
                         }
                     } else if initial.hasImageForward || elapsed >= 2.4 { break }
@@ -508,6 +613,9 @@ final class MirrorSDKStream: @unchecked Sendable {
                 }
                 return
             }
+            // A shared JPEG can fail between the first packet and the USB
+            // recheck. Do not silently attach an encoder to that dead input path.
+            if gate.withLock({ lostSharedImage }) { throw Failure.videoUnavailable }
             if initial.supportsUpgrade { initial.stop() }
             guard !cancelled(), !gate.withLock({ stopped }) else { throw Failure.cancelled }
             try encoder.prepare()
@@ -521,6 +629,13 @@ final class MirrorSDKStream: @unchecked Sendable {
             }
             if report { onError(error) }
         })
+    }
+
+    static func imageTimedOut(elapsed: TimeInterval, verifiedAfter: TimeInterval?) -> Bool {
+        guard let verifiedAfter else { return elapsed >= 4 }
+        // On a busy Mac the connector itself can take seconds to run. Allow
+        // proportional headroom after a late forward, within the session watchdog.
+        return elapsed >= min(6, verifiedAfter + max(2, verifiedAfter))
     }
 
     func confirmVideo() {

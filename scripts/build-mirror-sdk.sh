@@ -81,6 +81,16 @@ consume_probe() {
     printf '%s\n' "$answer"
 }
 if consume_probe "$@"; then exit 0; fi
+# Only the SDK's plain UiTest launch can establish ownership. Encoder
+# extensions, probes and other HDC commands must not set this marker.
+if [ "$#" = 9 ] && [ "$1" = -s ] && [ "$2" = 127.0.0.1:8710 ] &&
+    [ "$3" = -t ] && [ -n "$4" ] && [ "$5" = shell ] &&
+    { [ "$6" = /system/bin/uitest ] || [ "$6" = uitest ]; } &&
+    [ "$7" = start-daemon ] && [ "$8" = singleness ] && [ "$9" = '&' ]; then
+    "$real" "$@" || exit $?
+    : > "$ports/launch"
+    exit 0
+fi
 case " $* " in *' file send '*) : > "$ports/changed" ;; esac
 # Inspect a copy of the arguments. Preserve the SDK's optional HDC server
 # selection, target and command exactly when invoking the real connector.
@@ -172,6 +182,11 @@ HDC_TEST_LOG="$test_dir/calls" SCREENMOOR_REAL_HDC="$test_dir/hdc" SCREENMOOR_PO
     [[ -f "$test_dir/ports/uitest-12349" && -f "$test_dir/ports/grpc-12350" ]]
     "$stage/bin/ScreenMoorSDK" -t test fport rm tcp:12349 tcp:8012
     [[ ! -e "$test_dir/ports/uitest-12349" ]]
+    "$stage/bin/ScreenMoorSDK" -s 127.0.0.1:8710 -t test shell uitest start-daemon singleness --extension-name fixture '&' >/dev/null
+    if "$stage/bin/ScreenMoorSDK" -s 127.0.0.1:8710 -t fail shell uitest start-daemon singleness '&' >/dev/null; then exit 1; fi
+    [[ ! -e "$test_dir/ports/launch" ]]
+    "$stage/bin/ScreenMoorSDK" -s 127.0.0.1:8710 -t test shell /system/bin/uitest start-daemon singleness '&' >/dev/null
+    [[ -f "$test_dir/ports/launch" ]]
 )
 [[ "$mode" == check ]] && exit 0
 

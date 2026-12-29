@@ -3,7 +3,37 @@ import Foundation
 
 @main
 struct NativeMirrorSDKTest {
+    static func checkDaemon() {
+        precondition(MirrorSDKStream.imageTimedOut(elapsed: 4, verifiedAfter: nil))
+        precondition(MirrorSDKStream.imageTimedOut(elapsed: 3, verifiedAfter: 1))
+        precondition(!MirrorSDKStream.imageTimedOut(elapsed: 5, verifiedAfter: 3.5))
+        precondition(MirrorSDKStream.imageTimedOut(elapsed: 6, verifiedAfter: 3.5))
+        let listener = "123 1 shell S uitest start-daemon singleness\n123456\n0: 00000002 0 10000 1 1 678 @uitest_socket\n"
+        let orphan = "0: 00000001 0 0 1 3 1234 @uitest_socket\n"
+        let active = "0: 00000002 0 0 1 3 1235 @uitest_socket\n"
+        let report = listener + orphan + "END"
+        let stale = MirrorDaemon(report)!
+        precondition(stale.orphaned && stale.resetCommand()!.contains("kill -9 123 "))
+        let receipt = stale.receipt(for: "TEST")
+        precondition(receipt == MirrorDaemon(listener + "END")!.receipt(for: "TEST"))
+        precondition(receipt != stale.receipt(for: "OTHER"))
+        for id in ["123456", "678", "123 1"] {
+            let changed = report.replacingOccurrences(of: id, with: "9" + id)
+            precondition(receipt != MirrorDaemon(changed)!.receipt(for: "TEST"))
+        }
+        for peers in ["", active, active + orphan] {
+            precondition(MirrorDaemon(listener + peers + "END")!.resetCommand() == nil)
+        }
+        for invalid in [listener + orphan, listener + orphan + orphan + "END",
+                        report.replacingOccurrences(of: "shell", with: "root"),
+                        report.replacingOccurrences(of: "singleness", with: "singleness --extension-name another"),
+                        report.replacingOccurrences(of: "1234 ", with: "678 ")] {
+            precondition(MirrorDaemon(invalid) == nil)
+        }
+    }
+
     static func main() throws {
+        checkDaemon()
         let metadata = "/system/bin/uitest: ELF shared object, 64-bit\n7.0.0.1\nUITEST_AGENT_LIBRARY@v0.0.0#1.2.3\n"
         precondition(NativeMirrorSDK.toolInfo(metadata)?.count == 3)
         for unexpected in ["", metadata + "trailing", metadata.replacingOccurrences(of: "7.0.0.1", with: "[Fail]"),
@@ -247,6 +277,7 @@ struct NativeMirrorSDKTest {
             preconditionFailure("unresponsive daemon received another connection")
         } catch NativeMirrorDevice.Failure.videoUnavailable { }
         hung.stop()
+        precondition(hung.stalledWithForward)
         try ended()
         let attempts = try String(contentsOf: controls, encoding: .utf8)
         precondition(!attempts.contains("upgrade") && !attempts.contains("\"open\""))

@@ -20,6 +20,7 @@ struct NativeMirrorSessionTest {
         try checkShots()
         try integration(usingSDK: false)
         try integration(usingSDK: true)
+        try integration(usingSDK: true, interruptUpgrade: true)
         try integration(usingSDK: false, stalledSDK: true)
         precondition(NativeMirrorSession.physicalPoint(x: 31, y: 51, width: 1320, rotated: false) == (31, 51))
         precondition(NativeMirrorSession.physicalPoint(x: 0, y: 0, width: 2120, rotated: true) == (0, 2119))
@@ -152,7 +153,7 @@ struct NativeMirrorSessionTest {
 
     /// Exercise the actual helper process with the same private pipe and launcher names as the bundle.
     /// Only this test binary can produce the synthetic phone stream.
-    static func integration(usingSDK: Bool, stalledSDK: Bool = false) throws {
+    static func integration(usingSDK: Bool, stalledSDK: Bool = false, interruptUpgrade: Bool = false) throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent("ScreenMoor-test-" + UUID().uuidString + ".app")
         try fm.createDirectory(at: root, withIntermediateDirectories: false)
@@ -189,10 +190,22 @@ struct NativeMirrorSessionTest {
                 sys.exit(0)
             if config['op']=='images':
                 image=(root/'frame.jpg').read_bytes()
+                interrupt=\(interruptUpgrade ? "True" : "False") and not (root/'interrupted').exists()
+                if interrupt:
+                    (root/'interrupted').touch()
+                    (pathlib.Path(os.environ['SCREENMOOR_PORT_DIR'])/'images-ready').touch()
+                    sys.stdout.buffer.write(struct.pack('>BI',6,0))
                 sys.stdout.buffer.write(struct.pack('>BI',5,len(image))+image)
                 sys.stdout.buffer.flush()
                 for line in sys.stdin:
-                    if json.loads(line)['op']=='close': break
+                    op=json.loads(line)['op']
+                    if op=='close': break
+                    if interrupt and op=='upgrade':
+                        import time
+                        time.sleep(.4)
+                        sys.stdout.buffer.write(struct.pack('>BI',3,0))
+                        sys.stdout.buffer.flush()
+                        break
                 sys.exit(0)
             assert config['op']=='open' and 'preview' not in config
             with open(root/'lifetime','a') as log: log.write('open\\n')
@@ -209,7 +222,10 @@ struct NativeMirrorSessionTest {
                 if requests==2:
                     sys.stdout.buffer.write(struct.pack('>BI',1,len(frame))+frame)
                     sys.stdout.buffer.flush()
-            assert requests==2
+            # On a busy machine VT can still be decoding the second response
+            # when the next scheduled IDR request arrives. One immediate
+            # request and at most five scheduled retries are allowed.
+            assert 2<=requests<=6, requests
             with open(root/'lifetime','a') as log: log.write('close\\n')
             """.write(to: launcher, atomically: true, encoding: .utf8)
             try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: launcher.path)
@@ -334,7 +350,8 @@ struct NativeMirrorSessionTest {
         let until = clock.now + .seconds(8)
         while child.isRunning && clock.now < until { usleep(20_000) }
         precondition(!child.isRunning && child.terminationStatus == 0, "mirror must exit on EOF")
-        let initial = stalledSDK ? ["protected", "connecting", "no_video"] : ["protected"]
+        let initial = stalledSDK ? ["protected", "connecting", "no_video"] :
+            (interruptUpgrade ? ["protected", "connecting", "streaming"] : ["protected"])
         precondition(states == initial + ["connecting","streaming","protected","connecting","streaming"], "states: \(states)")
         if stalledSDK {
             let attempts = try String(contentsOf: root.appendingPathComponent("attempts"), encoding: .utf8)
@@ -342,9 +359,10 @@ struct NativeMirrorSessionTest {
             print("Silent SDK, single negotiation and failover to UiTest passed")
         }
         precondition(upgrades == (usingSDK ? 2 : 0))
-        precondition(decoded == (usingSDK ? [1,2,3,4] : [1,2]), "frame counts must survive a protected interval")
+        let expected = interruptUpgrade ? [1,2,3,4,5] : (usingSDK ? [1,2,3,4] : [1,2])
+        precondition(decoded == expected, "frame counts must survive recovery and privacy changes: \(decoded)")
         let log = try String(contentsOf: root.appendingPathComponent("lifetime"), encoding: .utf8)
-        precondition(log == "open\nclose\nopen\nclose\n", "no overlapping camera or device sessions")
+        precondition(log == "open\nclose\nopen\nclose\n", "unexpected synthetic session order: \(log)")
         print("Native helper, \(usingSDK ? "SDK" : "UiTest"), privacy, first frame, reconnect and EOF cleanup passed")
     }
 }

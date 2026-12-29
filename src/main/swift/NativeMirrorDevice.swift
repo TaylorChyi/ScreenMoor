@@ -27,7 +27,7 @@ final class NativeMirrorDevice: @unchecked Sendable {
     }
     enum TouchOp: String { case down, move, up }
     enum Orientation: String { case horizontal, vertical }
-    enum Failure: Error { case invalidConfiguration, targetUnavailable, commandFailed, timedOut, cancelled, invalidResponse, resourceLimit, videoUnavailable, orientationUnavailable }
+    enum Failure: Error { case invalidConfiguration, targetUnavailable, commandFailed, timedOut, cancelled, invalidResponse, resourceLimit, videoUnavailable, sdkStalled, orientationUnavailable }
 
     private let serial: String
     private let hdc: URL
@@ -80,7 +80,10 @@ final class NativeMirrorDevice: @unchecked Sendable {
         guard generation() == expected else { throw Failure.cancelled }
     }
 
-    init(serial: String, hdc: URL, extensionURL: URL, sdkURL: URL? = nil, preferExtension: Bool = false) throws {
+    private let daemonReceipt: URL
+
+    init(serial: String, hdc: URL, extensionURL: URL, sdkURL: URL? = nil, preferExtension: Bool = false,
+         cacheDirectory: URL = FileManager.default.temporaryDirectory) throws {
         guard serial.range(of: "^[A-Za-z0-9_-]{8,}$", options: .regularExpression) != nil,
               hdc.isFileURL, extensionURL.isFileURL, hdc.path.hasPrefix("/"), extensionURL.path.hasPrefix("/") else {
             throw Failure.invalidConfiguration
@@ -88,6 +91,7 @@ final class NativeMirrorDevice: @unchecked Sendable {
         self.serial = serial; self.hdc = hdc; self.extensionURL = extensionURL
         self.sdkURL = sdkURL
         self.preferExtension = preferExtension
+        daemonReceipt = cacheDirectory.appendingPathComponent("ScreenMoor-UiTest-v1")
     }
 
     private func run(_ arguments: [String], timeout: TimeInterval = 5, limit: Int = 256 * 1024,
@@ -203,6 +207,72 @@ final class NativeMirrorDevice: @unchecked Sendable {
             bridge?.supplyToolInfo(String(decoding: info, as: UTF8.self))
         }
     }
+
+    // One replaceable digest, never a serial, screenshot, process dump or command.
+    // The mirror helper exits between windows, so ownership has to survive a reopen.
+    private func rememberLaunch(_ tick: UInt64, ticket: Int) {
+        DispatchQueue.global(qos: .utility).async { [self] in
+            guard generation() == ticket,
+                  let report = try? shell(MirrorDaemon.inspect, timeout: 1),
+                  let daemon = MirrorDaemon(report), daemon.birth >= tick, daemon.birth - tick <= 500,
+                  generation() == ticket else { return }
+            try? daemon.receipt(for: serial).write(to: daemonReceipt, options: .atomic)
+        }
+    }
+
+    private func noForwards(_ ticket: Int) throws -> Bool {
+        let data = try run(["fport", "ls"], timeout: 1, limit: 4096, generation: ticket)
+        return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) == "[Empty]"
+    }
+
+    // A host file transfer or another debugging client need not have a forward.
+    // Query for their presence only. Never collect arguments or terminate clients.
+    private static func hostIdle() -> Bool {
+        let check = Process()
+        check.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
+        check.arguments = ["-f", #"(^|/)(PuraPhotos|hdc[[:space:]].*[[:space:]](file|shell|install|uninstall|fport|rport)|hdc[[:space:]](file|shell|install|uninstall|fport|rport))([[:space:]]|$)"#]
+        check.standardOutput = FileHandle.nullDevice
+        check.standardError = FileHandle.nullDevice
+        do { try check.run() } catch { return false }
+        check.waitUntilExit()
+        return check.terminationReason == .exit && check.terminationStatus == 1
+    }
+
+    // Called on the capture queue only after the failed bridge and its forwards
+    // have been retired. Reuse a healthy service. An uncertain owner, another
+    // client, an unstable socket set or a cancelled window vetoes a reset.
+    func recoverSDK(stalled: Bool, ticket: Int, hostIdle: () -> Bool = NativeMirrorDevice.hostIdle) {
+        do {
+            try checkGeneration(ticket)
+            if stalled {
+                try verifySingleUSB()
+                guard try startupPrivacy() == .ready, try noForwards(ticket) else { return }
+                let report = try shell(MirrorDaemon.inspect, timeout: 1)
+                let observed = MirrorDaemon(report)
+                guard report == "ABSENT" || observed != nil else { return }
+                if let daemon = observed, !daemon.peers.isEmpty {
+                    guard let command = daemon.resetCommand(), hostIdle(),
+                          let stamp = try? daemonReceipt.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]),
+                          stamp.fileSize == 32, let date = stamp.contentModificationDate,
+                          (0...86400).contains(-date.timeIntervalSinceNow),
+                          try Data(contentsOf: daemonReceipt) == daemon.receipt(for: serial) else { return }
+                    usleep(180_000)
+                    try checkGeneration(ticket)
+                    guard try MirrorDaemon(shell(MirrorDaemon.inspect, timeout: 1)) == daemon else { return }
+                    try verifySingleUSB()
+                    guard try startupPrivacy() == .ready, try noForwards(ticket), hostIdle() else { return }
+                    let reset = try run(["-t", serial, "shell", command], timeout: 1, limit: 512, generation: ticket)
+                    guard String(decoding: reset, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) == "RESET" else { return }
+                    usleep(100_000)
+                    guard try shell(MirrorDaemon.inspect, timeout: 1) == "ABSENT" else { return }
+                }
+            }
+            try checkGeneration(ticket)
+            lock.withLock { sdkFailed = false }
+        } catch { /* Keep the normal provider fallback on failed verification. */ }
+    }
+
+    var commandTicket: Int { generation() }
 
     // The first SDK attempt already performs a complete USB and focus check.
     // Overlap local JVM initialisation and display discovery with the two WMS
@@ -537,7 +607,10 @@ final class NativeMirrorDevice: @unchecked Sendable {
             if let channel { DispatchQueue.global(qos: .userInitiated).async { channel.prepare() } }
             do {
                 try bridge.open(scale: panel?.encoderScale ?? 1, onImages: onPreview,
-                    verifyUpgrade: { try authoriseCapture(for: $0) }, onPacket: onPacket, onReady: onReady,
+                    verifyUpgrade: {
+                        try authoriseCapture(for: $0)
+                        if let tick = bridge.takeLaunchStart() { rememberLaunch(tick, ticket: ticket) }
+                    }, onPacket: onPacket, onReady: onReady,
                     onError: { [weak self, weak bridge] error in
                         guard let self, let bridge, self.generation() == ticket else { return }
                         let current = self.lock.withLock {
@@ -555,6 +628,7 @@ final class NativeMirrorDevice: @unchecked Sendable {
                 bridge.stop()
                 try checkGeneration(ticket)
                 lock.withLock { sdkFailed = true }
+                if bridge.stalledWithForward { throw Failure.sdkStalled }
                 return false
             }
         }

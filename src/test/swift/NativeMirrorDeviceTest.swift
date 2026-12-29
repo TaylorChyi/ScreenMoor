@@ -5,11 +5,54 @@ import UniformTypeIdentifiers
 
 @main
 struct NativeMirrorDeviceTest {
+    static func checkRecovery(in dir: URL) throws {
+        let fm = FileManager.default
+        let hdc = dir.appendingPathComponent("fake-hdc")
+        let mode = dir.appendingPathComponent("scenario")
+        let report = "123 1 shell S uitest start-daemon singleness\n123456\n0: 00000002 0 10000 1 1 678 @uitest_socket\n0: 00000001 0 0 1 3 1234 @uitest_socket\nEND"
+        // The fake connector never evaluates the incoming command.
+        try """
+        #!/bin/sh
+        cd "${0%/*}" || exit 1
+        IFS= read -r test < scenario
+        case "$1" in
+          list) echo 'SERIAL123 USB Connected'; exit 0 ;;
+          fport) if [ "$test" = forward ]; then echo 'busy'; else echo '[Empty]'; fi; exit 0 ;;
+        esac
+        case "$4" in
+          *WindowManagerService*)
+            printf 'Focus window: 19\\ncom.demo 1 2 19 4 5 6 7\\nSCREENMOOR_WINDOW_DETAIL\\nWinId: 19\\n'
+            if [ "$test" = cover ]; then echo 'isPrivacyMode: true'; else echo 'isPrivacyMode: false'; fi ;;
+          *'kill -9 '*) : > reset; echo RESET ;;
+          *'@uitest_socket'*)
+            if [ -f reset ]; then echo ABSENT; exit 0; fi
+            if [ "$test" = changed ] && [ -e checked ]; then echo ABSENT; exit 0; fi
+            : > checked
+            echo '\(report)' ;;
+          *) exit 1 ;;
+        esac
+        """.write(to: hdc, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: hdc.path)
+        let device = try NativeMirrorDevice(serial: "SERIAL123", hdc: hdc, extensionURL: dir,
+                                            sdkURL: dir, cacheDirectory: dir)
+        let receipt = dir.appendingPathComponent("ScreenMoor-UiTest-v1")
+        let ticket = device.commandTicket
+        for scenario in ["foreign", "forward", "cover", "busy", "changed", "cancel", "owned"] {
+            try scenario.write(to: mode, atomically: true, encoding: .utf8)
+            try? fm.removeItem(at: dir.appendingPathComponent("checked"))
+            try MirrorDaemon(report)!.receipt(for: scenario == "foreign" ? "OTHER" : "SERIAL123").write(to: receipt)
+            device.recoverSDK(stalled: true, ticket: scenario == "cancel" ? ticket + 1 : ticket,
+                              hostIdle: { scenario != "busy" })
+            precondition(fm.fileExists(atPath: dir.appendingPathComponent("reset").path) == (scenario == "owned"), scenario)
+        }
+    }
+
     static func main() throws {
         try testKeyChannel()
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("screenmoor-native-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: directory) }
+        try checkRecovery(in: directory)
         let hdc = directory.appendingPathComponent("hdc")
         let capture = directory.appendingPathComponent("ScreenMoorCapture.so")
         let calls = directory.appendingPathComponent("calls")
