@@ -24,6 +24,20 @@ struct NativeMirrorSessionTest {
         precondition(!recovery.begin(stalled: true) && recovery.previousIdle == nil)
         precondition(recovery.begin(stalled: false))
         precondition(!recovery.begin(stalled: false))
+        var handoff = MirrorHandoff.starting
+        handoff.firstPreview()
+        let negotiation = handoff
+        precondition(negotiation.waiting && negotiation.timeout == 8)
+        precondition(handoff.encoderReady())
+        precondition(handoff != negotiation && handoff.waiting && handoff.timeout == 4.25)
+        handoff.firstPreview()
+        precondition(!handoff.encoderReady() && handoff == .decoding)
+        handoff = .complete
+        precondition(!handoff.encoderReady() && !handoff.waiting && handoff.timeout == nil)
+        handoff = .starting
+        precondition(handoff.encoderReady() && handoff.timeout == nil)
+        handoff.firstPreview()
+        precondition(handoff == .decoding)
         checkInputOrder()
         try checkShots()
         try integration(usingSDK: false)

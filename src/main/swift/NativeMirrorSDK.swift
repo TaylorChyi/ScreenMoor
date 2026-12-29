@@ -540,8 +540,6 @@ final class MirrorSDKStream: @unchecked Sendable {
     private var hasVideo = false
     private var lostEncoder = false
     private var lostSharedImage = false
-    private var stalled = false
-    var stalledWithForward: Bool { gate.withLock { stalled } }
     func takeLaunchStart() -> UInt64? { initial.takeLaunchStart() }
     private var stopped = false
     private var held: NativeMirrorSDK?
@@ -588,6 +586,7 @@ final class MirrorSDKStream: @unchecked Sendable {
             var verified: TimeInterval?
             if started != nil {
                 let start = ProcessInfo.processInfo.systemUptime
+                var legacyForward: TimeInterval?
                 while ready.wait(timeout: .now() + .milliseconds(50)) == .timedOut {
                     if cancelled() || gate.withLock({ stopped }) { throw Failure.cancelled }
                     let elapsed = ProcessInfo.processInfo.systemUptime - start
@@ -602,13 +601,24 @@ final class MirrorSDKStream: @unchecked Sendable {
                         if Self.imageTimedOut(elapsed: elapsed, verifiedAfter: verified.map { $0 - start }) {
                             try gate.withLock {
                                 if !hasImage {
-                                    stalled = verified != nil && !stopped
+                                    if verified != nil && !stopped { throw Failure.sdkStalled }
                                     throw Failure.videoUnavailable
                                 }
                             }
                             break
                         }
-                    } else if initial.hasImageForward || elapsed >= 2.4 { break }
+                    } else if initial.hasImageForward {
+                        // The HDC marker can beat the reader of the bridge's
+                        // sharing announcement. Let it catch up before opening
+                        // a separate encoder for an older bridge.
+                        if let legacyForward {
+                            if elapsed - legacyForward >= 0.15 { break }
+                        } else { legacyForward = elapsed }
+                    } else if Self.imageTimedOut(elapsed: elapsed, verifiedAfter: nil) {
+                        // A slow JVM is not evidence of a legacy bridge. Never
+                        // launch two concurrent negotiations without a forward.
+                        throw Failure.videoUnavailable
+                    }
                 }
             }
             if gate.withLock({ hasImage && initial.supportsUpgrade && !stopped }) {

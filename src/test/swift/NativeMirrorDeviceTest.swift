@@ -6,6 +6,15 @@ import UniformTypeIdentifiers
 @main
 struct NativeMirrorDeviceTest {
     static func checkRecovery(in dir: URL) throws {
+        for route in [["-m", "-s", "127.0.0.1:8710"], ["list", "targets"],
+                      ["-s", "8710", "-t", "127.0.0.1:5555"], ["-t", "localhost:5555"]] {
+            precondition(NativeMirrorDevice.unrelatedHDC(route))
+        }
+        for route in [[], ["-t", "SERIAL123"], ["-t", "192.168.1.2:5555"],
+                      ["-t", "127.0.0.1:5555-extra"], ["-s", "8710", "shell"],
+                      ["file", "send"], ["-s"], ["-t"], ["shell"]] {
+            precondition(!NativeMirrorDevice.unrelatedHDC(route))
+        }
         let fm = FileManager.default
         let hdc = dir.appendingPathComponent("fake-hdc")
         let mode = dir.appendingPathComponent("scenario")

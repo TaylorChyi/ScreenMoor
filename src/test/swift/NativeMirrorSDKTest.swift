@@ -116,6 +116,8 @@ struct NativeMirrorSDKTest {
                 frame(1,b'video')
         elif mode in ('shared','unresponsive'):
             assert config['op']=='images'
+            # A delayed capability record must not launch a second encoder.
+            if mode=='unresponsive': time.sleep(2.65)
             frame(6)
             open(os.environ['SCREENMOOR_PORT_DIR']+'/images-ready','w').close()
             if mode=='shared': frame(5,bytes([255,216,255,1,255,217]))
@@ -280,18 +282,31 @@ struct NativeMirrorSDKTest {
 
         try mode("unresponsive")
         try Data().write(to: controls)
-        let hung = MirrorSDKStream(prepared: nil, serial: "SERIAL123", hdc: hdc, launcher: launcher,
-            cleanup: { _,_ in preconditionFailure() }, cancelled: { false })
+        // A slow Java exit must not prevent the capture queue from reporting
+        // the verified timeout. No real device or forwarding rule is involved.
+        try """
+        #!/bin/sh
+        if [ "$1" = list ]; then echo 'SERIAL123 USB Connected'; exit 0; fi
+        case "$4" in
+            *'-w 17'*) echo 'WinId: 17'; echo 'isPrivacyMode: false' ;;
+            *WindowManagerService*) echo 'Focus window: 17'; echo 'com.demo 1 2 17 4 5 6 7' ;;
+            *) exit 1 ;;
+        esac
+        """.write(to: hdc, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: hdc.path)
+        let hung = try NativeMirrorDevice(serial: "SERIAL123", hdc: hdc,
+            extensionURL: root.appendingPathComponent("absent"), sdkURL: launcher, cacheDirectory: root)
         do {
-            try hung.open(scale: 1, onImages: { _ in preconditionFailure() }, verifyUpgrade: { _ in },
-                          onPacket: { _ in preconditionFailure() }, onReady: {}, onError: { _ in })
+            try hung.startVideo(singleFrame: true, onPreview: { _ in preconditionFailure() },
+                                onPacket: { _ in preconditionFailure() }, onReady: {}, onError: { _ in })
             preconditionFailure("unresponsive daemon received another connection")
-        } catch NativeMirrorDevice.Failure.videoUnavailable { }
-        hung.stop()
-        precondition(hung.stalledWithForward)
+        } catch NativeMirrorDevice.Failure.sdkStalled { }
+        let beforeStop = try String(contentsOf: controls, encoding: .utf8)
+        precondition(!beforeStop.contains("close") && !hung.canStartSDK)
+        hung.stopVideo()
         try ended()
         let attempts = try String(contentsOf: controls, encoding: .utf8)
-        precondition(!attempts.contains("upgrade") && !attempts.contains("\"open\""))
+        precondition(attempts.contains("close") && !attempts.contains("upgrade") && !attempts.contains("\"open\""))
 
         for scenario in ["signal", "changed", "expired"] {
             try mode(scenario)

@@ -226,17 +226,66 @@ final class NativeMirrorDevice: @unchecked Sendable {
         return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) == "[Empty]"
     }
 
-    // A host file transfer or another debugging client need not have a forward.
-    // Query for their presence only. Never collect arguments or terminate clients.
+    // Check by process name first. Only inspect HDC's routing arguments.
+    // Other programs (including wrappers with HDC examples in their argv)
+    // must not look like an active device client.
     private static func hostIdle() -> Bool {
-        let check = Process()
-        check.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
-        check.arguments = ["-f", #"(^|/)(PuraPhotos|hdc[[:space:]].*[[:space:]](file|shell|install|uninstall|fport|rport)|hdc[[:space:]](file|shell|install|uninstall|fport|rport))([[:space:]]|$)"#]
-        check.standardOutput = FileHandle.nullDevice
-        check.standardError = FileHandle.nullDevice
-        do { try check.run() } catch { return false }
-        check.waitUntilExit()
-        return check.terminationReason == .exit && check.terminationStatus == 1
+        var mib = [CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0]
+        var size = 0
+        let stride = MemoryLayout<kinfo_proc>.stride
+        guard sysctl(&mib, 4, nil, &size, nil, 0) == 0, size > 0, size < 32 * 1024 * 1024 else { return false }
+        var entries = [kinfo_proc](repeating: kinfo_proc(), count: size / stride + 128)
+        size = entries.count * stride
+        guard sysctl(&mib, 4, &entries, &size, nil, 0) == 0, size > 0, size % stride == 0 else { return false }
+        for i in 0..<(size / stride) {
+            let name = withUnsafeBytes(of: &entries[i].kp_proc.p_comm) {
+                String(decoding: $0.prefix(while: { $0 != 0 }), as: UTF8.self)
+            }
+            if name == "PuraPhotos" { return false }
+            guard name == "hdc" else { continue }
+            let pid = entries[i].kp_proc.p_pid
+            var query = [CTL_KERN, KERN_PROCARGS2, pid]
+            var bytes = [UInt8](repeating: 0, count: 64 * 1024)
+            var length = bytes.count
+            if sysctl(&query, 3, &bytes, &length, nil, 0) != 0 {
+                if errno == ESRCH { continue }
+                return false
+            }
+            guard length > MemoryLayout<Int32>.size, length < bytes.count else { return false }
+            let argc = bytes.withUnsafeBytes { Int($0.loadUnaligned(as: Int32.self)) }
+            let raw = bytes[MemoryLayout<Int32>.size..<length]
+            guard argc > 1, let end = raw.firstIndex(of: 0) else { return false }
+            // Read at most argv[0], the server option and the target.
+            // Never decode a shell payload, a filename or the environment.
+            let limit = min(argc, 5)
+            let fields = raw[end...].drop(while: { $0 == 0 })
+                .split(separator: 0, maxSplits: limit, omittingEmptySubsequences: false)
+            guard fields.count > limit else { return false }
+            let first = String(decoding: fields[1], as: UTF8.self)
+            let routeLength: Int
+            switch first {
+            case "-m":
+                guard argc == 4 else { return false }
+                routeLength = 3
+            case "-s": routeLength = 4
+            case "-t", "list": routeLength = 2
+            default: return false
+            }
+            guard limit > routeLength else { return false }
+            if first == "-s", !["-t", "list"].contains(String(decoding: fields[3], as: UTF8.self)) { return false }
+            if !unrelatedHDC(fields[1...routeLength].map({ String(decoding: $0, as: UTF8.self) })) { return false }
+        }
+        return true
+    }
+
+    static func unrelatedHDC(_ arguments: [String]) -> Bool {
+        var args = arguments[...]
+        if args.count == 3 && args.starts(with: ["-m", "-s"]) { return true }
+        if args.first == "-s" { args = args.dropFirst(2) }
+        if args.starts(with: ["list", "targets"]) { return true }
+        if args.first == "-t", let target = args.dropFirst().first,
+           target.range(of: #"^(127\.0\.0\.1|localhost):[1-9][0-9]{0,4}$"#, options: .regularExpression) != nil { return true }
+        return false
     }
 
     private func owns(_ daemon: MirrorDaemon) -> Bool {
@@ -576,6 +625,8 @@ final class NativeMirrorDevice: @unchecked Sendable {
                 && !$0.lowercased().contains("record") && !$0.lowercased().contains("timestamp") }
     }
 
+    // A verified stall leaves the stream attached for stopVideo() on the
+    // capture queue, just like an interruption after the first frame.
     func startVideo(panel: Size? = nil, singleFrame: Bool = false,
                     onPreview: NativeMirrorSDK.Preview? = nil,
                     onHeartbeat: @escaping @Sendable () -> Void = {}, onPacket: @escaping @Sendable (Data) -> Void, onReady: @escaping @Sendable () -> Void,
@@ -639,13 +690,19 @@ final class NativeMirrorDevice: @unchecked Sendable {
                     })
                 try checkGeneration(ticket)
                 return true
+            } catch Failure.sdkStalled {
+                // Report the stall before waiting for Java and its forwards to
+                // exit. Otherwise the generic first-frame watchdog can retire
+                // this generation before the session sees the reason to retry.
+                try checkGeneration(ticket)
+                lock.withLock { sdkFailed = true }
+                throw Failure.sdkStalled
             } catch {
                 lock.withLock { sdk = nil; keyChannel = nil }
                 channel?.stop()
                 bridge.stop()
                 try checkGeneration(ticket)
                 lock.withLock { sdkFailed = true }
-                if bridge.stalledWithForward { throw Failure.sdkStalled }
                 return false
             }
         }
