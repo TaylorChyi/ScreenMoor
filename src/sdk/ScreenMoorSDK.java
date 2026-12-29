@@ -201,9 +201,12 @@ public final class ScreenMoorSDK {
                 if (stream != null && service != null) {
                     byte[] original = stream.readNBytes(128 * 1024);
                     MessageDigest hash = MessageDigest.getInstance("SHA-256");
+                    byte[] controls = service.readNBytes(128 * 1024);
                     if (DIGEST.equals(HexFormat.of().formatHex(hash.digest(original))) &&
-                            SERVICE_DIGEST.equals(HexFormat.of().formatHex(hash.digest(service.readNBytes(128 * 1024))))) {
+                            SERVICE_DIGEST.equals(HexFormat.of().formatHex(hash.digest(controls)))) {
                         byte[] updated = adapt(original);
+                        byte[] bounded = adaptControls(controls);
+                        defineClass(API + "b", bounded, 0, bounded.length);
                         Class<?> result = defineClass(name, updated, 0, updated.length);
                         supported = true;
                         return result;
@@ -213,6 +216,45 @@ public final class ScreenMoorSDK {
                 // Unknown or unsupported SDKs use the original isolated bridges.
             }
             return super.findClass(name);
+        }
+
+        // In this version the control reply reader handles a timeout by
+        // restarting UiTest and running a blocking JPEG loop on its caller.
+        // That caller is also the only consumer of touch, Home and close.
+        // Keep the SDK's command writer. On a failed exchange try one new
+        // connection to its existing forward before the full SDK recovery.
+        private byte[] adaptControls(byte[] bytes) {
+            ClassFile files = ClassFile.of(ClassFile.ClassHierarchyResolverOption.of(
+                    ClassHierarchyResolver.ofResourceParsing(this)));
+            ClassDesc service = ClassDesc.of(API + "b");
+            ClassDesc stream = ClassDesc.of("screenmoor.sdk.ScreenMoorStream");
+            ClassDesc socket = ClassDesc.of("java.net.Socket");
+            ClassDesc buffer = ConstantDescs.CD_byte.arrayType();
+            int[] edits = {0, 0};
+            var control = ClassTransform.transformingMethodBodies(
+                    m -> m.methodName().equalsString("c") &&
+                            m.methodType().equalsString("(Ljava/lang/String;)Ljava/lang/String;"),
+                    (code, op) -> {
+                        if (!(op instanceof InvokeInstruction call) || !call.owner().asSymbol().equals(service)) {
+                            code.with(op);
+                        } else if (call.name().equalsString("q") && call.type().equalsString("()Ljava/lang/String;")) {
+                            code.getfield(service, "u", socket).aload(0).getfield(service, "R", buffer)
+                                    .invokestatic(stream, "controlReply",
+                                            MethodTypeDesc.of(ConstantDescs.CD_String, socket, buffer));
+                            edits[0]++;
+                        } else if (call.name().equalsString("t") && call.type().equalsString("()V")) {
+                            var rebuild = code.newLabel();
+                            var done = code.newLabel();
+                            code.dup().getfield(service, "u", socket)
+                                    .invokestatic(stream, "restoreControl", MethodTypeDesc.of(socket, socket))
+                                    .dup().ifnull(rebuild).putfield(service, "u", socket).goto_(done)
+                                    .labelBinding(rebuild).pop().with(op).labelBinding(done);
+                            edits[1]++;
+                        } else code.with(op);
+                    });
+            byte[] result = files.transformClass(files.parse(bytes), control);
+            for (int count : edits) if (count != 1) throw new IllegalArgumentException("unexpected control layout");
+            return result;
         }
 
         private byte[] adapt(byte[] bytes) {

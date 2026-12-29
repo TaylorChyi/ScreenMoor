@@ -10,6 +10,11 @@ import io.grpc.MethodDescriptor;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import io.grpc.stub.ClientCalls;
+import java.io.EOFException;
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
 import java.util.Iterator;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -56,6 +61,36 @@ public final class ScreenMoorStream<Q, R> implements Iterator<R> {
 
     public static CallOptions idr(CallOptions options) {
         return options.withDeadlineAfter(400, TimeUnit.MILLISECONDS);
+    }
+
+    // The command has already been written. Never resend an ambiguous
+    // gesture or leave a late reply to be consumed by the next command.
+    public static String controlReply(Socket socket, byte[] buffer) throws IOException {
+        socket.setSoTimeout(400);
+        int count = socket.getInputStream().read(buffer);
+        if (count <= 0) throw new EOFException("Control channel closed");
+        return new String(buffer, 0, count, StandardCharsets.UTF_8);
+    }
+
+    // Called only from the SDK's IOException handler on the command thread.
+    // This replaces just the control socket, leaving the encoder and all
+    // forwarding rules alone. No target or port comes from the command pipe.
+    public static Socket restoreControl(Socket previous) {
+        var address = previous.getRemoteSocketAddress();
+        try { previous.close(); } catch (IOException ignored) { }
+        if (closing) return previous; // Never re-open a socket during teardown.
+        if (!(address instanceof InetSocketAddress peer) || peer.isUnresolved() ||
+                !peer.getAddress().isLoopbackAddress()) return null;
+        Socket next = new Socket();
+        try {
+            next.connect(peer, 200);
+            next.setTcpNoDelay(true);
+            if (!closing) return next;
+        } catch (IOException unavailable) {
+            // Let the SDK re-establish its own forwards if the port went away.
+        }
+        try { next.close(); } catch (IOException ignored) { }
+        return closing ? previous : null;
     }
 
     private boolean live() { return !closing && !channel.isShutdown(); }

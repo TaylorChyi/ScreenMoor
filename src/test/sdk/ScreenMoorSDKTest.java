@@ -5,6 +5,11 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.IOException;
+import java.lang.reflect.Field;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -20,9 +25,9 @@ public final class ScreenMoorSDKTest {
 
     private record Record(int type, byte[] payload) { }
 
-    private static void checkLoader(Path jar, boolean expected) throws Exception {
+    private static long checkLoader(Path jar, boolean expected) throws Exception {
         try (var loader = new ScreenMoorSDK.SessionLoader(jar.toUri().toURL())) {
-            // Resolve the rewritten bytecode without instantiating a device.
+            // Resolve the adapter before running the local control fixture.
             Class.forName("com.huawei.hosscrcpy.api.HosRemoteDevice", false, loader).getMethods();
             expect(loader.supportsSharing() == expected, "shared session adapter selection");
             if (expected) {
@@ -31,15 +36,113 @@ public final class ScreenMoorSDKTest {
                 stream.getMethod("open", loader.loadClass("io.grpc.Channel"),
                         loader.loadClass("io.grpc.MethodDescriptor"), options, Object.class);
                 stream.getMethod("idr", options);
-                loader.stopping();
+                return checkControlHandoff(loader);
             }
+            return 0;
+        }
+    }
+
+    private static Field field(Object target, String name) throws Exception {
+        Field field = target.getClass().getDeclaredField(name);
+        field.setAccessible(true);
+        return field;
+    }
+
+    // The actual pinned SDK, a synthetic target and a loopback peer. No HDC
+    // process, display capture, connected phone or external network is needed.
+    private static long checkControlHandoff(ScreenMoorSDK.SessionLoader loader) throws Exception {
+        Class<?> config = loader.loadClass("com.huawei.hosscrcpy.api.HosRemoteConfig");
+        Object options = config.getConstructor(String.class).newInstance("TEST12345");
+        config.getMethod("setHdcPath", String.class).invoke(options, "/usr/bin/false");
+        Class<?> type = loader.loadClass("com.huawei.hosscrcpy.api.HosRemoteDevice");
+        Object device = type.getConstructor(config).newInstance(options);
+        Object service = field(device, "I").get(device);
+        Field control = field(service, "u");
+        try (var server = new ServerSocket(0, 2, InetAddress.getLoopbackAddress());
+             var initial = new Socket(server.getInetAddress(), server.getLocalPort());
+             var silent = server.accept()) {
+            server.setSoTimeout(1500);
+            silent.setSoTimeout(1500);
+            control.set(service, initial);
+            // Connected, UiTest running and image capture previously started.
+            for (String flag : List.of("F", "G", "U")) field(service, flag).setBoolean(service, true);
+            long start = System.nanoTime();
+            type.getMethod("stopImageScreenCapture").invoke(device);
+            long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+            expect(elapsed < 1500, "retiring a silent preview must return to the command loop");
+            expect(initial.isClosed(), "discard the channel with a missing reply");
+            String first = new String(silent.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            expect(first.contains("stopCaptureScreen"), "preview stop requested");
+            try (var recovered = (Socket) control.get(service); var peer = server.accept()) {
+                peer.setSoTimeout(1500);
+                expect(recovered != initial && recovered.getPort() == initial.getPort(), "reuse control forward");
+                byte[] reply = "{\"result\":true}".getBytes(StandardCharsets.UTF_8);
+                for (String action : List.of("Down", "Move", "Up")) {
+                    peer.getOutputStream().write(reply);
+                    type.getMethod("onTouch" + action, int.class, int.class)
+                            .invoke(device, action.equals("Down") ? 12 : 80, 24);
+                }
+                var send = service.getClass().getDeclaredMethod("c", String.class);
+                send.setAccessible(true);
+                peer.getOutputStream().write(reply);
+                expect("{\"result\":true}".equals(send.invoke(service, "{\"api\":\"Driver.pressHome\"}")),
+                        "Home acknowledged after preview timeout");
+                recovered.shutdownOutput();
+                String sent = new String(peer.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+                expect(!sent.contains("stopCaptureScreen"), "never replay an uncertain command");
+                int last = -1;
+                for (String command : List.of("touchDown", "touchMove", "touchUp", "Driver.pressHome")) {
+                    int at = sent.indexOf(command);
+                    expect(at > last && at == sent.lastIndexOf(command), "one ordered " + command);
+                    last = at;
+                }
+                // A broken write is also ambiguous. Only the next action
+                // should be sent over the replacement socket.
+                type.getMethod("onTouchDown", int.class, int.class).invoke(device, 1, 2);
+                try (var next = (Socket) control.get(service); var lastPeer = server.accept()) {
+                    lastPeer.setSoTimeout(1500);
+                    expect(recovered.isClosed() && next != recovered, "replace a broken socket");
+                    lastPeer.getOutputStream().write(reply);
+                    expect("{\"result\":true}".equals(send.invoke(service, "{\"api\":\"Driver.pressHome\"}")),
+                            "Home acknowledged after broken write");
+                    for (String action : List.of("Down", "Up")) {
+                        lastPeer.getOutputStream().write(reply);
+                        type.getMethod("onTouch" + action, int.class, int.class).invoke(device, 36, 48);
+                    }
+                    next.shutdownOutput();
+                    String finalCommand = new String(lastPeer.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+                    expect(finalCommand.startsWith("{\"api\":\"Driver.pressHome\"}"), "do not replay failed touch");
+                    int down = finalCommand.indexOf("touchDown"), up = finalCommand.indexOf("touchUp");
+                    expect(down > 0 && up > down && down == finalCommand.lastIndexOf("touchDown") &&
+                            up == finalCommand.lastIndexOf("touchUp"), "single tap after broken write");
+                    loader.stopping();
+                    type.getMethod("onTouchDown", int.class, int.class).invoke(device, 1, 2);
+                    expect(next.isClosed() && control.get(service) == next, "no reconnect on teardown");
+                }
+            }
+            return elapsed;
+        } finally {
+            ((java.util.Timer) field(device, "Q").get(device)).cancel();
         }
     }
 
     public static void main(String[] args) throws Exception {
         if (args.length == 1) {
-            checkLoader(Path.of(args[0]), true);
-            System.out.println("Pinned SDK shared session verified offline");
+            // The SDK logs stack traces for the deliberately broken sockets.
+            // Keep assertions and real test failures visible to the build.
+            var out = System.out;
+            var err = System.err;
+            long elapsed;
+            try (var quiet = new java.io.PrintStream(java.io.OutputStream.nullOutputStream())) {
+                System.setOut(quiet);
+                System.setErr(quiet);
+                elapsed = checkLoader(Path.of(args[0]), true);
+            } finally {
+                System.setOut(out);
+                System.setErr(err);
+            }
+            System.out.println("Pinned SDK shared session verified offline, preview timeout recovered in " +
+                    elapsed + " ms, touch, Home and shutdown passed");
             return;
         }
         Path root = Path.of("target").toAbsolutePath().normalize();
