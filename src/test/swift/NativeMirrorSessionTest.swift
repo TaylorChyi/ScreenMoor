@@ -257,8 +257,10 @@ struct NativeMirrorSessionTest {
         var states: [String] = []
         var upgrades = 0
         var decoded: [Int] = []
-        let deadline = Date().addingTimeInterval(30)
-        while Date() < deadline, child.isRunning, (usingSDK ? upgrades < 2 : states.filter({ $0 == "streaming" }).count < 2) {
+        // A sleeping Mac cannot advance the fixture or its helper.
+        let clock = SuspendingClock()
+        let deadline = clock.now + .seconds(30)
+        while clock.now < deadline, child.isRunning, (usingSDK ? upgrades < 2 : states.filter({ $0 == "streaming" }).count < 2) {
             var descriptor = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
             guard poll(&descriptor, 1, 100) > 0 else { continue }
             var byte: UInt8 = 0
@@ -294,8 +296,8 @@ struct NativeMirrorSessionTest {
             }
         }
         try input.fileHandleForWriting.close()
-        let until = Date().addingTimeInterval(8)
-        while child.isRunning && Date() < until { usleep(20_000) }
+        let until = clock.now + .seconds(8)
+        while child.isRunning && clock.now < until { usleep(20_000) }
         precondition(!child.isRunning && child.terminationStatus == 0, "mirror must exit on EOF")
         let initial = stalledSDK ? ["protected", "connecting", "no_video"] : ["protected"]
         precondition(states == initial + ["connecting","streaming","protected","connecting","streaming"], "states: \(states)")

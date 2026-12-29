@@ -19,9 +19,14 @@ struct NativeMirrorSDKTest {
         DEMO12345 tcp:3004 localabstract:uitest_socket [Forward]
         DEMO12345 tcp:3005 localabstract:scrcpy_grpc_socket [Forward]
         DEMO12345 tcp:3006 localabstract:scrcpy_grpc_socket [Forward]
+        DEMO12345 tcp:3007 tcp:8012 [Forward]
+        DEMO12345 tcp:3008 tcp:5000 [Forward]
+        DEMO12345 tcp:3009 tcp:8012 [Forward]
         """
         precondition(NativeMirrorSDK.ownedPorts(["3000", "3001", "3002", "3003", "03004", "-1", "video-3005", "3006"],
             rules: rules, serial: "DEMO12345").map(\.0) == [3000, 3005])
+        precondition(NativeMirrorSDK.ownedPorts(["uitest-3007", "grpc-3008", "grpc-3009", "3009"],
+            rules: rules, serial: "DEMO12345").map(\.0) == [3007, 3008])
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("screenmoor-sdk-test-" + UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
@@ -68,6 +73,11 @@ struct NativeMirrorSDKTest {
                     assert open(directory+'/version').read().strip()=='7.0.0.1'
                 else: assert not os.path.exists(directory+'/version')
                 frame(1,b'video')
+        elif mode in ('shared','unresponsive'):
+            assert config['op']=='images'
+            frame(6)
+            open(os.environ['SCREENMOOR_PORT_DIR']+'/images-ready','w').close()
+            if mode=='shared': frame(5,bytes([255,216,255,1,255,217]))
         elif mode=='upgrade':
             if config['op']=='images':
                 frame(5,bytes([255,216,255,1,255,217]))
@@ -93,6 +103,14 @@ struct NativeMirrorSDKTest {
                 frame(1,b'\\x00\\x00\\x00\\x01'+bytes([index%256]))
         for line in sys.stdin.buffer:
             value=json.loads(line)
+            if mode=='shared':
+                op=value['op']
+                if op=='upgrade':
+                    frame(2)
+                    frame(1,b'video')
+                    frame(5,bytes([255,216,255,2,255,217]))
+                if op=='home': frame(7)
+                if op=='back': frame(9)
             if mode=='upgrade' and value['op'] in ('down','up'):
                 with open('contacts','a') as log: log.write('%s %s %d\\n'%(config['op'],value['op'],value['x']))
             with open('controls','a') as log: log.write(json.dumps(value)+'\\n')
@@ -182,6 +200,56 @@ struct NativeMirrorSDKTest {
             .split(separator: "\n")
         precondition(contacts.filter { $0.hasPrefix("images ") } == ["images down 7", "images up 7"])
         precondition(contacts.filter { $0.hasPrefix("open ") } == ["open down 9", "open up 9"])
+
+        try mode("shared")
+        try Data().write(to: controls)
+        let jpeg = AtomicCount(), avc = DispatchSemaphore(value: 0)
+        let shared = MirrorSDKStream(prepared: nil, serial: "SERIAL123", hdc: hdc, launcher: launcher,
+            cleanup: { _,_ in preconditionFailure() }, cancelled: { false })
+        var checks = 0
+        try shared.open(scale: 1, onImages: { _ in _ = jpeg.advance() }, verifyUpgrade: { encoder in
+            precondition(encoder == nil)
+            checks += 1
+        }, onPacket: { data in
+            precondition(data == Data("video".utf8))
+            avc.signal()
+        }, onReady: {}, onError: { _ in preconditionFailure() })
+        precondition(checks == 1 && avc.wait(timeout: .now() + 3) == .success)
+        let sent = try shared.navigate(.home)
+        precondition(sent && jpeg.advance() == 3, "JPEG retired before a decoded HD frame")
+        try shared.touch(.down, x: 1, y: 2)
+        shared.confirmVideo()
+        shared.confirmVideo()
+        try shared.touch(.up, x: 1, y: 2)
+        try shared.requestKeyframe()
+        do {
+            _ = try shared.navigate(.back)
+            preconditionFailure("uncertain navigation result returned success")
+        } catch NativeMirrorDevice.Failure.commandFailed { }
+        let fallback = try shared.navigate(.home)
+        precondition(!fallback)
+        let until = Date().addingTimeInterval(2)
+        while Date() < until, !(try String(contentsOf: controls, encoding: .utf8)).contains("retire") { usleep(10000) }
+        shared.stop()
+        try ended()
+        let operations = try String(contentsOf: controls, encoding: .utf8).split(separator: "\n").map {
+            (try JSONSerialization.jsonObject(with: Data($0.utf8)) as! [String: Any])["op"] as! String
+        }
+        precondition(operations.sorted() == ["images","upgrade","home","down","up","retire","keyframe","back","close"].sorted())
+
+        try mode("unresponsive")
+        try Data().write(to: controls)
+        let hung = MirrorSDKStream(prepared: nil, serial: "SERIAL123", hdc: hdc, launcher: launcher,
+            cleanup: { _,_ in preconditionFailure() }, cancelled: { false })
+        do {
+            try hung.open(scale: 1, onImages: { _ in preconditionFailure() }, verifyUpgrade: { _ in },
+                          onPacket: { _ in preconditionFailure() }, onReady: {}, onError: { _ in })
+            preconditionFailure("unresponsive daemon received another connection")
+        } catch NativeMirrorDevice.Failure.videoUnavailable { }
+        hung.stop()
+        try ended()
+        let attempts = try String(contentsOf: controls, encoding: .utf8)
+        precondition(!attempts.contains("upgrade") && !attempts.contains("\"open\""))
 
         for scenario in ["signal", "changed", "expired"] {
             try mode(scenario)

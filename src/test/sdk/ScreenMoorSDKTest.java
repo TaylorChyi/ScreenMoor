@@ -20,12 +20,26 @@ public final class ScreenMoorSDKTest {
 
     private record Record(int type, byte[] payload) { }
 
+    private static void checkLoader(Path jar, boolean expected) throws Exception {
+        try (var loader = new ScreenMoorSDK.SessionLoader(jar.toUri().toURL())) {
+            // Resolve the rewritten bytecode without instantiating a device.
+            Class.forName("com.huawei.hosscrcpy.api.HosRemoteDevice", false, loader).getMethods();
+            expect(loader.supportsSharing() == expected, "shared session adapter selection");
+        }
+    }
+
     public static void main(String[] args) throws Exception {
+        if (args.length == 1) {
+            checkLoader(Path.of(args[0]), true);
+            System.out.println("Pinned SDK shared session verified offline");
+            return;
+        }
         Path root = Path.of("target").toAbsolutePath().normalize();
         Files.createDirectories(root);
         Path temp = Files.createTempDirectory(root, "mirror-sdk-test.");
         try {
             Path jar = fakeSdk(temp);
+            checkLoader(jar, false);
             Path hdc = temp.resolve("hdc");
             Files.writeString(hdc, "fixture");
             if (!hdc.toFile().setExecutable(true)) throw new IOException("test connector is not executable");
@@ -90,6 +104,10 @@ public final class ScreenMoorSDKTest {
             expect(run(imageOpen.replace("TEST12345", "PREVIEWTHROW12345"), jar).size() == 2,
                     "preview start failure leaves video running");
             String live = open.replace("\"open\"", "\"images\"");
+            for (String op : List.of("home", "back", "upgrade", "retire")) {
+                expect(error(run(live + "{\"op\":\"" + op + "\"}\n", jar)),
+                        "unrecognized SDK rejects shared operation " + op);
+            }
             System.clearProperty("mirror.test.log");
             List<Record> early = run(live + "{\"op\":\"down\",\"x\":22,\"y\":43}\n", jar);
             expect(early.size() == 4 && early.stream().allMatch(packet -> packet.type == 5),

@@ -437,12 +437,14 @@ final class NativeMirrorSession {
                         guard let self, self.readyTicket != ticket, self.generation == ticket,
                               !self.closed, self.state == "connecting" || self.waitingForEncoder else { return }
                         self.readyTicket = ticket
-                        // Some devices acknowledge the encoder before it can
-                        // honour the first IDR request. Retry once while awaiting AVC.
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-                            guard let self, !self.closed, self.generation == ticket,
-                                  self.state == "connecting" || self.waitingForEncoder else { return }
-                            self.capture.async { try? device.requestKeyframe() }
+                        // Static screens can outlast the encoder's acknowledgement.
+                        // Stop requesting as soon as AVC actually decodes.
+                        for delay in [0.3, 0.9, 1.8, 3.2] {
+                            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                                guard let self, !self.closed, self.generation == ticket,
+                                      self.state == "connecting" || self.waitingForEncoder else { return }
+                                self.capture.async { try? device.requestKeyframe() }
+                            }
                         }
                     }
                 }, onError: { [weak self] reason in

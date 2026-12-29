@@ -218,8 +218,10 @@ final class NativeMirrorDevice: @unchecked Sendable {
         guard let sdkURL else { try verifySingleUSB(); return try privacyState() }
         let bridge = NativeMirrorSDK(serial: serial, hdc: hdc, launcher: sdkURL,
             cleanup: releaseForward, cancelled: { [weak self] in self?.generation() != ticket })
-        try? bridge.prepare()
-        try verifySingleUSB()
+        let runtime = DispatchGroup()
+        DispatchQueue.global(qos: .userInitiated).async(group: runtime) { try? bridge.prepare() }
+        do { try verifySingleUSB() }
+        catch { runtime.wait(); bridge.stop(); throw error }
         let verifiedUSB = ProcessInfo.processInfo.systemUptime
         let size = StartupPanel()
         inspectTools(for: bridge, ticket: ticket)
@@ -228,6 +230,7 @@ final class NativeMirrorDevice: @unchecked Sendable {
         }
         let privacy = resumed ?? ((try? privacyState()) ?? .unknown)
         let verifiedFocus = resuming ? checked : ProcessInfo.processInfo.systemUptime
+        runtime.wait()
         // A slow panel query must not stall a verified stream. A missing size
         // is refreshed from the first frame before enabling touch injection.
         if privacy == .ready && !resuming { _ = size.group.wait(timeout: .now() + .milliseconds(20)) }
@@ -367,6 +370,8 @@ final class NativeMirrorDevice: @unchecked Sendable {
 
     func sendKey(_ key: Key) throws {
         let ticket = generation()
+        if key == .home || key == .back, let bridge = lock.withLock({ sdk }), try bridge.navigate(key) { return }
+        try checkGeneration(ticket)
         if let channel = lock.withLock({ keyChannel }), try channel.send(key) { return }
         try checkGeneration(ticket)
         let command: String

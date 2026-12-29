@@ -96,6 +96,8 @@ identify_rule() {
     case "$2" in
         localabstract:uitest_socket) marker="$ports/$port" ;;
         localabstract:scrcpy_grpc_socket) marker="$ports/video-$port" ;;
+        tcp:8012) marker="$ports/uitest-$port" ;;
+        tcp:5000) marker="$ports/grpc-$port" ;;
         *) return 1 ;;
     esac
 }
@@ -164,6 +166,12 @@ HDC_TEST_LOG="$test_dir/calls" SCREENMOOR_REAL_HDC="$test_dir/hdc" SCREENMOOR_PO
     "$stage/bin/ScreenMoorSDK" -t test file send fixture /data/local/tmp/agent.so > /dev/null
     "${query[@]}" /system/bin/uitest --version > /dev/null
     [[ "$(wc -l < "$test_dir/calls")" -eq 9 ]]
+    # An SDK recovery can briefly switch from abstract sockets to TCP.
+    "$stage/bin/ScreenMoorSDK" -t test fport tcp:12349 tcp:8012
+    "$stage/bin/ScreenMoorSDK" -t test fport tcp:12350 tcp:5000
+    [[ -f "$test_dir/ports/uitest-12349" && -f "$test_dir/ports/grpc-12350" ]]
+    "$stage/bin/ScreenMoorSDK" -t test fport rm tcp:12349 tcp:8012
+    [[ ! -e "$test_dir/ports/uitest-12349" ]]
 )
 [[ "$mode" == check ]] && exit 0
 
@@ -192,6 +200,8 @@ cp "$vendor" "$stage/lib/hosScrcpy-1.0.20-beta.jar"
     echo 'Bundled hosScrcpy JAR changed during build' >&2
     exit 2
 }
+"$stage/runtime/bin/java" -Xverify:all -Djava.awt.headless=true -cp "$stage/classes:$stage/tests" \
+    screenmoor.sdk.ScreenMoorSDKTest "$stage/lib/hosScrcpy-1.0.20-beta.jar"
 rm -r "$stage/tests"
 rm -r "$stage/launcher-test"
 mkdir -p "$(dirname "$output")"

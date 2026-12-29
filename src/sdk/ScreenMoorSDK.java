@@ -9,6 +9,14 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.PrintStream;
+import java.lang.classfile.ClassFile;
+import java.lang.classfile.ClassHierarchyResolver;
+import java.lang.classfile.ClassTransform;
+import java.lang.classfile.instruction.ConstantInstruction;
+import java.lang.classfile.instruction.InvokeInstruction;
+import java.lang.constant.ClassDesc;
+import java.lang.constant.ConstantDescs;
+import java.lang.constant.MethodTypeDesc;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.net.URL;
@@ -19,6 +27,9 @@ import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.HashMap;
@@ -41,10 +52,15 @@ public final class ScreenMoorSDK {
     private volatile Method stop;
     private Method stopPreview;
     private volatile boolean previewStarted;
+    private final AtomicBoolean retired = new AtomicBoolean();
+    private final AtomicBoolean requestingFrame = new AtomicBoolean();
+    private volatile boolean upgrading;
+    private volatile boolean deliveredImage;
+    private boolean shared;
     private boolean previewFirst = true;
     private boolean liveImages;
     private volatile boolean previewFailed;
-    private boolean videoStarted;
+    private volatile boolean videoStarted;
     private int previewCount;
     private boolean open;
     private boolean contactHeld;
@@ -136,10 +152,99 @@ public final class ScreenMoorSDK {
     private void prepare() throws IOException, ReflectiveOperationException {
         if (loader != null) return;
         if (!Files.isRegularFile(jar)) throw new IOException("device SDK unavailable");
-        loader = new URLClassLoader(new URL[]{jar.toUri().toURL()}, ClassLoader.getPlatformClassLoader());
+        URL url = jar.toUri().toURL();
+        SessionLoader session = new SessionLoader(url);
+        loader = session;
+        try {
+            Class.forName(API + "HosRemoteDevice", true, loader).getMethods();
+            shared = session.supportsSharing();
+        } catch (LinkageError | RuntimeException incompatible) {
+            session.close();
+            loader = new URLClassLoader(new URL[]{url}, ClassLoader.getPlatformClassLoader());
+        }
         Class.forName(API + "HosRemoteConfig", true, loader).getMethods();
         Class.forName(API + "HosRemoteDevice", true, loader).getMethods();
         loader.loadClass(API + "ScreenCapCallback").getMethods();
+    }
+
+    // The pinned 1.0.20-beta video entry point reopens all three UiTest
+    // forwards, even on a device already streaming images. Apply the same
+    // running check as its image entry point, only to this in-memory class.
+    // Never rewrite the JAR or change device, agent or permission checks.
+    static final class SessionLoader extends URLClassLoader {
+        private static final String DEVICE = API + "HosRemoteDevice";
+        private static final String DIGEST = "d29cee42edb7b5260682905e4f6eca1ac37497657404498d5725abfadcfeb4dc";
+        private static final String SERVICE_DIGEST = "100aabeb857c2f358214e29ec6e89d747adfcf51463852c0a9a35839edb45047";
+        private boolean supported;
+
+        SessionLoader(URL jar) { super(new URL[]{jar}, ClassLoader.getPlatformClassLoader()); }
+        boolean supportsSharing() { return supported; }
+
+        @Override protected Class<?> findClass(String name) throws ClassNotFoundException {
+            if (!name.equals(DEVICE)) return super.findClass(name);
+            try (InputStream stream = getResourceAsStream(name.replace('.', '/') + ".class");
+                 InputStream service = getResourceAsStream((API + "b").replace('.', '/') + ".class")) {
+                if (stream != null && service != null) {
+                    byte[] original = stream.readNBytes(128 * 1024);
+                    MessageDigest hash = MessageDigest.getInstance("SHA-256");
+                    if (DIGEST.equals(HexFormat.of().formatHex(hash.digest(original))) &&
+                            SERVICE_DIGEST.equals(HexFormat.of().formatHex(hash.digest(service.readNBytes(128 * 1024))))) {
+                        byte[] updated = adapt(original);
+                        Class<?> result = defineClass(name, updated, 0, updated.length);
+                        supported = true;
+                        return result;
+                    }
+                }
+            } catch (IOException | NoSuchAlgorithmException | IllegalArgumentException unavailable) {
+                // Unknown or unsupported SDKs use the original isolated bridges.
+            }
+            return super.findClass(name);
+        }
+
+        private byte[] adapt(byte[] bytes) {
+            ClassFile files = ClassFile.of(ClassFile.ClassHierarchyResolverOption.of(
+                    ClassHierarchyResolver.ofResourceParsing(this)));
+            ClassDesc service = ClassDesc.of(API + "b");
+            int[] edits = new int[3];
+            var reuse = ClassTransform.transformingMethodBodies(
+                    m -> m.methodName().equalsString("l") && m.methodType().equalsString("()V"),
+                    (code, op) -> {
+                        if (op instanceof InvokeInstruction call && call.owner().asSymbol().equals(service)
+                                && call.name().equalsString("a") && call.type().equalsString("()V")) {
+                            var init = code.newLabel();
+                            var done = code.newLabel();
+                            code.dup().invokevirtual(service, "b", MethodTypeDesc.of(ConstantDescs.CD_boolean))
+                                    .ifeq(init).pop().goto_(done).labelBinding(init).with(op).labelBinding(done);
+                            edits[0]++;
+                        } else code.with(op);
+                    });
+            // Start building gRPC while the phone finishes encoder setup.
+            var overlap = ClassTransform.transformingMethodBodies(
+                    m -> m.methodName().equalsString("c") &&
+                            m.methodType().equalsString("(Lcom/huawei/hosscrcpy/api/ScreenCapCallback;)V"),
+                    (code, op) -> {
+                        if (op instanceof ConstantInstruction c && Long.valueOf(1000).equals(c.constantValue())) {
+                            code.loadConstant(150L);
+                            edits[1]++;
+                        } else code.with(op);
+                    });
+            // A static display can send its first packet after the stock
+            // five-second watchdog. Allow the bounded IDR requests to work
+            // before redeploying the encoder. The timer never gates output.
+            var retry = ClassTransform.transformingMethodBodies(
+                    m -> m.methodName().equalsString("startCaptureScreen") &&
+                            m.methodType().equalsString("(Lcom/huawei/hosscrcpy/api/ScreenCapCallback;)V"),
+                    (code, op) -> {
+                        if (op instanceof ConstantInstruction c && Long.valueOf(5000).equals(c.constantValue())) {
+                            code.loadConstant(8000L);
+                            edits[2]++;
+                        } else code.with(op);
+                    });
+            byte[] result = files.transformClass(files.parse(bytes), reuse.andThen(overlap).andThen(retry));
+            if (edits[0] != 1 || edits[1] != 1 || edits[2] != 1)
+                throw new IllegalArgumentException("unexpected SDK layout");
+            return result;
+        }
     }
 
     private void open(Command command) throws IOException, ReflectiveOperationException {
@@ -190,14 +295,14 @@ public final class ScreenMoorSDK {
                     (proxy, method, arguments) -> {
                         switch (method.getName()) {
                             case "onData" -> preview((ByteBuffer) arguments[0]);
-                            case "onException" -> { previewFailed = true; if (liveImages) error(); }
+                            case "onException" -> { previewFailed = true; if (liveImages && !retired.get()) error(); }
                             default -> { }
                         }
                         return null;
                     });
-            previewStarted = true;
             if (closed.get()) return;
-            try { startPreview.invoke(device, imageCallback); }
+            if (liveImages && shared) record(6, null);
+            try { startPreview.invoke(device, imageCallback); previewStarted = true; }
             catch (ReflectiveOperationException | RuntimeException unavailable) { previewFailed = true; }
         }
         if (liveImages) {
@@ -205,24 +310,81 @@ public final class ScreenMoorSDK {
             open = true;
             return;
         }
+        startVideo();
+        open = true;
+    }
+
+    private void startVideo() throws ReflectiveOperationException {
+        Class<?> callbackClass = loader.loadClass(API + "ScreenCapCallback");
         Object callback = Proxy.newProxyInstance(loader, new Class<?>[]{callbackClass},
                 (proxy, method, arguments) -> {
                     switch (method.getName()) {
                         case "onData" -> video((ByteBuffer) arguments[0]);
                         case "onReady" -> record(2, null);
-                        case "onException" -> error();
+                        case "onException" -> videoFailure();
                         default -> { }
                     }
                     return null;
                 });
         if (closed.get()) return;
-        deviceClass.getMethod("startCaptureScreen", callbackClass).invoke(device, callback);
-        open = true;
+        device.getClass().getMethod("startCaptureScreen", callbackClass).invoke(device, callback);
+    }
+
+    private void videoFailure() {
+        if (!liveImages || retired.get() || previewFailed) error();
+    }
+
+    private void retirePreview() {
+        if (previewStarted && retired.compareAndSet(false, true)) {
+            try { stopPreview.invoke(device); } catch (ReflectiveOperationException | RuntimeException ignored) { }
+        }
+    }
+
+    // Use the same authenticated UiTest request channel as rotation and
+    // touch, serialized with them on the command thread. No caller-provided
+    // method names, arguments or text enter this request.
+    private void navigation(boolean home) {
+        boolean dispatched = false;
+        try {
+            var field = device.getClass().getDeclaredField("I");
+            field.setAccessible(true);
+            Object service = field.get(device);
+            Method send = service.getClass().getDeclaredMethod("c", String.class);
+            send.setAccessible(true);
+            String request = """
+                    {"module":"com.ohos.devicetest.hypiumApiHelper","method":"callHypiumApi","params":{"api":"Driver.%s","args":[],"this":"Driver#0"}}""";
+            String message = request.formatted(home ? "pressHome" : "pressBack");
+            dispatched = true;
+            String reply = (String) send.invoke(service, message);
+            boolean accepted = reply != null && reply.contains("\"result\"") && !reply.contains("\"exception\"");
+            record(accepted ? 7 : 9, null);
+        } catch (ReflectiveOperationException | RuntimeException unavailable) {
+            // Only failure before invocation permits a retry over HDC.
+            record(dispatched ? 9 : 8, null);
+        }
     }
 
     private void control(Command command) throws ReflectiveOperationException, IOException {
         String op = command.op();
         switch (op) {
+            case "home", "back" -> {
+                if (!shared || !liveImages || !deliveredImage) throw new IOException("invalid navigation");
+                navigation(op.equals("home"));
+            }
+            case "upgrade" -> {
+                if (!shared || !liveImages || !deliveredImage || upgrading)
+                    throw new IOException("invalid upgrade");
+                upgrading = true;
+                // Keep reading touch events while the encoder starts.
+                Thread.ofPlatform().daemon().name("screenmoor-encoder").start(() -> {
+                    try { startVideo(); }
+                    catch (ReflectiveOperationException | RuntimeException unavailable) { videoFailure(); }
+                });
+            }
+            case "retire" -> {
+                if (!upgrading || !videoStarted) throw new IOException("invalid handoff");
+                retirePreview();
+            }
             case "down", "move", "up" -> {
                 if (command.x() == null || command.y() == null || command.x() < 0 || command.y() < 0 ||
                         command.x() > 32767 || command.y() > 32767) throw new IOException("invalid coordinates");
@@ -240,7 +402,19 @@ public final class ScreenMoorSDK {
                 }
                 if (op.equals("up")) contactHeld = false;
             }
-            case "keyframe" -> device.getClass().getMethod("requestIDRFrame").invoke(device);
+            case "keyframe" -> {
+                Method request = device.getClass().getMethod("requestIDRFrame");
+                if (!shared) request.invoke(device);
+                else if (requestingFrame.compareAndSet(false, true)) {
+                    // The encoder RPC can block until the first video packet.
+                    // Never queue touch, navigation or close behind it.
+                    Thread.ofPlatform().daemon().name("screenmoor-idr").start(() -> {
+                        try { if (!closed.get()) request.invoke(device); }
+                        catch (ReflectiveOperationException | RuntimeException ignored) { }
+                        finally { requestingFrame.set(false); }
+                    });
+                }
+            }
             case "horizontal" -> device.getClass().getMethod("setRotationHorizontal").invoke(device);
             case "vertical" -> device.getClass().getMethod("setRotationVertical").invoke(device);
             default -> throw new IOException("unsupported command");
@@ -252,7 +426,7 @@ public final class ScreenMoorSDK {
             previewFirst = false;
             if (encoded != null && encoded.remaining() == 36) return;
         }
-        if (previewFailed || videoStarted || closed.get() || failed.get() ||
+        if (previewFailed || retired.get() || !liveImages && videoStarted || closed.get() || failed.get() ||
                 (!liveImages && previewCount >= 3) || encoded == null || encoded.remaining() < 5 ||
                 encoded.remaining() > MAX_PREVIEW_PACKET) return;
         ByteBuffer frame = encoded.duplicate();
@@ -268,6 +442,7 @@ public final class ScreenMoorSDK {
         byte[] bytes = new byte[frame.remaining()];
         frame.get(bytes);
         if (!liveImages) previewCount++;
+        deliveredImage = true;
         record(liveImages ? 5 : 4, bytes);
     }
 
@@ -322,7 +497,6 @@ public final class ScreenMoorSDK {
         if (stop != null && device != null) {
             Object currentDevice = device;
             Method stopCapture = stop;
-            Method stopImage = previewStarted ? stopPreview : null;
             boolean releaseContact = contactHeld;
             int releaseX = contactX;
             int releaseY = contactY;
@@ -332,12 +506,10 @@ public final class ScreenMoorSDK {
                             .invoke(currentDevice, releaseX, releaseY); }
                     catch (Throwable ignored) { }
                 }
-                if (stopImage != null) {
-                    try { stopImage.invoke(currentDevice); } catch (Throwable ignored) { }
-                }
+                retirePreview();
                 // The vendor's global video stop also shuts down other encoders on this
                 // device. The temporary image-only session owns no video encoder.
-                if (!liveImages) {
+                if (!liveImages || upgrading) {
                     try { stopCapture.invoke(currentDevice); } catch (Throwable ignored) { }
                 }
             }, "screenmoor-sdk-stop");
