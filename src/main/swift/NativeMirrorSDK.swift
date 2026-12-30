@@ -450,6 +450,8 @@ final class NativeMirrorSDK: @unchecked Sendable {
                 lock.withLock { if !stopping { sharedCapture = true } }
             case 7...9 where length == 0 && supportsUpgrade:
                 lock.withLock { navigationReply = header[0]; lock.broadcast() }
+            case 10 where length == 0 && liveImages && !waitingForVideo && supportsUpgrade:
+                onError(.encoderUnavailable)
             case 5 where liveImages:
                 guard length <= 2 * 1024 * 1024, payload.starts(with: [0xff, 0xd8, 0xff]),
                       payload.suffix(2).elementsEqual([0xff, 0xd9]) else { continue }
@@ -571,6 +573,12 @@ final class MirrorSDKStream: @unchecked Sendable {
                 }
             }, onReady: onReady, onError: { [weak self] error in
                 guard let self else { return }
+                if error == .encoderUnavailable {
+                    if self.gate.withLock({ !self.stopped && self.shared && !self.hasVideo }) {
+                        onError(error)
+                    }
+                    return
+                }
                 let report = self.gate.withLock {
                     ready.signal()
                     if self.hasImage && !self.shared && self.initial.supportsUpgrade {

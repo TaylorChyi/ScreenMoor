@@ -32,6 +32,9 @@ struct NativeMirrorSessionTest {
         precondition(handoff != negotiation && handoff.waiting && handoff.timeout == 4.25)
         handoff.firstPreview()
         precondition(!handoff.encoderReady() && handoff == .decoding)
+        precondition(handoff.allowRender() && handoff.waiting && handoff.timeout == 1)
+        handoff.firstPreview()
+        precondition(!handoff.allowRender() && !handoff.encoderReady() && handoff == .rendering)
         handoff = .complete
         precondition(!handoff.encoderReady() && !handoff.waiting && handoff.timeout == nil)
         handoff = .starting

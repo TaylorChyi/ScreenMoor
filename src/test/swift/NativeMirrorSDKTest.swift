@@ -114,13 +114,13 @@ struct NativeMirrorSDKTest {
                     assert open(directory+'/version').read().strip()=='7.0.0.1'
                 else: assert not os.path.exists(directory+'/version')
                 frame(1,b'video')
-        elif mode in ('shared','unresponsive'):
+        elif mode in ('shared','unresponsive','no-encoder'):
             assert config['op']=='images'
             # A delayed capability record must not launch a second encoder.
             if mode=='unresponsive': time.sleep(2.65)
             frame(6)
             open(os.environ['SCREENMOOR_PORT_DIR']+'/images-ready','w').close()
-            if mode=='shared': frame(5,bytes([255,216,255,1,255,217]))
+            if mode!='unresponsive': frame(5,bytes([255,216,255,1,255,217]))
         elif mode=='upgrade':
             if config['op']=='images':
                 frame(5,bytes([255,216,255,1,255,217]))
@@ -146,6 +146,11 @@ struct NativeMirrorSDKTest {
                 frame(1,b'\\x00\\x00\\x00\\x01'+bytes([index%256]))
         for line in sys.stdin.buffer:
             value=json.loads(line)
+            if mode=='no-encoder':
+                if value['op']=='upgrade':
+                    frame(10)
+                    frame(5,bytes([255,216,255,2,255,217]))
+                if value['op']=='home': frame(7)
             if mode=='shared':
                 op=value['op']
                 if op=='upgrade':
@@ -279,6 +284,24 @@ struct NativeMirrorSDKTest {
             (try JSONSerialization.jsonObject(with: Data($0.utf8)) as! [String: Any])["op"] as! String
         }
         precondition(operations.sorted() == ["images","upgrade","home","down","up","retire","keyframe","back","close"].sorted())
+
+        try mode("no-encoder")
+        let rejected = DispatchSemaphore(value: 0), continuing = DispatchSemaphore(value: 0)
+        let remainingPreviews = AtomicCount()
+        let interactive = MirrorSDKStream(prepared: nil, serial: "SERIAL123", hdc: hdc, launcher: launcher,
+            cleanup: { _,_ in preconditionFailure() }, cancelled: { false })
+        try interactive.open(scale: 1, onImages: { _ in
+            if remainingPreviews.advance() == 2 { continuing.signal() }
+        }, verifyUpgrade: { _ in }, onPacket: { _ in preconditionFailure() }, onReady: {}, onError: {
+            precondition($0 == .encoderUnavailable)
+            rejected.signal()
+        })
+        precondition(rejected.wait(timeout: .now() + 2) == .success)
+        precondition(continuing.wait(timeout: .now() + 2) == .success)
+        let home = try interactive.navigate(.home)
+        precondition(home)
+        interactive.stop()
+        try ended()
 
         try mode("unresponsive")
         try Data().write(to: controls)

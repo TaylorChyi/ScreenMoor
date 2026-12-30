@@ -57,6 +57,7 @@ public final class ScreenMoorSDK {
     private volatile boolean previewStarted;
     private final AtomicBoolean retired = new AtomicBoolean();
     private final AtomicBoolean requestingFrame = new AtomicBoolean();
+    private final AtomicBoolean encoderFailureReported = new AtomicBoolean();
     private volatile boolean upgrading;
     private volatile boolean deliveredImage;
     private boolean shared;
@@ -381,15 +382,17 @@ public final class ScreenMoorSDK {
                         return null;
                     });
             if (closed.get()) return;
-            if (liveImages && shared) record(6, null);
+            if (liveImages && shared && loader instanceof SessionLoader session) {
+                record(6, null);
+                // Resolve gRPC providers during the first UiTest handshake,
+                // without opening an encoder or connecting to any port.
+                Thread.ofPlatform().daemon().name("screenmoor-channel-prep").start(session::prepareTransport);
+            }
             try { startPreview.invoke(device, imageCallback); previewStarted = true; }
             catch (ReflectiveOperationException | RuntimeException unavailable) { previewFailed = true; }
         }
         if (liveImages) {
             if (!previewStarted || previewFailed) throw new IOException("image stream unavailable");
-            if (shared && loader instanceof SessionLoader session) {
-                Thread.ofPlatform().daemon().name("screenmoor-channel-prep").start(session::prepareTransport);
-            }
             open = true;
             return;
         }
@@ -415,6 +418,11 @@ public final class ScreenMoorSDK {
 
     private void videoFailure() {
         if (!liveImages || retired.get() || previewFailed) error();
+        else if (shared && upgrading && !videoStarted && encoderFailureReported.compareAndSet(false, true)) {
+            // The JPEG stream and its control socket are still usable. Let
+            // the session apply its one HD retry without reporting a dead device.
+            record(10, null);
+        }
     }
 
     private void retirePreview() {

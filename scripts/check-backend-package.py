@@ -94,8 +94,12 @@ def audit(app):
             if name.endswith(".jar"):
                 require(path in (vendor, runtime / "lib/jrt-fs.jar"), f"Unexpected archive: {relative}")
             elif name.endswith(".class"):
-                require(path.parent == classes and (path.name in ("ScreenMoorSDK.class", "ScreenMoorStream.class") or
-                        path.name.startswith("ScreenMoorSDK$")), f"Unexpected class: {relative}")
+                # The startup state and the forwarding call/listener are compiled
+                # inside ScreenMoorStream. Keep other stream helper classes out.
+                require(path.parent == classes and (path.name in (
+                    "ScreenMoorSDK.class", "ScreenMoorStream.class", "ScreenMoorStream$Startup.class",
+                    "ScreenMoorStream$1.class", "ScreenMoorStream$1$1.class"
+                ) or path.name.startswith("ScreenMoorSDK$")), f"Unexpected class: {relative}")
             else:
                 require(path == sdk / "bin/ScreenMoorSDK" or
                         (runtime in path.parents and not name.endswith((".java", ".jmod")) and

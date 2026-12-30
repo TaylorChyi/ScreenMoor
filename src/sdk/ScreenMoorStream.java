@@ -4,8 +4,11 @@ import io.grpc.CallOptions;
 import io.grpc.Channel;
 import io.grpc.ClientCall;
 import io.grpc.ConnectivityState;
+import io.grpc.ForwardingClientCall;
+import io.grpc.ForwardingClientCallListener;
 import io.grpc.ManagedChannel;
 import io.grpc.ManagedChannelRegistry;
+import io.grpc.Metadata;
 import io.grpc.MethodDescriptor;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
@@ -20,7 +23,7 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.Iterator;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Loaded with the pinned SDK's own gRPC classes. The SDK sends onReady before
@@ -32,7 +35,8 @@ public final class ScreenMoorStream<Q, R> implements Iterator<R> {
     private final MethodDescriptor<Q, R> method;
     private final CallOptions options;
     private final Q request;
-    private final AtomicBoolean waiting = new AtomicBoolean(true);
+    private enum Startup { WAITING, DELIVERED, RETRY }
+    private final AtomicReference<Startup> startup = new AtomicReference<>(Startup.WAITING);
     private final ClientCall<Q, R> first;
     private Iterator<R> packets;
     private boolean started;
@@ -44,7 +48,23 @@ public final class ScreenMoorStream<Q, R> implements Iterator<R> {
         this.options = options.withWaitForReady();
         this.request = request;
         first = channel.newCall(method, this.options);
-        packets = ClientCalls.blockingServerStreamingCall(first, request);
+        // Claim the first response on delivery, not when a busy reader
+        // eventually gets scheduled to consume it from the blocking iterator.
+        var observed = new ForwardingClientCall.SimpleForwardingClientCall<Q,R>(first) {
+            @Override public void start(Listener<R> listener, Metadata headers) {
+                super.start(new ForwardingClientCallListener.SimpleForwardingClientCallListener<R>(listener) {
+                    @Override public void onMessage(R message) {
+                        startup.compareAndSet(Startup.WAITING, Startup.DELIVERED);
+                        super.onMessage(message);
+                    }
+                    @Override public void onClose(Status status, Metadata trailers) {
+                        startup.compareAndSet(Startup.WAITING, Startup.DELIVERED);
+                        super.onClose(status, trailers);
+                    }
+                }, headers);
+            }
+        };
+        packets = ClientCalls.blockingServerStreamingCall(observed, request);
     }
 
     public static <Q, R> Iterator<R> open(Channel channel, MethodDescriptor<Q, R> method, CallOptions options, Q request) {
@@ -94,7 +114,7 @@ public final class ScreenMoorStream<Q, R> implements Iterator<R> {
     }
 
     public static CallOptions idr(CallOptions options) {
-        return options.withDeadlineAfter(400, TimeUnit.MILLISECONDS);
+        return options.withWaitForReady().withDeadlineAfter(400, TimeUnit.MILLISECONDS);
     }
 
     // The command has already been written. Never resend an ambiguous
@@ -131,15 +151,31 @@ public final class ScreenMoorStream<Q, R> implements Iterator<R> {
 
     private void watch() {
         try {
-            // The phone can publish its forwarding rule before the encoder
-            // listens. Nudge only failed connections, never a ready channel.
-            for (int delay : new int[]{100, 250, 450, 700}) {
-                Thread.sleep(delay);
-                if (!waiting.get() || !live()) return;
-                if (channel.getState(false) == ConnectivityState.TRANSIENT_FAILURE)
+            // A forward can exist long before the encoder listens. Cancelling
+            // a wait-for-ready RPC during that interval loses the subscription
+            // as the transport comes up. Only retry a genuinely silent stream.
+            long start = System.nanoTime(), connected = 0;
+            int[] nudgeAt = {100, 350, 800, 1500};
+            int nudges = 0;
+            while (startup.get() == Startup.WAITING && live()) {
+                var state = channel.getState(false);
+                long now = System.nanoTime();
+                long elapsed = TimeUnit.NANOSECONDS.toMillis(now - start);
+                if (elapsed >= 3200) return;
+                if (state != ConnectivityState.READY) connected = 0;
+                else if (connected == 0) connected = now;
+                else if (elapsed >= 1500 && now - connected >= TimeUnit.MILLISECONDS.toNanos(900)) {
+                    if (live() && startup.compareAndSet(Startup.WAITING, Startup.RETRY))
+                        first.cancel("No initial video packet", null);
+                    return;
+                }
+                if (state == ConnectivityState.TRANSIENT_FAILURE &&
+                        nudges < nudgeAt.length && elapsed >= nudgeAt[nudges]) {
+                    nudges++;
                     channel.resetConnectBackoff();
+                }
+                Thread.sleep(100);
             }
-            if (waiting.compareAndSet(true, false)) first.cancel("No initial video packet", null);
         } catch (InterruptedException done) {
             Thread.currentThread().interrupt();
         }
@@ -148,19 +184,21 @@ public final class ScreenMoorStream<Q, R> implements Iterator<R> {
     @Override public boolean hasNext() {
         if (started) return packets.hasNext();
         started = true;
-        Thread timer = Thread.ofPlatform().daemon().name("screenmoor-first-packet").start(this::watch);
+        Thread timer = startup.get() == Startup.WAITING
+                ? Thread.ofPlatform().daemon().name("screenmoor-first-packet").start(this::watch) : null;
         boolean arrived;
         try {
             arrived = packets.hasNext();
         } catch (StatusRuntimeException error) {
             // Only our startup timeout can reissue a subscription. Never
             // retry EOF, a server error, a normal cancellation or shutdown.
-            if (error.getStatus().getCode() != Status.Code.CANCELLED || waiting.get() || !live()) throw error;
+            if (error.getStatus().getCode() != Status.Code.CANCELLED || startup.get() != Startup.RETRY || !live())
+                throw error;
             arrived = false;
         } finally {
-            timer.interrupt();
+            if (timer != null) timer.interrupt();
         }
-        if (waiting.getAndSet(false) || !live()) return arrived;
+        if (startup.get() != Startup.RETRY || !live()) return arrived;
         // Cancellation won the race with the first packet. Discard that
         // iterator and get a fresh stream on the same channel exactly once.
         packets = ClientCalls.blockingServerStreamingCall(channel, method, options, request);

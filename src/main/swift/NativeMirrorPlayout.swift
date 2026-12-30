@@ -30,6 +30,7 @@ final class NativeMirrorPlayout: @unchecked Sendable {
     private var packets: [Packet] = []
     private var startupImage: Packet?
     private var decodedVideo = false
+    private var decodingIDR = false
     private var queuedBytes = 0
     private var sps: Data?
     private var pps: Data?
@@ -57,6 +58,14 @@ final class NativeMirrorPlayout: @unchecked Sendable {
         DispatchQueue.global(qos: .userInitiated).async(group: videoReady) { [weak self] in
             self?.preparedVideo = makeVideo()
         }
+        // An IDR can arrive before Metal is ready. Wake the bounded video
+        // queue once, without blocking independent JPEGs on this worker.
+        videoReady.notify(queue: worker) { [weak self] in
+            guard let self else { return }
+            self.lock.withLock {
+                if !self.closed && !self.packets.isEmpty { self.scheduleLocked() }
+            }
+        }
     }
 
     // Decode startup JPEGs separately. The first live packet supersedes
@@ -74,6 +83,17 @@ final class NativeMirrorPlayout: @unchecked Sendable {
 
     private var awaitingStream: Bool {
         lock.withLock { !closed && format == nil }
+    }
+
+    // A busy renderer is not evidence that the phone stopped sending.
+    // A malformed packet, a parameter set alone or a delta frame cannot
+    // justify extending the first-picture deadline.
+    var hasVideoWork: Bool {
+        lock.withLock {
+            !closed && (decodedVideo || decodingIDR || packets.contains {
+                $0.format == .h264 && $0.keyframe && $0.sps != nil && $0.pps != nil
+            })
+        }
     }
 
     // Keep one independently decodable image until an AVC picture really
@@ -222,7 +242,8 @@ final class NativeMirrorPlayout: @unchecked Sendable {
             requestNeeded = false
             let packet: Packet
             let reset: Bool
-            if !packets.isEmpty {
+            if let first = packets.first,
+               first.format != .h264 || videoReady.wait(timeout: .now()) == .success {
                 packet = packets.removeFirst()
                 queuedBytes -= packet.data.count
                 reset = resetNeeded
@@ -239,6 +260,8 @@ final class NativeMirrorPlayout: @unchecked Sendable {
             }
             let packetGeneration = generation
             let newerPending = !packets.isEmpty
+            decodingIDR = !decodedVideo && packet.format == .h264 && packet.keyframe &&
+                packet.sps != nil && packet.pps != nil
             lock.unlock()
             if needsRequest { requestKeyframe() }
             if reset && videoReady.wait(timeout: .now()) == .success { preparedVideo?.reset() }
@@ -246,14 +269,16 @@ final class NativeMirrorPlayout: @unchecked Sendable {
                 let image: CGImage
                 let backend: String
                 if packet.format == .h264 {
-                    videoReady.wait()
                     guard let decoder = preparedVideo, let unit = packet.unit else { throw NativeMirrorError.invalidPacket }
                     // Always present the tail and maintain progress during a sustained backlog.
                     let render = !newerPending || reset || packet.keyframe ||
                         DispatchTime.now().uptimeNanoseconds - lastRender >= 33_000_000
                     guard let decoded = try decoder.decode(unit, cachedSPS: packet.sps,
                                                            cachedPPS: packet.pps, render: render) else {
-                        if !render { lock.withLock { droppedCount += 1 } }
+                        lock.withLock {
+                            decodingIDR = false
+                            if !render { droppedCount += 1 }
+                        }
                         continue
                     }
                     lastRender = DispatchTime.now().uptimeNanoseconds
@@ -265,6 +290,7 @@ final class NativeMirrorPlayout: @unchecked Sendable {
                     backend = packet.format == .jpeg ? "ImageIO-JPEG" : "ImageIO-PNG"
                 }
                 lock.lock()
+                decodingIDR = false
                 if !closed && packetGeneration == generation {
                     if packet.format == .h264 {
                         decodedVideo = true
@@ -284,6 +310,7 @@ final class NativeMirrorPlayout: @unchecked Sendable {
                 lock.unlock()
             } catch {
                 lock.lock()
+                decodingIDR = false
                 if !closed && packetGeneration == generation {
                     droppedCount += 1
                     if packet.format == .h264 {

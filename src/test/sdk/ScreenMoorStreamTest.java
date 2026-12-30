@@ -15,7 +15,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /** Runs with the pinned gRPC library and an in-memory channel. No device, network or media. */
 public final class ScreenMoorStreamTest {
-    private enum Scenario { LIVE, SILENT, ERROR, EOF, CANCELLED, STOP }
+    private enum Scenario { LIVE, CONNECTING, SILENT, ERROR, EOF, CANCELLED, STOP }
     private static final class Fixture extends ManagedChannel {
         final Scenario scenario;
         final AtomicInteger calls = new AtomicInteger();
@@ -31,6 +31,7 @@ public final class ScreenMoorStreamTest {
         public boolean awaitTermination(long t, TimeUnit unit) { return shutdown; }
         public String authority() { return "test"; }
         public ConnectivityState getState(boolean request) {
+            if (scenario == Scenario.CONNECTING) return ConnectivityState.CONNECTING;
             return resets.get() == 0 ? ConnectivityState.TRANSIENT_FAILURE : ConnectivityState.READY;
         }
         public void resetConnectBackoff() { resets.incrementAndGet(); }
@@ -50,6 +51,19 @@ public final class ScreenMoorStreamTest {
                 @SuppressWarnings("unchecked")
                 public void halfClose() {
                     if (scenario == Scenario.SILENT && number == 1) return;
+                    if (scenario == Scenario.CONNECTING && number == 1) {
+                        // Transport takes longer than the old fixed cancellation
+                        // deadline. Its pending call must still receive the IDR.
+                        Thread.ofPlatform().daemon().start(() -> {
+                            try { Thread.sleep(1750); }
+                            catch (InterruptedException e) { Thread.currentThread().interrupt(); return; }
+                            if (cancellations.get() == 0) {
+                                listener.onMessage((R)token);
+                                listener.onClose(Status.OK, new Metadata());
+                            }
+                        });
+                        return;
+                    }
                     if (scenario == Scenario.STOP) ScreenMoorStream.stop();
                     Status status = switch (scenario) {
                         case ERROR -> Status.UNAVAILABLE;
@@ -75,7 +89,7 @@ public final class ScreenMoorStreamTest {
             if (scenario == Scenario.EOF) check(!packets.hasNext());
             else {
                 check(packets.hasNext() && packets.next().equals("packet") && !packets.hasNext());
-                check(scenario == Scenario.LIVE || scenario == Scenario.SILENT);
+                check(scenario == Scenario.LIVE || scenario == Scenario.SILENT || scenario == Scenario.CONNECTING);
             }
         } catch (StatusRuntimeException e) {
             check(e.getStatus().getCode() == (scenario == Scenario.ERROR ? Status.Code.UNAVAILABLE :
@@ -118,7 +132,9 @@ public final class ScreenMoorStreamTest {
 
     public static void main(String[] args) throws Exception {
         checkProbes();
-        var deadline = ScreenMoorStream.idr(CallOptions.DEFAULT).getDeadline();
+        var options = ScreenMoorStream.idr(CallOptions.DEFAULT);
+        check(options.isWaitForReady());
+        var deadline = options.getDeadline();
         check(deadline != null && deadline.timeRemaining(TimeUnit.MILLISECONDS) <= 400);
         for (Scenario scenario : Scenario.values()) run(scenario);
         System.out.println("Stream startup, stalled first packet, cancellation and IDR deadline passed");

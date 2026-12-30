@@ -27,7 +27,10 @@ final class NativeMirrorDevice: @unchecked Sendable {
     }
     enum TouchOp: String { case down, move, up }
     enum Orientation: String { case horizontal, vertical }
-    enum Failure: Error { case invalidConfiguration, targetUnavailable, commandFailed, timedOut, cancelled, invalidResponse, resourceLimit, videoUnavailable, sdkStalled, orientationUnavailable }
+    enum Failure: Error {
+        case invalidConfiguration, targetUnavailable, commandFailed, timedOut, cancelled, invalidResponse, resourceLimit
+        case videoUnavailable, sdkStalled, encoderUnavailable, orientationUnavailable
+    }
 
     private let serial: String
     private let hdc: URL
@@ -683,7 +686,7 @@ final class NativeMirrorDevice: @unchecked Sendable {
                         guard let self, let bridge, self.generation() == ticket else { return }
                         let current = self.lock.withLock {
                             guard self.sdk === bridge else { return false }
-                            if error != .orientationUnavailable { self.sdkFailed = true }
+                            if error != .orientationUnavailable && error != .encoderUnavailable { self.sdkFailed = true }
                             return true
                         }
                         if current { onError(error) }

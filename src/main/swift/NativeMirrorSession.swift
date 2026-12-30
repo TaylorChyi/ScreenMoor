@@ -93,13 +93,14 @@ struct MirrorStartupRecovery {
 // JPEG and encoder readiness can arrive in either order. Each timer belongs
 // to one phase, so a late ready signal supersedes the negotiation timeout.
 enum MirrorHandoff {
-    case starting, preview, ready, decoding, complete
+    case starting, preview, ready, decoding, rendering, complete
 
-    var waiting: Bool { self == .preview || self == .decoding }
+    var waiting: Bool { self == .preview || self == .decoding || self == .rendering }
     var timeout: TimeInterval? {
         switch self {
         case .preview: return 8
         case .decoding: return 4.25
+        case .rendering: return 1
         default: return nil
         }
     }
@@ -112,6 +113,12 @@ enum MirrorHandoff {
     mutating func encoderReady() -> Bool {
         guard self == .starting || self == .preview else { return false }
         self = self == .preview ? .decoding : .ready
+        return true
+    }
+
+    mutating func allowRender() -> Bool {
+        guard self == .decoding || self == .preview else { return false }
+        self = .rendering
         return true
     }
 }
@@ -449,6 +456,10 @@ final class NativeMirrorSession {
         let phase = handoff
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self, !self.closed, self.generation == ticket, self.handoff == phase else { return }
+            if self.playback?.hasVideoWork == true, self.handoff.allowRender() {
+                self.watchHandoff(ticket)
+                return
+            }
             self.recoverStartup(stalled: false)
         }
     }
@@ -545,6 +556,17 @@ final class NativeMirrorSession {
                         }
                     }
                 }, onError: { [weak self] reason in
+                    if reason == .encoderUnavailable {
+                        // The encoder can explicitly fail before its first packet.
+                        // Do not wait out both watchdogs or discard a working
+                        // interactive preview when the retry is already spent.
+                        DispatchQueue.main.async {
+                            guard let self, !self.closed, self.generation == ticket,
+                                  self.handoff != .complete, !self.recovery.encoderTried else { return }
+                            self.recoverStartup(stalled: false)
+                        }
+                        return
+                    }
                     guard reason == .orientationUnavailable else { failed(false); return }
                     DispatchQueue.main.async {
                         guard let self, self.generation == ticket, self.state == "streaming" else { return }
