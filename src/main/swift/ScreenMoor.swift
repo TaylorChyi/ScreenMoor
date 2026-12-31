@@ -1,11 +1,26 @@
 import AppKit
 import SwiftUI
 
+enum WorkspaceLaunch {
+    case normal, quietUpdate, automaticUSB
+
+    init(arguments: [String]) {
+        switch arguments {
+        case ["--background-update"]: self = .quietUpdate
+        case ["--background-connect"]: self = .automaticUSB
+        default: self = .normal
+        }
+    }
+
+    var showWorkspace: Bool { self == .normal }
+    var deferInitialUSB: Bool { self == .quietUpdate }
+}
+
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
     let model = DesktopModel()
     var window: NSWindow!
-    var backgroundUpdate = false
+    var launch = WorkspaceLaunch.normal
     private var appearance: NSKeyValueObservation?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -36,13 +51,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         main.contentView = view
         main.center()
         main.setFrameAutosaveName("ScreenMoor")
-        if !backgroundUpdate { main.makeKeyAndOrderFront(nil) }
+        if launch.showWorkspace { main.makeKeyAndOrderFront(nil) }
         model.show = { [weak self] in self?.show() }
         appearance = NSApp.observe(\.effectiveAppearance) { [weak self] _, _ in
             Task { @MainActor in self?.model.appearanceChanged() }
         }
         model.workspaceVisible = main.occlusionState.contains(.visible)
-        model.start(backgroundUpdate: backgroundUpdate)
+        model.start(backgroundUpdate: launch.deferInitialUSB)
     }
 
     @objc private func localeChanged(_ notification: Notification) {
@@ -192,7 +207,7 @@ private enum ScreenMoor {
         signal(SIGPIPE, SIG_IGN)
         let app = NSApplication.shared
         let delegate = AppDelegate()
-        delegate.backgroundUpdate = CommandLine.arguments.dropFirst() == ["--background-update"]
+        delegate.launch = WorkspaceLaunch(arguments: Array(CommandLine.arguments.dropFirst()))
         app.delegate = delegate
         app.setActivationPolicy(.regular)
         withExtendedLifetime(delegate) { app.run() }

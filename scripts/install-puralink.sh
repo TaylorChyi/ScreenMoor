@@ -50,7 +50,7 @@ check_previous() {
         codesign --verify --deep --strict "$previous"
     fi
     if [[ "$previous" != "$app" && ( -e "$app" || -L "$app" ) ]]; then exit 3; fi
-    if pgrep -fx "$app/Contents/MacOS/ScreenMoor( --background-update)?" >/dev/null || pgrep -fx "$legacy/Contents/MacOS/PuraLink" >/dev/null ||
+    if pgrep -fx "$app/Contents/MacOS/ScreenMoor( --background-(update|connect))?" >/dev/null || pgrep -fx "$legacy/Contents/MacOS/PuraLink" >/dev/null ||
         pgrep -f "^$app/Contents/(Helpers/ScreenMoor Mirror.app/Contents/)?MacOS/ScreenMoorCore --desktop" >/dev/null; then
         echo '请先退出正在运行的窗口，再更新应用。' >&2
         exit 4
@@ -86,14 +86,9 @@ if [[ -d "$previous" ]] && ! codesign -dv "$previous" 2>&1 | grep -Fx 'Signature
     }
 fi
 trap - EXIT
-if [[ -d "$previous" ]]; then mv "$previous" "$stage/previous.app"; fi
-if ! mv "$stage/ScreenMoor.app" "$app"; then
-  if [[ -d "$stage/previous.app" ]]; then mv "$stage/previous.app" "$previous"; fi
-  exit 5
-fi
-codesign --verify --deep --strict "$app"
-python3 - "$build/ScreenMoor.app" "$app" <<'PY'
-import hashlib, os, pathlib, shutil, sys
+if ! python3 -B - "$build/ScreenMoor.app" "$stage" "$previous" <<'PY'
+import contextlib, hashlib, os, pathlib, subprocess, sys
+from scripts.usb_watch import Watcher
 def manifest(root):
     def digest(file):
         if file.is_symlink(): return ("link", os.readlink(file))
@@ -103,18 +98,42 @@ def manifest(root):
             for block in iter(lambda: f.read(1048576), b""): h.update(block)
         return ("file", h.hexdigest())
     return {p.relative_to(root):digest(p) for p in root.rglob("*")}
-a,b=map(pathlib.Path,sys.argv[1:])
-if not a.is_dir() or manifest(a)!=manifest(b): sys.exit("安装副本校验失败")
-shutil.rmtree(a)
-a.parent.rmdir()
-print("ScreenMoor 安装完成，SHA-256 已核对")
+source, stage, previous = map(pathlib.Path, sys.argv[1:])
+candidate = stage / "ScreenMoor.app"
+saved = stage / "previous.app"
+watcher = Watcher(pathlib.Path.home())
+
+@contextlib.contextmanager
+def swap():
+    if previous.is_dir():
+        previous.rename(saved)
+    try:
+        candidate.rename(watcher.app)
+        try:
+            subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", watcher.app], check=True)
+            if not source.is_dir() or manifest(source) != manifest(watcher.app):
+                raise ValueError("安装副本校验失败")
+            yield
+        except BaseException:
+            watcher.app.rename(candidate)
+            raise
+    except BaseException:
+        if saved.exists():
+            saved.rename(previous)
+        raise
+
+watcher.restart_after_update(candidate, swap())
 PY
+then
+    if [[ ! -e "$stage/previous.app" ]]; then discard_candidates; fi
+    echo 'ScreenMoor 更新失败，请检查应用和 USB 监听器状态。' >&2
+    exit 6
+fi
 # Retain the old bundle only during the swap. No user data is stored inside the signed image.
 if [[ -d "$stage/previous.app" ]]; then
     [[ ! -L "$stage/previous.app" && "$stage" == "$HOME/Applications/.puralink-update."* ]] || exit 6
     codesign --verify --deep --strict "$stage/previous.app"
     /bin/rm -r "$stage/previous.app"
 fi
-rmdir "$stage"
-# Do not present a window or start a session for an already attached device.
-/usr/bin/open -g -j "$app" --args --background-update
+discard_candidates
+echo "ScreenMoor 安装完成，SHA-256 已核对"

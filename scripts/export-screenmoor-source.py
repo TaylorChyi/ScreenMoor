@@ -36,6 +36,8 @@ REQUIRED = {
       ("Session", "Device", "SDK", "Control", "Fallback", "Input", "Gestures", "Overlay", "Window", "Video")),
     "scripts/workspace-sources.sh", "scripts/test-source-export.py",
     "scripts/build-puralink.sh", "scripts/install-puralink.sh", "scripts/puralink-watch-test.sh",
+    "scripts/install-puralink-watch.sh", "scripts/puralink-watch.sh",
+    "scripts/usb_watch.py", "scripts/test-usb-watch.py",
     ".gitignore", "README.md", "README.en.md", "LICENSE", "THIRD-PARTY-NOTICES.md",
     "llms.txt", "AGENTS.md", "docs/BUILD.md",
     "src/main/swift/ScreenMoorMark.swift",

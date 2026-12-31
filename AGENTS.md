@@ -112,9 +112,9 @@ To test automatic mirroring, start on the phone’s home screen. ScreenMoor wait
 
 ### USB 登录监听 / Optional login watcher
 
-应用运行时可自动接入。若要在退出后插线唤起，请安装下面的登录监听器。
+应用运行时可自动接入。若要在退出后插线唤起，请安装一次登录监听器。此后运行 `scripts/install-puralink.sh` 时，安装器会校验并同步监听器、HDC 和 libusb，重新加载已启用的服务。手机在更新前已接入时也会自动检测。未安装的监听器不会自动安装，系统停用的服务保持停用。
 
-A running app handles new connections. Install the watcher below to launch ScreenMoor on USB attachment after quitting.
+A running app handles new connections. Install the login watcher once to launch ScreenMoor on USB attachment after quitting. Subsequent updates via `scripts/install-puralink.sh` verify and refresh the watcher, HDC and libusb. The installer restarts an enabled watcher and checks for an already connected phone. It preserves the choice to leave the watcher uninstalled or disabled.
 
 | Optional user LaunchAgent | Command |
 | --- | --- |

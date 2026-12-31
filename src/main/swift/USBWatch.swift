@@ -256,10 +256,20 @@ private final class USBWatch {
             .contains { $0.bundleURL?.standardizedFileURL == app.standardizedFileURL }
     }
 
+    // The installer restarts launchd before opening the workspace quietly.
+    // Wait for that launch instead of sending a second, activating reopen event.
+    private func updating() -> Bool {
+        let fd = open(hdc.deletingLastPathComponent().path, O_RDONLY)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        return flock(fd, LOCK_SH | LOCK_NB) != 0 && errno == EWOULDBLOCK
+    }
+
     private func offer() {
         guard !checking, !events.sessions.isEmpty else { return }
         let candidates = events.sessions.subtracting(offered)
         guard !candidates.isEmpty else { return }
+        if updating() { scheduleRetry(); return }
         checking = true
         let hdc = self.hdc
         DispatchQueue.global(qos: .utility).async { [self] in
@@ -272,7 +282,8 @@ private final class USBWatch {
                     retry?.invalidate(); retry = nil
                     retryDelay = 1
                     if !running() {
-                        if Self.run(URL(fileURLWithPath: "/usr/bin/open"), ["-g", app.path], timeout: 5) == nil {
+                        if Self.run(URL(fileURLWithPath: "/usr/bin/open"),
+                                    ["-g", "-j", app.path, "--args", "--background-connect"], timeout: 5) == nil {
                             offered.subtract(eligible)
                             scheduleRetry()
                         }

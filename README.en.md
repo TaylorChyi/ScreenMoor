@@ -163,7 +163,7 @@ Choose **Help** in the sidebar or press <kbd>⇧ ⌘ /</kbd> for a walkthrough o
 
 Check that ScreenMoor is running and your phone is unlocked and authorised. Mirroring waits if your phone is locked, ScreenMoor detects a protected screen or it cannot verify the active window. If you see “Protected screen” while mirroring, switch screens on your phone to resume. If you closed the mirror manually, press <kbd>⌘ P</kbd> to reopen it.
 
-To launch ScreenMoor on connection even after you quit, [enable the login watcher](AGENTS.md#watcher).
+To launch ScreenMoor on connection even after you quit, [enable the login watcher](AGENTS.md#watcher) once. It updates with the app.
 
 </details>
 
